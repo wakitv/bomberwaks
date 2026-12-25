@@ -38,7 +38,7 @@ npm.cmd run test:e2e
 ## Also tested
 
 - 101 unit and network tests cover the rules, arenas, chain reactions, limits, forged messages and made-up addresses.
-- With about 100 ms to the server and an uneven connection, a key press shows after about 30 ms. The opponent never jumps by more than 0.06 tiles between two frames.
+- With 100 to 150 ms to the server and an uneven connection, a key press shows after about 30 ms. The opponent never jumps by more than 0.06 tiles between two frames.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.
