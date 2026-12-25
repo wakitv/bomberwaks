@@ -846,10 +846,6 @@ kbd {
   gap: 10px;
 }
 
-.ticket__sound {
-  display: none;
-}
-
 .seats {
   display: flex;
   align-items: stretch;
@@ -1059,7 +1055,8 @@ kbd {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.2em;
-  min-width: 0;
+  /* The name may be cut off, but never the lives and the score. */
+  min-width: 6.5em;
 }
 
 .panel--1 .panel__who {
@@ -1113,7 +1110,7 @@ kbd {
 .panel__stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.2em 0.65em;
+  gap: 0 0.65em;
 }
 
 .stat {
@@ -1204,6 +1201,7 @@ kbd {
 }
 
 .cluster__button {
+  position: relative;
   display: grid;
   place-items: center;
   width: 36px;
@@ -1216,6 +1214,13 @@ kbd {
   font-size: 19px;
   cursor: pointer;
   pointer-events: auto;
+}
+
+/* Thumbs need a larger target than the picture. */
+.cluster__button::after {
+  content: "";
+  position: absolute;
+  inset: -4px -3px -8px;
 }
 
 .cluster__button:hover {
@@ -1547,7 +1552,7 @@ kbd {
 
 /* -------------------------------------------------------------------- sound */
 
-/* The loudspeaker, in a corner that the screen leaves free. During a match it is next to the timer. */
+/* The loudspeaker, in a corner that the screen leaves free. The lobby and a match have their own place for it. */
 .corner {
   position: absolute;
   top: max(14px, env(safe-area-inset-top));
@@ -1557,7 +1562,7 @@ kbd {
   font-size: 19px;
 }
 
-body[data-screen="match"] .corner {
+body:is([data-screen="lobby"], [data-screen="match"]) .corner {
   display: none;
 }
 
@@ -1829,37 +1834,44 @@ body[data-screen="results"] .corner {
 
   .panel__stats {
     grid-column: 1 / -1;
-    flex-wrap: nowrap;
     justify-content: space-between;
+    gap: 0 2px;
     order: 2;
+  }
+
+  .stat {
+    gap: 0.2em;
+    font-size: min(1.12em, 2.2vw);
   }
 }
 
-/* The lobby fills the whole page of a phone, so its loudspeaker moves onto the ticket. */
+@media (max-width: 1000px) {
+  /* The room code in one row, everything else in the next. */
+  .ticket {
+    max-width: 500px;
+  }
+}
+
+/* On phones, the ticket is a column with the loudspeaker in its corner. */
 @media (max-width: 620px), (max-height: 520px) {
-  .ticket__sound {
+  .ticket {
+    flex-direction: column;
+    min-width: 250px;
+  }
+
+  .ticket > .ticket__sound {
     position: absolute;
-    top: 7px;
-    right: 7px;
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 32px;
+    top: 8px;
+    right: 8px;
+    width: 36px;
+    min-height: 34px;
     padding: 0;
     background: none;
     border: 0;
-    color: var(--ink);
+    box-shadow: none;
     font-size: 17px;
-    cursor: pointer;
   }
 
-  body[data-screen="lobby"] .corner {
-    display: none;
-  }
-}
-
-/* Phones held upright. */
-@media (max-width: 620px) and (max-aspect-ratio: 1/1) {
   .ticket__share .btn {
     min-height: 42px;
     padding-inline: 11px;
@@ -1875,7 +1887,10 @@ body[data-screen="results"] .corner {
     font-size: 15px;
     line-height: 1.25;
   }
+}
 
+/* Phones held upright. */
+@media (max-width: 620px) and (max-aspect-ratio: 1/1) {
   /* The timer gets a row of its own, with both players below it. */
   .hud__bar {
     grid-template: "timer timer" auto "one two" auto / minmax(0, 1fr) minmax(0, 1fr);
@@ -1896,10 +1911,6 @@ body[data-screen="results"] .corner {
   .panel--1 {
     grid-area: two;
     margin: 6px 6px 0 3px;
-  }
-
-  .panel__stats {
-    gap: 2px;
   }
 
   /* All five numbers have to fit into half the width of a phone. */
@@ -1967,7 +1978,7 @@ body[data-screen="results"] .corner {
   }
 
   .ticket {
-    flex-direction: column;
+    max-width: 262px;
     padding: 12px 16px 14px;
   }
 
@@ -1975,10 +1986,6 @@ body[data-screen="results"] .corner {
     width: 32px;
     height: 38px;
     font-size: 21px;
-  }
-
-  .ticket__share {
-    flex-direction: column;
   }
 
   .seats {
@@ -1998,6 +2005,11 @@ body[data-screen="results"] .corner {
   .lobby__actions {
     align-self: start;
     max-width: 260px;
+  }
+
+  /* There is no room for a button that cannot be used yet. */
+  .lobby:has(.seat--empty) .btn--big:disabled {
+    display: none;
   }
 
   .results {
@@ -2067,6 +2079,10 @@ body[data-screen="results"] .corner {
     padding: 0 8px 7px 5px;
   }
 
+  .cluster__button::after {
+    inset: 0 -3px -10px;
+  }
+
   .timer {
     font-size: 16px;
   }
@@ -2075,6 +2091,41 @@ body[data-screen="results"] .corner {
     width: 32px;
     height: 30px;
     font-size: 16px;
+  }
+}
+
+/* Small phones have narrow seats in the lobby. */
+@media (max-width: 400px), (max-height: 520px) and (max-width: 700px) {
+  .seat__host,
+  .seat__connected {
+    display: none;
+  }
+
+  .seat__state {
+    display: inline-block;
+  }
+
+  .seat__state::first-letter {
+    text-transform: uppercase;
+  }
+}
+
+/* The smallest phones, held sideways. The colour already says which player it is. */
+@media (max-height: 520px) and (max-width: 700px) {
+  .panel__id {
+    display: none;
+  }
+
+  .panel {
+    padding-inline: 0.7em;
+  }
+
+  .panel__stats {
+    gap: 0 0.4em;
+  }
+
+  .stat {
+    font-size: 1em;
   }
 }
 

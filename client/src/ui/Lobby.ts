@@ -16,18 +16,21 @@ class Seat {
   readonly window = h('div', { class: 'seat__window' });
   private readonly name = h('h3', { class: 'seat__name' });
   private readonly link = h('p', { class: 'seat__link' });
-  private readonly linkText = h('span');
-  private readonly role = h('span', { class: 'seat__role' });
+  /** Small screens leave this out: the green dot says the same. */
+  private readonly connected = h('span', { class: 'seat__connected' }, 'Connected, ');
+  private readonly state = h('span', { class: 'seat__state' });
+  private readonly host = h('span', { class: 'seat__host' });
+  private readonly you = h('span', {}, 'You');
   private readonly stamp = h('div', { class: 'stamp' }, 'Ready');
   private readonly empty = h('p', { class: 'seat__empty' }, 'Waiting for a second player');
 
   constructor(readonly slot: PlayerSlot) {
-    this.link.append(h('i', { class: 'dot' }), this.linkText);
+    this.link.append(h('i', { class: 'dot' }), this.connected, this.state);
     this.window.append(this.stamp, this.empty);
     this.element = h(
       'article',
       { class: `seat seat--${slot}` },
-      h('header', { class: 'seat__head' }, h('b', {}, `Player ${slot + 1}`), this.role),
+      h('header', { class: 'seat__head' }, h('b', {}, `Player ${slot + 1}`), h('span', { class: 'seat__role' }, this.host, this.you)),
       this.window,
       h('div', { class: 'seat__foot' }, this.name, this.link),
     );
@@ -38,12 +41,15 @@ class Seat {
     this.element.classList.toggle('seat--empty', !member);
     show(this.empty, !member);
     setText(this.name, member?.name ?? 'Open place');
-    const roles = [member?.isHost && 'Host', member?.playerId === myId && 'You'].filter(Boolean).join(', ');
-    setText(this.role, roles);
+    const isMe = !!member && member.playerId === myId;
+    show(this.you, isMe);
+    show(this.host, !!member?.isHost);
+    setText(this.host, isMe ? 'Host, ' : 'Host');
     show(this.link, !!member);
     this.link.dataset.state = member?.online ? 'online' : 'busy';
-    setText(this.linkText, !member?.online ? 'Lost connection' : member.ready ? 'Ready to play' : 'Connected, not ready');
     const ready = !!member?.ready;
+    show(this.connected, !!member?.online && !ready);
+    setText(this.state, !member?.online ? 'Lost connection' : ready ? 'Ready to play' : 'not ready');
     if (ready && this.stamp.hidden) replay(this.stamp, 'stamp--hit');
     show(this.stamp, ready);
   }

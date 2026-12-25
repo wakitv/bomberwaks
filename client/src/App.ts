@@ -106,7 +106,7 @@ export class App {
         leave: () => this.leaveRoom(),
         notify: (text) => this.notices.say(text),
       },
-      this.sound.button('ticket__sound'),
+      this.sound.button('btn btn--icon ticket__sound'),
     );
     this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'));
     this.notices = new Notices([this.lobby.ticket, this.hud.bar]);
