@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest';
+import { Dir, type RoomView } from '@bomberwaks/shared';
+import { FAST, TestClient, openRoom, sleep, startMatch, startServer, until } from './network';
+
+describe('rooms over the network', () => {
+  it('creates a room, and lets a second player in with the code', async () => {
+    const { url } = await startServer();
+    const [host, guest, code] = await openRoom(url);
+    expect(code).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
+    await until('the same view', () => JSON.stringify(host.room) === JSON.stringify(guest.room));
+    expect(host.room!.members.map((member) => member?.name)).toEqual(['Ana', 'Ben']);
+    expect([host.slot, guest.slot]).toEqual([0, 1]);
+  });
+
+  it('accepts a code typed in lower case with a dash', async () => {
+    const { url } = await startServer();
+    const host = await TestClient.connect(url);
+    const guest = await TestClient.connect(url);
+    const created = await host.ask<RoomView>('room:create');
+    if (!created.ok) throw new Error(created.error);
+    const { code } = created.data;
+    expect((await guest.ask('room:join', { code: ` ${code.slice(0, 3).toLowerCase()}-${code.slice(3).toLowerCase()}` })).ok).toBe(true);
+  });
+
+  it('turns away a third player, unknown codes and nonsense', async () => {
+    const { url } = await startServer();
+    const [, , code] = await openRoom(url);
+    const third = await TestClient.connect(url);
+    expect(await third.ask('room:join', { code })).toEqual({ ok: false, error: 'room-full' });
+    expect(await third.ask('room:join', { code: code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA' })).toEqual({ ok: false, error: 'room-not-found' });
+    for (const payload of [null, 5, 'x', {}, { code: null }, { code: ['A'] }, { code: '<script>' }]) {
+      expect(await third.ask('room:join', payload)).toEqual({ ok: false, error: 'room-not-found' });
+    }
+    expect(await third.ask('room:ready', { ready: true })).toEqual({ ok: false, error: 'not-in-room' });
+    expect(await third.ask('room:start')).toEqual({ ok: false, error: 'not-in-room' });
+  });
+
+  it('keeps rooms apart', async () => {
+    const { url } = await startServer();
+    const [a, b] = await openRoom(url);
+    const [c, d] = await openRoom(url);
+    c.received.length = d.received.length = 0;
+    await startMatch(a, b);
+    await sleep(200);
+    expect([...c.received, ...d.received]).toEqual([]);
+  });
+});
+
+describe('matches over the network', () => {
+  it('shows both players the same match and moves each one separately', async () => {
+    const { url } = await startServer();
+    const [host, guest] = await openRoom(url);
+    await startMatch(host, guest);
+    expect(guest.match).toEqual(host.match);
+    const [[x0, y0], [x1, y1]] = host.match!.motion;
+
+    host.dir = Dir.Up;
+    guest.dir = Dir.Down;
+    await sleep(500);
+    host.dir = guest.dir = Dir.None;
+    await sleep(200);
+    const tick = Math.min(host.snapshots.at(-1)!.tick, guest.snapshots.at(-1)!.tick);
+    const seen = [host, guest].map((client) => client.snapshots.find((snapshot) => snapshot.tick === tick)!);
+    expect(seen[0]!.motion).toEqual(seen[1]!.motion);
+    const [blue, red] = seen[0]!.motion;
+    expect(blue[0]).toBe(x0);
+    expect(blue[1]).toBeLessThan(y0 - 512);
+    expect(red[0]).toBe(x1);
+    expect(red[1]).toBeGreaterThan(y1 + 512);
+  });
+
+  it('synchronizes bombs and explosions, and declares the survivor the winner', async () => {
+    const { url, store } = await startServer();
+    const [host, guest] = await openRoom(url);
+    await startMatch(host, guest);
+    for (let lives = 3; lives > 0; lives--) {
+      guest.bomb = true;
+      await until('a hit', () => host.of('player-hurt').length + host.of('player-eliminated').length > 3 - lives);
+      await sleep(400);
+    }
+    await until('the result', () => host.result && guest.result);
+    expect(host.result).toEqual(guest.result);
+    expect(host.result).toMatchObject({ winner: 0, reason: 'elimination' });
+    expect(host.events).toEqual(guest.events);
+    expect(host.of('bomb-placed').map(({ bomb }) => bomb.owner)).toEqual([1, 1, 1]);
+    expect(host.of('explosion').flatMap(({ blasts }) => blasts.map((blast) => blast.id))).toEqual(host.of('bomb-placed').map(({ bomb }) => bomb.id));
+    expect(store.recent).toEqual([host.result]);
+  });
+
+  it('calls a simultaneous elimination a draw', async () => {
+    const { url } = await startServer({}, { ...FAST, startingLives: 1 });
+    const [host, guest] = await openRoom(url);
+    await startMatch(host, guest);
+    host.bomb = guest.bomb = true;
+    await until('the result', () => host.result && guest.result);
+    expect(host.result).toMatchObject({ winner: null, reason: 'elimination' });
+    expect(host.room!.series).toEqual({ wins: [0, 0], draws: 1 });
+  });
+
+  it('gives the win to the player who stays, and tells the one who left nothing more', async () => {
+    const { url } = await startServer();
+    const [host, guest] = await openRoom(url);
+    await startMatch(host, guest);
+    await guest.ask('room:leave');
+    guest.received.length = 0;
+    await until('the result', () => host.result);
+    expect(host.result).toMatchObject({ winner: 0, reason: 'forfeit' });
+    await sleep(150);
+    expect(guest.result).toBeNull();
+    expect(guest.received).toEqual([]);
+  });
+
+  it('plays a rematch once both want one', async () => {
+    const { url } = await startServer({}, { ...FAST, startingLives: 1 });
+    const [host, guest] = await openRoom(url);
+    await startMatch(host, guest);
+    host.bomb = true;
+    await until('the result', () => host.result && guest.result);
+    const first = host.match!.matchId;
+    await host.ask('match:rematch', { want: true });
+    await until('the vote', () => guest.room!.members[0]!.wantsRematch);
+    await guest.ask('match:rematch', { want: true });
+    await until('the next match', () => host.match!.matchId !== first && host.snapshots.length > 0);
+    expect(host.match).toEqual(guest.match);
+    expect(host.room!.series.wins).toEqual([0, 1]);
+  });
+});

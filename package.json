@@ -1,0 +1,40 @@
+{
+  "name": "bomberwaks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A two-player online bomb-arena game with a server-authoritative simulation and split-screen cameras.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,client -c yellow,cyan \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build:server && npm run build:client",
+    "build:server": "npm run build -w server",
+    "build:client": "npm run build -w client",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck --workspaces && tsc -p e2e/tsconfig.json",
+    "test": "vitest run",
+    "test:e2e": "tsx e2e/run.ts"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.188.0",
+    "concurrently": "^10.1.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

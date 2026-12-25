@@ -1,0 +1,31 @@
+# The game server on Render: New > Blueprint, then choose this repository.
+# All fields: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: bomberwaks
+    runtime: node
+    plan: free
+    # The closer to the players, the better: oregon, ohio, virginia, frankfurt or singapore.
+    # It cannot be changed later.
+    region: singapore
+    # In production npm leaves out development packages, and the build tools are among them.
+    buildCommand: npm ci --include=dev && npm run build:server
+    startCommand: node --enable-source-maps server/dist/index.js
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - server/**
+        - shared/**
+        - package.json
+        - package-lock.json
+        - .node-version
+        - render.yaml
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "true"
+      # Render asks for this one: the address of the game page, such as https://your-name.github.io
+      - key: CLIENT_ORIGIN
+        sync: false

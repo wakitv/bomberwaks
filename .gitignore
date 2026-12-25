@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.log
+*.tsbuildinfo
+
+# Local configuration. Only the .env.example files are committed.
+.env
+.env.*
+!.env.example
+
+# End-to-end test output
+e2e/output/
+
+.DS_Store
+Thumbs.db

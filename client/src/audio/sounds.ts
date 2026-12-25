@@ -1,0 +1,23 @@
+/** Every sound effect in the game. */
+export type SoundName =
+  | 'place'
+  | 'tick'
+  | 'explosion'
+  | 'starburst'
+  | 'crate'
+  | 'reveal'
+  | 'powerUp'
+  | 'hurt'
+  | 'shieldBreak'
+  | 'eliminated'
+  | 'victory'
+  | 'defeat'
+  | 'draw'
+  | 'countdown'
+  | 'go'
+  | 'warning'
+  | 'join'
+  | 'ready'
+  | 'click'
+  | 'error'
+  | 'firework';

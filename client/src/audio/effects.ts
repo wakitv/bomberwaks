@@ -1,0 +1,132 @@
+import type { SoundName } from './sounds';
+import { pitch, type Synth } from './synth';
+
+const between = (min: number, max: number): number => min + Math.random() * (max - min);
+
+/** Sparks popping after a blast, like the end of a firework. */
+function crackle(synth: Synth, at: number, count: number, spread: number, gain: number): void {
+  for (let i = 0; i < count; i++) {
+    const when = at + Math.random() ** 1.6 * spread;
+    synth.noise(when, { filter: 'bandpass', from: between(2600, 7200), q: 2.5, length: between(0.012, 0.045), gain: gain * between(0.35, 1) });
+  }
+}
+
+function boom(synth: Synth, at: number, size: number): void {
+  synth.tone(at, { from: 150, to: 34, length: 0.55 * size, gain: 0.95 });
+  synth.tone(at, { type: 'triangle', from: 260, to: 48, length: 0.22, gain: 0.5 });
+  synth.noise(at, { filter: 'lowpass', from: 3600, to: 130, length: 0.62 * size, gain: 0.85 });
+  synth.noise(at, { filter: 'highpass', from: 2400, length: 0.07, gain: 0.4 });
+}
+
+function melody(synth: Synth, at: number, notes: [note: string, start: number, length: number][], type: OscillatorType, gain: number, cutoff: number): void {
+  for (const [note, start, length] of notes) {
+    synth.tone(at + start, { type, from: pitch(note), length, gain, attack: 0.012, cutoff, cutoffTo: cutoff * 0.45 });
+    synth.tone(at + start, { type, from: pitch(note), length, gain: gain * 0.6, attack: 0.012, cutoff, cutoffTo: cutoff * 0.45, detune: 9 });
+  }
+}
+
+export const EFFECTS: Record<SoundName, (synth: Synth, at: number) => void> = {
+  place(synth, at) {
+    synth.tone(at, { from: 260, to: 82, length: 0.13, gain: 0.7 });
+    synth.noise(at, { filter: 'bandpass', from: 1500, to: 700, q: 1.2, length: 0.05, gain: 0.35 });
+    synth.noise(at + 0.03, { filter: 'highpass', from: 5200, length: 0.3, gain: 0.07, attack: 0.03 });
+  },
+  tick(synth, at) {
+    synth.tone(at, { type: 'triangle', from: 1180, to: 940, length: 0.06, gain: 0.55 });
+    synth.noise(at, { filter: 'bandpass', from: 3400, q: 4, length: 0.02, gain: 0.4 });
+  },
+  explosion(synth, at) {
+    boom(synth, at, 1);
+    crackle(synth, at + 0.1, 14, 0.55, 0.2);
+  },
+  starburst(synth, at) {
+    boom(synth, at, 1.25);
+    crackle(synth, at + 0.08, 30, 1, 0.24);
+    ['E6', 'G#6', 'B6', 'D#7', 'E7', 'B7'].forEach((note, i) => synth.tone(at + 0.04 + i * 0.045, { from: pitch(note), length: 0.7 - i * 0.05, gain: 0.07 }));
+  },
+  crate(synth, at) {
+    for (let i = 0; i < 5; i++) {
+      const when = at + i * between(0.012, 0.035);
+      synth.noise(when, { filter: 'bandpass', from: between(700, 1900), q: 3, length: between(0.04, 0.09), gain: 0.75 });
+      synth.tone(when, { type: 'triangle', from: between(190, 420), to: 110, length: 0.06, gain: 0.4 });
+    }
+  },
+  reveal(synth, at) {
+    synth.tone(at, { type: 'triangle', from: 620, to: 1240, length: 0.15, gain: 0.42 });
+    synth.tone(at + 0.09, { from: 1860, length: 0.24, gain: 0.18 });
+  },
+  powerUp(synth, at) {
+    ['D5', 'F#5', 'A5', 'D6', 'F#6'].forEach((note, i) => {
+      synth.tone(at + i * 0.052, { type: 'triangle', from: pitch(note), length: 0.2, gain: 0.32 });
+      synth.tone(at + i * 0.052, { type: 'square', from: pitch(note), length: 0.08, gain: 0.07, cutoff: 3500 });
+    });
+  },
+  hurt(synth, at) {
+    synth.tone(at, { type: 'sawtooth', from: 520, to: 130, length: 0.3, gain: 0.4, cutoff: 2400, cutoffTo: 500 });
+    synth.noise(at, { filter: 'bandpass', from: 1100, q: 1, length: 0.09, gain: 0.55 });
+    synth.tone(at + 0.02, { from: 170, to: 60, length: 0.22, gain: 0.5 });
+  },
+  shieldBreak(synth, at) {
+    for (const partial of [1900, 2730, 3510, 4870, 6240]) synth.tone(at + between(0, 0.03), { from: partial * between(0.98, 1.02), length: between(0.25, 0.6), gain: 0.09 });
+    synth.noise(at, { filter: 'highpass', from: 4200, length: 0.22, gain: 0.3 });
+    synth.tone(at, { type: 'triangle', from: 480, to: 240, length: 0.14, gain: 0.3 });
+  },
+  eliminated(synth, at) {
+    synth.tone(at, { type: 'triangle', from: 980, to: 110, length: 0.75, gain: 0.4 });
+    synth.tone(at, { type: 'square', from: 490, to: 55, length: 0.75, gain: 0.1, cutoff: 1500 });
+    synth.tone(at + 0.72, { from: 120, to: 45, length: 0.3, gain: 0.8 });
+    synth.noise(at + 0.72, { filter: 'lowpass', from: 900, to: 160, length: 0.18, gain: 0.5 });
+  },
+  victory(synth, at) {
+    melody(synth, at, [['D5', 0, 0.16], ['D5', 0.16, 0.14], ['D5', 0.3, 0.14], ['F#5', 0.45, 0.34], ['E5', 0.78, 0.18], ['F#5', 0.96, 0.18], ['A5', 1.14, 1.1]], 'sawtooth', 0.2, 4200);
+    melody(synth, at, [['A4', 0.45, 0.34], ['D4', 0.45, 0.34], ['C5', 0.78, 0.34], ['G4', 0.78, 0.34], ['F#5', 1.14, 1.1], ['D5', 1.14, 1.1], ['D4', 1.14, 1.1]], 'sawtooth', 0.12, 2600);
+    synth.tone(at + 1.14, { from: 74, to: 60, length: 0.5, gain: 0.7 });
+    crackle(synth, at + 1.2, 22, 0.9, 0.12);
+  },
+  defeat(synth, at) {
+    melody(synth, at, [['A4', 0, 0.36], ['G4', 0.36, 0.36], ['F4', 0.72, 0.4], ['E4', 1.12, 1.1]], 'triangle', 0.34, 2200);
+    melody(synth, at, [['D3', 0, 0.7], ['Bb2', 0.72, 0.4], ['A2', 1.12, 1.1], ['C#4', 1.12, 1.1]], 'sawtooth', 0.12, 900);
+  },
+  draw(synth, at) {
+    melody(synth, at, [['G4', 0, 0.3], ['C5', 0.3, 0.3], ['G4', 0.6, 0.3], ['D5', 0.9, 0.8]], 'triangle', 0.32, 2600);
+    melody(synth, at, [['C3', 0, 0.6], ['G3', 0.9, 0.8]], 'sawtooth', 0.14, 900);
+  },
+  countdown(synth, at) {
+    synth.tone(at, { type: 'triangle', from: pitch('A4'), length: 0.2, gain: 0.5 });
+    synth.tone(at, { type: 'square', from: pitch('A4'), length: 0.09, gain: 0.12, cutoff: 2600 });
+    synth.tone(at, { from: 130, to: 60, length: 0.16, gain: 0.5 });
+  },
+  go(synth, at) {
+    for (const note of ['A4', 'D5', 'F#5', 'A5']) synth.tone(at, { type: 'triangle', from: pitch(note), length: 0.6, gain: 0.25 });
+    synth.tone(at, { from: 180, to: 50, length: 0.35, gain: 0.75 });
+    synth.noise(at, { filter: 'highpass', from: 6000, length: 0.5, gain: 0.16 });
+  },
+  warning(synth, at) {
+    for (const i of [0, 1, 2]) {
+      synth.tone(at + i * 0.22, { type: 'square', from: pitch('E5'), length: 0.12, gain: 0.3, cutoff: 2800 });
+      synth.tone(at + i * 0.22 + 0.1, { type: 'square', from: pitch('B4'), length: 0.12, gain: 0.3, cutoff: 2800 });
+    }
+  },
+  join(synth, at) {
+    synth.tone(at, { type: 'triangle', from: pitch('D5'), length: 0.16, gain: 0.35 });
+    synth.tone(at + 0.12, { type: 'triangle', from: pitch('A5'), length: 0.34, gain: 0.35 });
+  },
+  ready(synth, at) {
+    synth.tone(at, { from: 210, to: 70, length: 0.12, gain: 0.7 });
+    synth.noise(at, { filter: 'bandpass', from: 900, q: 1, length: 0.05, gain: 0.4 });
+    synth.tone(at + 0.07, { type: 'triangle', from: pitch('F#5'), length: 0.18, gain: 0.22 });
+  },
+  click(synth, at) {
+    synth.tone(at, { type: 'triangle', from: 520, to: 260, length: 0.05, gain: 0.42 });
+    synth.noise(at, { filter: 'bandpass', from: 2400, q: 2, length: 0.02, gain: 0.24 });
+  },
+  error(synth, at) {
+    synth.tone(at, { type: 'square', from: 196, length: 0.13, gain: 0.16, cutoff: 1400 });
+    synth.tone(at + 0.14, { type: 'square', from: 147, length: 0.22, gain: 0.16, cutoff: 1400 });
+  },
+  firework(synth, at) {
+    synth.tone(at, { from: 95, to: 36, length: 0.45, gain: 0.5 });
+    synth.noise(at, { filter: 'lowpass', from: 1300, to: 160, length: 0.4, gain: 0.35 });
+    crackle(synth, at + 0.12, 12, 0.7, 0.1);
+  },
+};

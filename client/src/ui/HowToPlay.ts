@@ -1,0 +1,53 @@
+import { DEFAULT_RULES } from '@bomberwaks/shared';
+import { Dialog } from './Dialog';
+import { h } from './dom';
+import { icon, type IconName } from './icons';
+
+const keys = (...names: string[]): HTMLElement => h('span', { class: 'keys' }, ...names.map((name) => h('kbd', {}, name)));
+const arrowKeys = (): HTMLElement =>
+  h('span', { class: 'keys', attrs: { role: 'img', 'aria-label': 'Arrow keys' } }, ...(['up', 'left', 'down', 'right'] as const).map((way) => h('kbd', { class: `arrow arrow--${way}` }, icon('arrow'))));
+
+const POWER_UPS: [IconName, string, string][] = [
+  ['bomb', 'Bomb up', 'One more bomb at a time.'],
+  ['flame', 'Fire up', 'Your blasts reach one tile further.'],
+  ['speed', 'Speed up', 'You move faster.'],
+  ['shield', 'Shield', `Absorbs one hit, or wears off after ${DEFAULT_RULES.shieldMs / 1000} seconds.`],
+  ['star', 'Starburst', 'Your next bomb burns through crates and also hits the diagonals.'],
+];
+
+export class HowToPlay extends Dialog {
+  constructor() {
+    super('How to play', 'dialog--wide');
+    const minutes = DEFAULT_RULES.matchMs / 60_000;
+    this.body.append(
+      h('p', { class: 'lead' }, 'Trap your opponent in a blast before they trap you. The last player with a life left wins.'),
+      h(
+        'div',
+        { class: 'guide' },
+        h(
+          'section',
+          {},
+          h('h3', {}, 'Controls'),
+          h('dl', { class: 'controls' }, h('dt', {}, 'Player 1'), h('dd', {}, keys('W', 'A', 'S', 'D'), ' to move, ', keys('Space'), ' for a bomb'), h('dt', {}, 'Player 2'), h('dd', {}, arrowKeys(), ' to move, ', keys('Enter'), ' for a bomb'), h('dt', {}, 'Touch'), h('dd', {}, 'Drag on the left to move, tap the bomb on the right.')),
+          h('p', {}, 'Online, both sets of keys control your own player. You can change that in the settings.'),
+        ),
+        h(
+          'section',
+          {},
+          h('h3', {}, 'Rules'),
+          h(
+            'ul',
+            { class: 'rules' },
+            h('li', {}, `Everyone starts with ${DEFAULT_RULES.startingLives} lives.`),
+            h('li', {}, `A bomb goes off after ${DEFAULT_RULES.fuseMs / 1000} seconds and burns in four directions.`),
+            h('li', {}, 'Stone stops a blast. Crates break, and some hide a power-up.'),
+            h('li', {}, 'A blast sets off every other bomb it reaches.'),
+            h('li', {}, 'Your own bombs hurt you too.'),
+            h('li', {}, `After ${minutes} minutes, whoever has more lives wins. Out at the same moment means a draw.`),
+          ),
+        ),
+        h('section', { class: 'guide__wide' }, h('h3', {}, 'Power-ups'), h('ul', { class: 'tokens' }, ...POWER_UPS.map(([name, title, text]) => h('li', {}, h('span', { class: `token token--${name}` }, icon(name)), h('span', {}, h('b', {}, title), text))))),
+      ),
+    );
+  }
+}
