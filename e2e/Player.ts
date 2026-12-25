@@ -336,8 +336,12 @@ export class Player {
       (special && ((col === bomb.col && Math.abs(row - bomb.row) <= range + 1) || (row === bomb.row && Math.abs(col - bomb.col) <= range + 1) || (Math.abs(col - bomb.col) === 1 && Math.abs(row - bomb.row) === 1)));
   }
 
-  /** The best tile to break crates from without getting caught, and the way out. */
+  /** The best tile to break crates from without getting caught, and the way out. Leaves power-ups alone if it can. */
   bombSpot(): { to: GridPos[]; escape: GridPos[] } | null {
+    return this.findSpot((tile) => this.match!.powerUps.some((powerUp) => same(powerUp, tile))) ?? this.findSpot(() => false);
+  }
+
+  private findSpot(avoid: (tile: GridPos) => boolean): { to: GridPos[]; escape: GridPos[] } | null {
     const { map } = this.match!;
     const { range } = this.stats;
     const home = map.spawns[this.slot];
@@ -346,13 +350,13 @@ export class Player {
       const { crates } = expectedBlast(map, { ...tile, range });
       if (crates.length === 0) return false;
       const danger = this.danger(tile, range);
-      const escape = this.pathTo((candidate) => !danger(candidate), undefined, tile);
-      const to = this.pathTo((candidate) => same(candidate, tile));
+      const escape = this.pathTo((candidate) => !danger(candidate), avoid, tile);
+      const to = this.pathTo((candidate) => same(candidate, tile), avoid);
       if (!escape || escape.length > 7 || !to) return false;
       const value = crates.length + 0.8 * (Math.abs(tile.col - home.col) + Math.abs(tile.row - home.row)) - 0.3 * to.length - 0.1 * escape.length;
       if (!best || value > best.value) best = { to, escape, value };
       return false;
-    });
+    }, avoid);
     return best;
   }
 

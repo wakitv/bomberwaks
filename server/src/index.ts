@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import express from 'express';
 import { PROTOCOL_VERSION } from '@bomberwaks/shared';
@@ -6,6 +7,8 @@ import { log } from './logger';
 import { MemoryMatchStore } from './MatchStore';
 import { SocketServer } from './SocketServer';
 
+// Settings for this computer. A host such as Render provides its own.
+if (existsSync('.env')) process.loadEnvFile('.env');
 const config = loadConfig(process.env);
 
 const app = express();
@@ -29,6 +32,12 @@ http.listen(config.port, () => {
     port: typeof address === 'object' && address ? address.port : config.port,
     origins: config.origins === '*' ? 'any (development)' : config.origins.join(' '),
   });
+});
+
+http.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error;
+  log.warn(`port ${config.port} is already in use, probably by another copy of this server`);
+  process.exit(1);
 });
 
 let stopping = false;

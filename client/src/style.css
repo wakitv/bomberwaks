@@ -1553,6 +1553,7 @@ body[data-screen="match"] .notices {
   padding: 0;
   border: 0;
   background: rgb(23 20 43 / 0.72);
+  color: var(--ink);
 }
 
 .cover[open] {
@@ -1954,7 +1955,7 @@ body[data-screen="match"] .notices {
 
 @keyframes jump {
   40% {
-    transform: scale(1.4);
+    transform: translateY(-4px) scale(1.15);
   }
 }
 

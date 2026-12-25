@@ -188,37 +188,45 @@ export const match: Scenario = async (env, check, players) => {
   });
 
   await check('12', 'Power-ups are the same for both players', async () => {
-    const collected = () => one.of('power-up-collected').find(({ slot }) => slot === 0);
-    let stats = structuredClone(one.stats);
-    let kind: PowerUpKind | undefined;
+    const before = structuredClone(one.stats);
+    const [pickups, placed] = [one.of('power-up-collected').length, one.of('bomb-placed').length];
+    const collected = () => one.of('power-up-collected').slice(pickups).filter(({ slot }) => slot === 0);
     const collect = async (): Promise<void> => {
-      for (let round = 0; round < 14 && !collected(); round++) {
+      for (let round = 0; round < 14 && collected().length === 0; round++) {
         const { powerUps } = one.match!;
         const path = one.pathTo((tile) => powerUps.some((powerUp) => same(powerUp, tile)));
-        if (!path) {
+        if (path) {
+          await one.walk(path);
+          await one.until('the power-up', () => collected().length > 0, 1000);
+        } else {
           await one.breakCrates();
-          continue;
         }
-        const target = powerUps.find((powerUp) => same(powerUp, path.at(-1)!))!;
-        kind = target.kind;
-        stats = structuredClone(one.stats);
-        await one.walk(path);
-        await one.until('the power-up', collected, 1000);
       }
     };
     await Promise.all([collect(), loseLife(two)]);
-    const event = collected();
-    assert(event && kind, 'No power-up was found in 14 rounds');
-    await two.until('the same pickup', () => two.of('power-up-collected').some(({ id, slot }) => id === event.id && slot === 0), 1000);
+    // Usually one, but another may lie on the way.
+    const kinds = collected().map(({ id }) => one.of('power-up-spawned').find(({ powerUp }) => powerUp.id === id)!.powerUp.kind);
+    assert(kinds.length > 0, 'No power-up was found in 14 rounds');
+    await two.until('the same pickups', () => equal(two.of('power-up-collected'), one.of('power-up-collected')), 1000);
     assert(equal(one.match!.powerUps, two.match!.powerUps), 'Different power-ups are left on the ground');
+    const count = (kind: PowerUpKind) => kinds.filter((other) => other === kind).length;
+    const used = one.of('bomb-placed').slice(placed).filter(({ bomb }) => bomb.owner === 0 && bomb.special).length;
+    const should = {
+      maxBombs: before.maxBombs + count('bomb'),
+      range: before.range + count('fire'),
+      speedLevel: before.speedLevel + count('speed'),
+      specialCharges: before.specialCharges + count('special') - used,
+    };
     const now = one.stats;
-    const works = { bomb: now.maxBombs === stats.maxBombs + 1, fire: now.range === stats.range + 1, speed: now.speedLevel === stats.speedLevel + 1, shield: now.shieldUntil > one.clock, special: now.specialCharges === stats.specialCharges + 1 }[kind];
-    assert(works, `The power-up "${kind}" had no effect`);
+    for (const name of Object.keys(should) as (keyof typeof should)[]) {
+      assert(now[name] === should[name], `After "${kinds.join(', ')}", ${name} is ${now[name]} instead of ${should[name]}`);
+    }
+    assert(count('shield') === 0 || now.shieldUntil > one.clock, 'The shield had no effect');
     assert(two.stats.pickups === 0 && two.stats.range === 2 && two.stats.maxBombs === 1, 'It also changed Player 2');
     await pause(80);
     const panels = await Promise.all(both.map((player) => player.text('.panel--0 .panel__stats')));
     assert(panels[0] === panels[1], 'The two browsers show different values');
-    return `collected "${kind}"`;
+    return `collected "${kinds.join(', ')}"`;
   });
 
   await check('6', 'Each camera follows its own player', async () => {
