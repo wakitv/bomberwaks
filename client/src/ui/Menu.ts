@@ -1,7 +1,7 @@
 import { MAX_NAME_LENGTH, ROOM_CODE_LENGTH, parseRoomCode } from '@bomberwaks/shared';
 import type { Connection } from '../multiplayer/Connection';
 import { Dialog } from './Dialog';
-import { h, setText, show } from './dom';
+import { freeAreaAround, h, setText, show } from './dom';
 import { icon } from './icons';
 import { logo } from './Logo';
 import { REFUSALS } from './messages';
@@ -217,10 +217,7 @@ export class Menu {
 
   /** The free part of the page, where the 3D scene should show the characters. */
   freeArea(width: number, height: number): { x: number; y: number; width: number; height: number } {
-    const { right, top, width: used } = this.element.firstElementChild!.getBoundingClientRect();
-    // A panel over the whole width sits at the bottom, otherwise at the left.
-    if (used > width * 0.75) return { x: 0, y: 0, width, height: Math.max(80, top) };
-    return { x: right, y: 0, width: width - right, height };
+    return freeAreaAround(this.element.firstElementChild!, width, height);
   }
 
   update(connection: Connection): void {

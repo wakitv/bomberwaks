@@ -1,6 +1,6 @@
 import type { MatchResult, PlayerSlot, PlayerStats, RoomView } from '@bomberwaks/shared';
 import type { Viewport } from '../game/Stage';
-import { h, setText, show } from './dom';
+import { freeAreaAround, h, setText, show } from './dom';
 
 export interface ResultActions {
   rematch(want: boolean): void;
@@ -96,9 +96,7 @@ export class Results {
 
   /** The free part of the page, where the winner stands. */
   freeArea(width: number, height: number): Viewport {
-    const { left, top, width: used } = this.card.getBoundingClientRect();
-    if (used > width * 0.75) return { x: 0, y: 0, width, height: Math.max(80, top) };
-    return { x: 0, y: 0, width: Math.max(80, left), height };
+    return freeAreaAround(this.card, width, height);
   }
 
   setVisible(visible: boolean): void {

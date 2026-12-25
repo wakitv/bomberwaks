@@ -24,6 +24,22 @@ export function show(element: HTMLElement, visible: boolean): void {
   if (element.hidden === visible) element.hidden = !visible;
 }
 
+/**
+ * The largest part of the page that a panel leaves free: above it, or on one of
+ * its sides. The 3D scene behind the panel is framed to fit in there.
+ */
+export function freeAreaAround(panel: Element, width: number, height: number): { x: number; y: number; width: number; height: number } {
+  const { left, right, top } = panel.getBoundingClientRect();
+  const areas = [
+    { x: 0, y: 0, width, height: Math.max(80, top) },
+    { x: 0, y: 0, width: Math.max(80, left), height },
+    { x: right, y: 0, width: Math.max(80, width - right), height },
+  ];
+  // The scenes are about as wide as they are high, so the shorter side decides.
+  const room = (area: { width: number; height: number }): number => Math.min(area.width, area.height);
+  return areas.reduce((best, area) => (room(area) > room(best) ? area : best));
+}
+
 /** Restarts a CSS animation by adding its class again. */
 export function replay(element: Element, className: string): void {
   element.classList.remove(className);
