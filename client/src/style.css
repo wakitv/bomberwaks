@@ -570,6 +570,11 @@ body[data-screen="lobby"] :focus-visible {
   font-weight: 700;
 }
 
+/* Keys that belong together stay together. */
+.keys {
+  white-space: nowrap;
+}
+
 .arrow .icon {
   vertical-align: -0.12em;
 }
@@ -1715,6 +1720,10 @@ body[data-screen="results"] .corner {
     padding: 2.4dvh 22px 1.6dvh;
   }
 
+  .menu__actions .btn--big {
+    min-height: min(60px, 9.4dvh);
+  }
+
   .menu__status {
     padding-bottom: 2.2dvh;
   }
@@ -1994,6 +2003,7 @@ body[data-screen="results"] .corner {
 /* Phones held sideways. */
 @media (max-height: 520px) and (min-aspect-ratio: 1/1) {
   .menu {
+    justify-content: flex-start;
     padding-block: 8px;
   }
 
