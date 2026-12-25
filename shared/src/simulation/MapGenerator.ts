@@ -1,13 +1,6 @@
-import {
-  Cell,
-  GRID_COLS,
-  GRID_ROWS,
-  cellIndex,
-  type GridPos,
-  type MapData,
-  type Pair,
-  type PowerUpKind,
-} from '@bomberwaks/shared';
+import { GRID_COLS, GRID_ROWS } from '../constants';
+import { cellIndex } from '../grid';
+import { Cell, type GridPos, type MapData, type Pair, type PowerUpKind } from '../types';
 import { shuffle } from './random';
 import type { Arena, RandomSource } from './types';
 

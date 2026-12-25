@@ -1,7 +1,20 @@
-import { Cell, DIR_DELTA, Dir, GRID_COLS, GRID_ROWS, cellAt, cellIndex, inBounds, type GridPos, type MapData } from '@bomberwaks/shared';
 import { describe, expect, it } from 'vitest';
-import { LAYOUTS, buildArena, generateArena } from '../src/MapGenerator';
-import { seededRandom } from '../src/random';
+import {
+  Cell,
+  DIR_DELTA,
+  Dir,
+  GRID_COLS,
+  GRID_ROWS,
+  LAYOUTS,
+  buildArena,
+  cellAt,
+  cellIndex,
+  generateArena,
+  inBounds,
+  seededRandom,
+  type GridPos,
+  type MapData,
+} from '../src';
 
 const STEPS = [Dir.Up, Dir.Down, Dir.Left, Dir.Right].map((dir) => DIR_DELTA[dir]);
 

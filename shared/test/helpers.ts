@@ -2,11 +2,14 @@ import {
   Cell,
   DEFAULT_RULES,
   Dir,
+  GameSimulation,
   GRID_COLS,
   GRID_ROWS,
   POSITION_SCALE,
   TICK_RATE,
   cellIndex,
+  seededRandom,
+  type Arena,
   type GameEvent,
   type GameRules,
   type GridPos,
@@ -14,10 +17,7 @@ import {
   type PlayerSlot,
   type PowerUpKind,
   type Snapshot,
-} from '@bomberwaks/shared';
-import { GameSimulation } from '../src/GameSimulation';
-import { seededRandom } from '../src/random';
-import type { Arena } from '../src/types';
+} from '../src';
 
 /** Draws an arena from text: # wall, o crate, anything else floor. Missing tiles are floor. */
 export function arenaFrom(

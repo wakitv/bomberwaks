@@ -1,21 +1,22 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import type {
-  InputCommand,
-  MatchResult,
-  MatchState,
-  MemberView,
-  Pair,
-  PlayerSlot,
-  Reply,
-  RoomPhase,
-  RoomView,
-  SeriesScore,
+import {
+  GameSimulation,
+  generateArena,
+  seededRandom,
+  type InputCommand,
+  type MatchResult,
+  type MatchState,
+  type MemberView,
+  type Pair,
+  type PlayerSlot,
+  type RandomSource,
+  type Reply,
+  type RoomPhase,
+  type RoomView,
+  type SeriesScore,
 } from '@bomberwaks/shared';
-import { GameSimulation } from './GameSimulation';
-import { generateArena } from './MapGenerator';
-import { seededRandom } from './random';
 import type { ServerConfig } from './config';
-import { fail, ok, type RandomSource, type RoomChannel } from './types';
+import { fail, ok, type RoomChannel } from './types';
 
 interface Member {
   readonly playerId: string;

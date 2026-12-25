@@ -1,4 +1,4 @@
-import { Dir, TICK_RATE, type GridPos, type PowerUpKind } from '@bomberwaks/shared';
+import { Dir, TICK_RATE, type GridPos, type PowerUpKind } from '../src';
 import { describe, expect, it } from 'vitest';
 import { TestMatch, arenaFrom } from './helpers';
 

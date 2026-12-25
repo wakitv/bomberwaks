@@ -1,17 +1,8 @@
-import {
-  ARM_DIRS,
-  CORNER_DELTAS,
-  DIR_DELTA,
-  blastCells,
-  cellIndex,
-  type BlastArms,
-  type BlastCorners,
-  type BlastState,
-  type BombState,
-  type GameRules,
-  type GridPos,
-} from '@bomberwaks/shared';
+import { blastCells, cellIndex } from '../grid';
+import type { GameRules } from '../rules';
+import type { BlastState, BombState, GridPos } from '../types';
 import type { CollisionSystem } from './CollisionSystem';
+import { chainReaction } from './explosions';
 import type { BombPlacer, PlayerEntity } from './types';
 
 export interface Detonation {
@@ -84,34 +75,34 @@ export class BombSystem implements BombPlacer {
 
   /** Sets off every bomb whose fuse has run out, plus any bombs those reach. */
   detonateDue(clock: number, players: readonly PlayerEntity[]): Detonation | null {
-    const queue = [...this.bombs.values()].filter((bomb) => clock >= bomb.detonatesAt);
-    if (queue.length === 0) return null;
+    const due = this.activeBombs.filter((bomb) => clock >= bomb.detonatesAt);
+    if (due.length === 0) return null;
 
-    const blasts: BlastState[] = [];
+    const chain = chainReaction(due, (index) => this.byCell.get(index), this.collision);
+    const blasts = chain.map(
+      ({ bomb: { id, owner, col, row, special }, arms, corners }): BlastState => ({
+        id,
+        owner,
+        col,
+        row,
+        arms,
+        corners,
+        special,
+        startedAt: clock,
+        endsAt: clock + this.rules.blastMs,
+      }),
+    );
     const crates = new Map<number, BlastState>();
-    const triggered = new Set(queue.map((bomb) => bomb.id));
-
-    // Every blast is traced against the arena as it was before this tick's
-    // explosions. Two bombs that reach the same crate therefore both stop at it,
-    // whichever is handled first, and each bomb goes off exactly once.
-    for (let bomb = queue.shift(); bomb; bomb = queue.shift()) {
-      const blast = this.trace(bomb, clock);
-      blasts.push(blast);
+    for (const blast of blasts) {
       for (const { col, row } of blastCells(blast)) {
         const index = cellIndex(col, row);
         if (this.collision.isCrate(col, row) && !crates.has(index)) crates.set(index, blast);
-        const other = this.byCell.get(index);
-        if (other && !triggered.has(other.id)) {
-          triggered.add(other.id);
-          queue.push(other);
-        }
       }
     }
 
-    for (const id of triggered) {
-      const bomb = this.bombs.get(id)!;
+    for (const { bomb } of chain) {
       bomb.active = false;
-      this.bombs.delete(id);
+      this.bombs.delete(bomb.id);
       this.byCell.delete(cellIndex(bomb.col, bomb.row));
       this.collision.removeBomb(bomb.col, bomb.row);
       const owner = players[bomb.owner]!;
@@ -122,32 +113,5 @@ export class BombSystem implements BombPlacer {
     for (const blast of blasts) this.collision.addBlast(blast);
     this.burning.push(...blasts);
     return { blasts, crates };
-  }
-
-  private trace(bomb: BombState, clock: number): BlastState {
-    const arms = ARM_DIRS.map((dir) => {
-      const { dx, dy } = DIR_DELTA[dir];
-      for (let distance = 1; distance <= bomb.range; distance++) {
-        const col = bomb.col + dx * distance;
-        const row = bomb.row + dy * distance;
-        if (this.collision.isWall(col, row)) return distance - 1;
-        if (this.collision.isCrate(col, row) && !bomb.special) return distance;
-      }
-      return bomb.range;
-    }) as BlastArms;
-    const corners = CORNER_DELTAS.map(({ dx, dy }) =>
-      bomb.special && !this.collision.isWall(bomb.col + dx, bomb.row + dy) ? 1 : 0,
-    ) as BlastCorners;
-    return {
-      id: bomb.id,
-      owner: bomb.owner,
-      col: bomb.col,
-      row: bomb.row,
-      arms,
-      corners,
-      special: bomb.special,
-      startedAt: clock,
-      endsAt: clock + this.rules.blastMs,
-    };
   }
 }

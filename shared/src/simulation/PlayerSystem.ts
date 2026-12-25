@@ -1,17 +1,8 @@
-import {
-  Dir,
-  POSITION_SCALE,
-  TICK_RATE,
-  occupiedCell,
-  speedForLevel,
-  stepBody,
-  type GameEvent,
-  type GameRules,
-  type GridPos,
-  type InputCommand,
-  type MotionWire,
-  type PlayerSlot,
-} from '@bomberwaks/shared';
+import { POSITION_SCALE, TICK_RATE } from '../constants';
+import { occupiedCell, stepBody, type InputCommand } from '../movement';
+import type { GameEvent } from '../protocol';
+import { speedForLevel, type GameRules } from '../rules';
+import { Dir, type GridPos, type MotionWire, type PlayerSlot } from '../types';
 import type { CollisionSystem } from './CollisionSystem';
 import type { BombPlacer, PlayerEntity } from './types';
 

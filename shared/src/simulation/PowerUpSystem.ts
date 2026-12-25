@@ -1,14 +1,8 @@
-import {
-  blastCells,
-  cellIndex,
-  occupiedCell,
-  type BlastState,
-  type GameEvent,
-  type GameRules,
-  type GridPos,
-  type PowerUpKind,
-  type PowerUpState,
-} from '@bomberwaks/shared';
+import { blastCells, cellIndex } from '../grid';
+import { occupiedCell } from '../movement';
+import type { GameEvent } from '../protocol';
+import type { GameRules } from '../rules';
+import type { BlastState, GridPos, PowerUpKind, PowerUpState } from '../types';
 import type { CollisionSystem } from './CollisionSystem';
 import { pickWeighted } from './random';
 import type { PlayerEntity, RandomSource } from './types';

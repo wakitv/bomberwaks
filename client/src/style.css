@@ -1996,6 +1996,15 @@ body[data-screen="results"] .corner {
     height: 62px;
   }
 
+  .seat__name {
+    font-size: 18px;
+  }
+
+  .seat__link {
+    font-size: 15px;
+    line-height: 1.2;
+  }
+
   .lobby__hint {
     max-width: 250px;
     font-size: 15px;

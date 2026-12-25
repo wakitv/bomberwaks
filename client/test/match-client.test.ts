@@ -2,18 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_RULES,
   Dir,
+  GameSimulation,
+  LAYOUTS,
   POSITION_SCALE,
   TICK_MS,
+  buildArena,
   parseInput,
+  seededRandom,
   type GameEvent,
   type GameRules,
   type InputWire,
   type PlayerSlot,
   type Snapshot,
 } from '@bomberwaks/shared';
-import { GameSimulation } from '../../server/src/GameSimulation';
-import { LAYOUTS, buildArena } from '../../server/src/MapGenerator';
-import { seededRandom } from '../../server/src/random';
 import { Directions } from '../src/controls/Directions';
 import { MatchClient, type ControlSample, type ShownBomb } from '../src/multiplayer/MatchClient';
 

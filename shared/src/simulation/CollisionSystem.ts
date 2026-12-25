@@ -1,14 +1,10 @@
-import {
-  Cell,
-  blastCells,
-  cellIndex,
-  inBounds,
-  type BlastState,
-  type MotionWorld,
-} from '@bomberwaks/shared';
+import { blastCells, cellIndex, inBounds } from '../grid';
+import type { MotionWorld } from '../movement';
+import { Cell, type BlastState } from '../types';
+import type { BlastWorld } from './explosions';
 
 /** Owns the arena grid and answers every "what is on this tile?" question. */
-export class CollisionSystem implements MotionWorld {
+export class CollisionSystem implements MotionWorld, BlastWorld {
   readonly cells: Cell[];
   private readonly bombCells = new Set<number>();
   /** Burning blasts by tile. */

@@ -1,18 +1,8 @@
-import {
-  TICK_RATE,
-  type GameEvent,
-  type GameRules,
-  type InputCommand,
-  type MapData,
-  type MatchEndReason,
-  type MatchPlayerInfo,
-  type MatchResult,
-  type MatchState,
-  type Pair,
-  type PlayerSlot,
-  type PlayerStats,
-  type Snapshot,
-} from '@bomberwaks/shared';
+import { TICK_RATE } from '../constants';
+import type { InputCommand } from '../movement';
+import type { GameEvent, Snapshot } from '../protocol';
+import type { GameRules } from '../rules';
+import type { MapData, MatchEndReason, MatchPlayerInfo, MatchResult, MatchState, Pair, PlayerSlot, PlayerStats } from '../types';
 import { BombSystem } from './BombSystem';
 import { CollisionSystem } from './CollisionSystem';
 import { PlayerSystem, createPlayer } from './PlayerSystem';
@@ -35,7 +25,8 @@ export interface SimulationOptions {
  * One match. This is the only place where the game's state changes.
  *
  * It knows nothing about sockets or real time: each step() plays exactly one
- * tick, so a match can be paused, tested, or replayed from its inputs.
+ * tick, so a match can be paused, tested, or replayed from its inputs. The
+ * server runs it for online matches, and the page runs it for solo matches.
  */
 export class GameSimulation {
   readonly rules: GameRules;

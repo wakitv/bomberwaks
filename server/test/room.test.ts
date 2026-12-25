@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   Dir,
   TICK_MS,
+  seededRandom,
   type MatchResult,
   type MatchState,
   type PlayerSlot,
@@ -10,7 +11,6 @@ import {
 } from '@bomberwaks/shared';
 import { loadConfig, type ServerConfig } from '../src/config';
 import { GameRoom } from '../src/GameRoom';
-import { seededRandom } from '../src/random';
 import type { RoomChannel } from '../src/types';
 
 const PLAYERS = ['blue', 'red'] as const;
