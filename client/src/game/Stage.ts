@@ -52,7 +52,7 @@ export class Stage {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
-    // The shadow map is drawn once per frame and shared by both views.
+    // The shadow map is drawn once per frame, also when the lobby shows two views.
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.setScissorTest(true);
     // Transparent wherever nothing is drawn, so the page shows around the lobby's portraits.

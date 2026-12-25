@@ -4,62 +4,89 @@ import { damp } from '../game/Character';
 
 const PITCH = MathUtils.degToRad(57);
 const FOV = 36;
-/** Tiles that must fit across and down the view, whatever its shape. */
-export const MIN_ACROSS = 9.2;
-const MIN_DOWN = 7.8;
-/** How far past the arena's edge the view may look, in tiles. */
-const MARGIN_SIDE = 1.5;
+/** How much of the surroundings belongs in the picture, in tiles beyond the outer rows. */
+const MARGIN_SIDE = 1;
 const MARGIN_BOTTOM = 1.3;
 /** More at the top, so a player in the last row fits in with their name tag. */
 const MARGIN_TOP = 2;
+/** The outer edge of the front wall. No other part of the arena looks this wide. */
+const FRONT = GRID_ROWS / 2 + 0.85;
+/** Tiles never get narrower than this, in pixels, even if that hides a part of the arena. */
+export const SMALLEST_TILE = 30;
+/** Up to this width, seeing every column matters less than larger tiles. Every row still has to fit. */
+const COMFORTABLE_TILE = 38;
+/** How far the view leans towards the player when it shows the whole arena, in tiles. */
+const LEAN = 0.35;
 
-/** Follows one player from above and behind. Each viewport has its own. */
+/** What lies on top of the picture, measured from the edges of the page in pixels. */
+export interface Covered {
+  top: number;
+  bottom: number;
+  /** On the left and on the right. */
+  side: number;
+}
+
+/**
+ * Looks down at the arena from the front. It shows everything if there is room.
+ * On phones it comes closer and follows one player instead.
+ */
 export class FollowCamera {
   readonly camera = new PerspectiveCamera(FOV, 1, 0.5, 260);
   /** Turned off by the "camera shake" setting. */
   shakeEnabled = true;
   private readonly focus = new Vector3();
   private readonly target = new Vector3();
-  private distance = 14;
-  private limitX = 0;
-  private nearZ = 0;
-  private farZ = 0;
-  private headroom = 0;
-  private across = 0;
+  private readonly point = new Vector3();
+  private readonly page = { width: 1, height: 1 };
+  private distance = 20;
+  /** Where to look while the player is in the middle, and how far to go with them. */
+  private middle = 0;
+  private range = { x: 0, z: 0 };
   private trauma = 0;
   private time = Math.random() * 100;
 
-  /**
-   * `headroom` is the share of the view's height that a panel covers at the top.
-   * `across` is how many tiles should fit side by side.
-   */
-  setView(aspect: number, headroom: number, across = MIN_ACROSS): void {
-    if (aspect === this.camera.aspect && headroom === this.headroom && across === this.across) return;
-    this.camera.aspect = aspect;
-    this.headroom = headroom;
-    this.across = across;
-    this.camera.updateProjectionMatrix();
-    const half = Math.tan(MathUtils.degToRad(FOV) / 2);
-    const down = MIN_DOWN / (1 - headroom);
-    this.distance = Math.max(across / (2 * half * aspect), (down * Math.sin(PITCH)) / (2 * half));
-    this.limitX = Math.max(0, GRID_COLS / 2 + MARGIN_SIDE - this.distance * half * aspect);
+  setView(width: number, height: number, covered: Covered): void {
+    const { camera } = this;
+    Object.assign(this.page, { width, height });
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
 
-    // Where the lines of sight at the top and bottom of the free area meet the ground.
-    const reach = (angle: number): number =>
-      this.distance * (Math.cos(PITCH) - Math.sin(PITCH) / Math.tan(PITCH - angle));
-    this.farZ = -(GRID_ROWS / 2 + MARGIN_TOP) - reach(Math.atan(half * (1 - 2 * headroom)));
-    this.nearZ = GRID_ROWS / 2 + MARGIN_BOTTOM - reach(-Math.atan(half));
-    // Everything fits: stay in the middle.
-    if (this.farZ > this.nearZ) this.farZ = this.nearZ = (this.farZ + this.nearZ) / 2;
+    const half = Math.tan(MathUtils.degToRad(FOV) / 2);
+    const tilt = Math.cos(PITCH);
+    // Where a line of sight meets the ground, seen from a distance of 1.
+    const ground = (angle: number): number => tilt - Math.sin(PITCH) / Math.tan(PITCH - angle);
+    const top = ground(Math.atan(half * (1 - (2 * covered.top) / height)));
+    const bottom = ground(-Math.atan(half * (1 - (2 * covered.bottom) / height)));
+    const centre = (top + bottom) / 2;
+    const side = half * camera.aspect * (1 - (2 * covered.side) / width);
+
+    const deep = GRID_ROWS + MARGIN_TOP + MARGIN_BOTTOM;
+    const wide = GRID_COLS / 2 + MARGIN_SIDE;
+    // The front wall is closer than the point in the middle of the view.
+    const closer = tilt * (FRONT + (MARGIN_TOP - MARGIN_BOTTOM) / 2);
+    const forRows = deep / (bottom - top);
+    const forColumns = (wide / side + closer) / (1 - tilt * centre);
+    const forTile = (pixels: number): number => height / (2 * half * pixels);
+    this.distance = Math.min(Math.max(forRows, forColumns), Math.max(forRows, forTile(COMFORTABLE_TILE)), forTile(SMALLEST_TILE));
+
+    const toFront = this.distance * (1 - tilt * centre) - closer;
+    this.range = {
+      x: Math.max(LEAN, wide - toFront * side),
+      z: Math.max(LEAN, (deep - this.distance * (bottom - top)) / 2),
+    };
+    this.middle = (MARGIN_BOTTOM - MARGIN_TOP) / 2 - this.distance * centre;
   }
 
-  /** Sets where to look. The camera glides there, but stays over the arena. */
+  /** Sets which player position to follow. The camera glides there. */
   follow(x: number, z: number): void {
-    this.target.set(
-      MathUtils.clamp(x, -this.limitX, this.limitX),
-      0,
-      MathUtils.clamp(z, this.farZ, this.nearZ),
-    );
+    // A player at a wall sees up to the edge of the picture's surroundings, but not beyond.
+    this.target.set((x / (GRID_COLS / 2 - 0.5)) * this.range.x, 0, this.middle + (z / (GRID_ROWS / 2 - 0.5)) * this.range.z);
+  }
+
+  /** Where a point in the world appears on the page, in pixels. It may be outside. */
+  locate(x: number, y: number, z: number): { x: number; y: number } {
+    const at = this.point.set(x, y, z).project(this.camera);
+    return { x: ((at.x + 1) / 2) * this.page.width, y: ((1 - at.y) / 2) * this.page.height };
   }
 
   /** Jumps to the target without gliding. */

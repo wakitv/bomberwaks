@@ -1,0 +1,30 @@
+import type { SettingsStore } from '../settings';
+import { h } from './dom';
+
+/** A slider for one volume. Every slider for the same volume moves along. */
+function slider(store: SettingsStore, label: string, key: 'music' | 'effects', onRelease: (() => void) | null = null): HTMLElement {
+  const input = h('input', { type: 'range', min: '0', max: '100', step: '5' });
+  input.oninput = () => {
+    store.set(key, Number(input.value) / 100);
+    // Whoever changes the volume wants to hear it.
+    store.set('muted', false);
+  };
+  input.onchange = onRelease;
+  store.watch((settings) => {
+    input.value = String(Math.round(settings[key] * 100));
+    input.style.setProperty('--value', `${input.value}%`);
+  });
+  return h('label', { class: 'setting setting--slider' }, h('span', {}, label), input);
+}
+
+export function toggle(store: SettingsStore, label: string, key: 'muted' | 'shake'): HTMLElement {
+  const input = h('input', { type: 'checkbox', attrs: { role: 'switch' } });
+  input.onchange = () => store.set(key, input.checked);
+  store.watch((settings) => (input.checked = settings[key]));
+  return h('label', { class: 'setting setting--toggle' }, h('span', {}, label), input);
+}
+
+/** Everything about sound. `tryOut` plays an example at the new volume. */
+export function soundControls(store: SettingsStore, tryOut: () => void): HTMLElement[] {
+  return [slider(store, 'Music', 'music'), slider(store, 'Sound effects', 'effects', tryOut), toggle(store, 'Mute everything', 'muted')];
+}

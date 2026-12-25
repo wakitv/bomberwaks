@@ -665,6 +665,13 @@ kbd {
   font-weight: 700;
 }
 
+/* Labels in one column and sliders in the other, so that all sliders have the same length. */
+.setting--slider {
+  display: grid;
+  grid-template-columns: 6.6em minmax(0, 1fr);
+  gap: 12px;
+}
+
 .setting--choice {
   display: block;
 }
@@ -676,7 +683,7 @@ kbd {
 
 .setting input[type="range"] {
   --value: 50%;
-  flex: 0 1 250px;
+  width: 100%;
   height: 30px;
   margin: 0;
   background: none;
@@ -839,6 +846,10 @@ kbd {
   gap: 10px;
 }
 
+.ticket__sound {
+  display: none;
+}
+
 .seats {
   display: flex;
   align-items: stretch;
@@ -999,14 +1010,20 @@ kbd {
   font-size: 16px;
 }
 
-.hud > * {
-  position: absolute;
+/* Along the top: Player 1, the timer, Player 2. */
+.hud__bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
 .panel {
   --team: var(--cobalt);
+  position: relative;
   display: flex;
   align-items: center;
+  justify-self: start;
   gap: 0.75em;
   margin: 0.5em;
   padding: 0.35em 0.8em 0.45em 0.4em;
@@ -1020,14 +1037,13 @@ kbd {
 
 .panel--1 {
   --team: var(--vermilion);
-}
-
-[data-direction="side"] .panel--1 {
   flex-direction: row-reverse;
+  justify-self: end;
   padding: 0.35em 0.4em 0.45em 0.8em;
 }
 
 .panel__id {
+  flex: none;
   display: grid;
   place-items: center;
   width: 2.1em;
@@ -1115,80 +1131,72 @@ kbd {
 }
 
 .panel--out {
-  filter: saturate(0.25) brightness(0.75);
+  background: color-mix(in srgb, var(--team) 40%, var(--ink));
 }
 
-.view-note {
-  display: grid;
-  place-items: center;
-  background: rgb(23 20 43 / 0.4);
+.panel--out > :not(.stamp) {
+  opacity: 0.45;
 }
 
-.view-note .stamp {
-  position: static;
+.panel .stamp {
+  inset: 50% auto auto 50%;
+  padding: 0.1em 0.5em 0.25em;
   background: var(--paper);
+  border-width: 3px;
   color: var(--vermilion-deep);
-  font-size: clamp(30px, 5vw, 60px);
+  font-size: 1.5em;
+  translate: -50% -50%;
   animation: stamp 260ms ease-in;
 }
 
-/* The divider: a fuse that burns down as the match time runs out. */
+.cluster {
+  display: grid;
+  gap: 3px;
+  padding: 4px 12px 10px 8px;
+  background: var(--ink);
+  border-radius: 0 0 14px 14px;
+  color: var(--paper);
+}
+
+.cluster__row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* A fuse that burns down as the match time runs out. */
 .fuse {
   --burned: 0;
-  --head: calc(var(--start) + (100% - var(--start)) * var(--burned));
-  background: var(--ink);
+  position: relative;
+  height: 7px;
+  margin: 0 4px;
 }
 
 .fuse__cord,
 .fuse__spark {
   position: absolute;
+  right: calc(100% * var(--burned));
 }
 
 .fuse__cord {
-  inset: var(--head) 4px 0;
-  background: repeating-linear-gradient(35deg, var(--paper) 0 5px, #c98d3c 5px 10px);
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: repeating-linear-gradient(125deg, var(--paper) 0 5px, #c98d3c 5px 10px);
   border-radius: 3px;
 }
 
 .fuse__spark {
-  top: var(--head);
-  left: 50%;
-  width: 34px;
-  height: 34px;
-  margin: -17px;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  margin: -15px;
   background: radial-gradient(circle, #fff 0 18%, #ffd75a 28%, #ff7a1f 46%, transparent 68%);
   animation: flicker 130ms infinite alternate;
 }
 
-[data-direction="stacked"] .fuse__cord {
-  inset: 3px var(--head) 3px 0;
-  background: repeating-linear-gradient(125deg, var(--paper) 0 5px, #c98d3c 5px 10px);
-}
-
-[data-direction="stacked"] .fuse__spark {
-  top: 50%;
-  right: var(--head);
-  left: auto;
-}
-
-.cluster {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 12px 6px 7px;
-  background: var(--ink);
-  border-radius: 0 0 14px 14px;
-  color: var(--paper);
-  transform: translateX(-50%);
-}
-
-/* Ends with the divider, so it never covers the second player's panel. */
-[data-direction="stacked"] .cluster {
-  border-radius: 12px 0 0 0;
-  transform: translate(-100%, -100%);
-}
-
-.cluster__menu {
+.cluster__button {
   display: grid;
   place-items: center;
   width: 36px;
@@ -1203,7 +1211,7 @@ kbd {
   pointer-events: auto;
 }
 
-.cluster__menu:hover {
+.cluster__button:hover {
   background: rgb(255 255 255 / 0.16);
 }
 
@@ -1260,6 +1268,13 @@ kbd {
   background: #45d39e;
 }
 
+.banner,
+.count {
+  position: absolute;
+  top: var(--middle);
+  left: 50%;
+}
+
 .banner {
   display: grid;
   justify-items: center;
@@ -1273,11 +1288,6 @@ kbd {
   border-radius: 12px;
   text-align: center;
   transform: translate(-50%, 0);
-}
-
-/* Below the second player's panel. */
-[data-direction="stacked"] .banner {
-  margin-top: 80px;
 }
 
 .banner__title {
@@ -1305,6 +1315,30 @@ kbd {
 
 .count--hit {
   animation: count 1s ease-out;
+}
+
+/* Its arrow points up by itself, and to the right at an angle of zero. */
+.finder {
+  position: absolute;
+  top: -19px;
+  left: -19px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: var(--cobalt);
+  border: 3px solid var(--ink);
+  border-radius: 50%;
+  color: #fff6e0;
+  font-size: 15px;
+}
+
+.finder--1 {
+  background: var(--vermilion);
+}
+
+.finder .icon {
+  rotate: 90deg;
 }
 
 /* ----------------------------------------------------------- touch controls */
@@ -1336,11 +1370,9 @@ kbd {
   width: 124px;
   height: 124px;
   margin: -62px;
-  border: 3px solid rgb(249 236 208 / 0.45);
+  background: rgb(23 20 43 / 0.5);
+  border: 3px solid rgb(249 236 208 / 0.7);
   border-radius: 50%;
-  background:
-    conic-gradient(from 45deg, transparent 0 90deg) center,
-    rgb(249 236 208 / 0.08);
 }
 
 .stick__knob {
@@ -1506,11 +1538,39 @@ kbd {
   padding: 8px 24px 28px;
 }
 
-/* ------------------------------------------------------------------ notices */
+/* -------------------------------------------------------------------- sound */
 
-body[data-screen="match"] .notices {
-  top: calc(env(safe-area-inset-top) + 66px);
+/* The loudspeaker, in a corner that the screen leaves free. During a match it is next to the timer. */
+.corner {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  right: max(14px, env(safe-area-inset-right));
+  width: 48px;
+  min-height: 48px;
+  font-size: 19px;
 }
+
+body[data-screen="match"] .corner {
+  display: none;
+}
+
+body[data-screen="results"] .corner {
+  right: auto;
+  left: max(14px, env(safe-area-inset-left));
+}
+
+.sound {
+  position: fixed;
+  z-index: 6;
+  display: grid;
+  gap: 12px;
+  width: min(330px, calc(100vw - 20px));
+  padding: 18px 20px 20px;
+  pointer-events: auto;
+  animation: rise 160ms ease-out;
+}
+
+/* ------------------------------------------------------------------ notices */
 
 .notices {
   position: fixed;
@@ -1707,8 +1767,11 @@ body[data-screen="match"] .notices {
   }
 
   .cluster {
+    padding: 2px 8px 8px 6px;
+  }
+
+  .cluster__row {
     gap: 5px;
-    padding: 2px 8px 3px 4px;
   }
 
   .timer {
@@ -1722,6 +1785,82 @@ body[data-screen="match"] .notices {
 
   .banner__title {
     font-size: 19px;
+  }
+}
+
+@media (max-width: 800px) {
+  .signal__ping {
+    display: none;
+  }
+
+  .cluster__link {
+    min-width: 0;
+  }
+}
+
+/* The lobby fills the whole page of a phone, so its loudspeaker moves onto the ticket. */
+@media (max-width: 620px), (max-height: 520px) {
+  .ticket__sound {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 32px;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--ink);
+    font-size: 17px;
+    cursor: pointer;
+  }
+
+  body[data-screen="lobby"] .corner {
+    display: none;
+  }
+}
+
+/* Phones held upright. */
+@media (max-width: 620px) and (max-aspect-ratio: 1/1) {
+  /* The timer gets a row of its own, with both players below it. */
+  .hud__bar {
+    grid-template: "timer timer" auto "one two" auto / minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .cluster {
+    grid-area: timer;
+    justify-self: center;
+  }
+
+  .panel {
+    grid-area: one;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    justify-self: stretch;
+    gap: 3px 7px;
+    margin: 6px 3px 0 6px;
+    padding: 5px 7px 6px 5px;
+    font-size: 12.5px;
+  }
+
+  .panel--1 {
+    grid-area: two;
+    margin: 6px 6px 0 3px;
+  }
+
+  .panel__stats {
+    grid-column: 1 / -1;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 2px;
+    padding: 0;
+  }
+
+  /* All five numbers have to fit into half the width of a phone. */
+  .stat {
+    gap: 0.15em;
+    font-size: min(1em, 3.1vw);
   }
 }
 
@@ -1879,31 +2018,21 @@ body[data-screen="match"] .notices {
   }
 
   .cluster {
-    gap: 2px 6px;
-    display: grid;
-    grid-template-columns: auto auto;
-    padding: 0 6px 4px;
+    gap: 0;
+    padding: 0 8px 7px 5px;
   }
 
   .timer {
-    grid-column: 1 / -1;
-    order: -1;
     font-size: 16px;
   }
 
-  .cluster__menu {
-    width: 28px;
-    height: 24px;
-    font-size: 15px;
+  .cluster__button {
+    width: 32px;
+    height: 30px;
+    font-size: 16px;
   }
 
-  .cluster__link {
-    min-width: 0;
-  }
 
-  .signal__ping {
-    display: none;
-  }
 }
 
 /* --------------------------------------------------------------- animations */

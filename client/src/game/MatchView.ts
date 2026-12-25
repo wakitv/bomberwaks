@@ -10,7 +10,7 @@ import {
   type PlayerSlot,
   type PowerUpState,
 } from '@bomberwaks/shared';
-import type { SplitScreen } from '../camera/SplitScreen';
+import type { FollowCamera } from '../camera/FollowCamera';
 import type { SoundName } from '../audio/sounds';
 import { Arena } from './Arena';
 import { BombFactory, BombView } from './BombView';
@@ -62,12 +62,14 @@ export class MatchView {
   private readonly powerUps = new Map<number, PowerUpView>();
   /** Lights up the arena during an explosion. Only used on high quality. */
   private readonly flash = new PointLight(0xff9a3c, 0, 8, 1.6);
+  /** Whose screen this is. Nobody's in the scenes behind the menus. */
+  private localSlot: PlayerSlot | null = null;
   private fuseMs = 3000;
   private time = 0;
 
   constructor(
     private readonly stage: Stage,
-    private readonly split: SplitScreen,
+    private readonly camera: FollowCamera,
     private readonly sound: SoundPlayer,
   ) {
     this.bombFactory = new BombFactory(stage.glow);
@@ -88,6 +90,7 @@ export class MatchView {
   /** Builds the scene for a match, from its start or from the middle after a reconnect. */
   load(match: Pick<MatchState, 'rules' | 'map' | 'players' | 'motion' | 'stats'>, localSlot: PlayerSlot | null): void {
     this.clear();
+    this.localSlot = localSlot;
     this.fuseMs = match.rules.fuseMs;
     this.arena.load(match.map);
     for (const slot of [0, 1] as const) {
@@ -116,11 +119,11 @@ export class MatchView {
   }
 
   /** Shows something that just happened. */
-  handle(event: GameEvent, localSlot: PlayerSlot | null): void {
+  handle(event: GameEvent): void {
     switch (event.type) {
       case 'bomb-placed':
         // The local player's bomb was already shown when the button was pressed.
-        if (event.bomb.owner !== localSlot) this.showPlacing(event.bomb.owner, event.bomb.col);
+        if (event.bomb.owner !== this.localSlot) this.showPlacing(event.bomb.owner, event.bomb.col);
         break;
       case 'explosion':
         this.showExplosion(event.blasts, event.crates);
@@ -137,7 +140,7 @@ export class MatchView {
       case 'player-hurt':
         this.players[event.slot].character.playHurt();
         this.showHit(event.slot, 1);
-        this.sound.play('hurt', { volume: event.slot === localSlot ? 1 : 0.65 });
+        this.sound.play('hurt', { volume: event.slot === this.localSlot ? 1 : 0.65 });
         break;
       case 'shield-broken':
         this.players[event.slot].breakShield();
@@ -170,9 +173,9 @@ export class MatchView {
     for (const powerUp of this.powerUps.values()) powerUp.update(dt, this.effects);
     for (const slot of [0, 1] as const) {
       this.players[slot].update(dt, frame.players[slot]);
-      this.split.cameras[slot].follow(frame.players[slot].x, frame.players[slot].z);
       this.stepDust(dt, frame.players[slot]);
     }
+    if (this.localSlot !== null) this.camera.follow(frame.players[this.localSlot].x, frame.players[this.localSlot].z);
     this.flash.intensity *= Math.exp(-dt * 7.5);
     this.fire.update(dt);
     this.debris.update(dt);
@@ -323,10 +326,10 @@ export class MatchView {
       this.flash.color.setHex(special ? 0xc07aff : 0xff9a3c);
       this.flash.intensity = 20;
 
-      for (const slot of [0, 1] as const) {
-        const { position } = this.players[slot].group;
+      if (this.localSlot !== null) {
+        const { position } = this.players[this.localSlot].group;
         const distance = Math.hypot(position.x - x, position.z - z);
-        this.split.cameras[slot].shake(Math.max(0.12, 0.62 - distance * 0.055));
+        this.camera.shake(Math.max(0.12, 0.62 - distance * 0.055));
       }
     }
 
@@ -429,7 +432,8 @@ export class MatchView {
         });
       }
     }
-    this.split.cameras[slot].shake(0.35 + level * 0.25);
+    // Being hit has to feel different from hitting someone.
+    this.camera.shake((0.35 + level * 0.25) * (slot === this.localSlot ? 1 : 0.4));
   }
 
   private stepDust(dt: number, player: PlayerFrame): void {

@@ -2,7 +2,7 @@
   "name": "bomberwaks",
   "version": "1.0.0",
   "private": true,
-  "description": "A two-player online bomb-arena game with a server-authoritative simulation and split-screen cameras.",
+  "description": "A two-player online bomb-arena game with a server-authoritative simulation.",
   "type": "module",
   "engines": {
     "node": ">=22.12"

@@ -28,7 +28,7 @@ export class HowToPlay extends Dialog {
           'section',
           {},
           h('h3', {}, 'Controls'),
-          h('dl', { class: 'controls' }, h('dt', {}, 'Player 1'), h('dd', {}, keys('W', 'A', 'S', 'D'), ' to move, ', keys('Space'), ' for a bomb'), h('dt', {}, 'Player 2'), h('dd', {}, arrowKeys(), ' to move, ', keys('Enter'), ' for a bomb'), h('dt', {}, 'Touch'), h('dd', {}, 'Drag on the left to move, tap the bomb on the right.')),
+          h('dl', { class: 'controls' }, h('dt', {}, 'Player 1'), h('dd', {}, keys('W', 'A', 'S', 'D'), ' to move, ', keys('Space'), ' for a bomb'), h('dt', {}, 'Player 2'), h('dd', {}, arrowKeys(), ' to move, ', keys('Enter'), ' for a bomb'), h('dt', {}, 'Touch'), h('dd', {}, 'Drag on the left to move, tap the bomb on the right.'), h('dt', {}, 'Sound'), h('dd', {}, keys('M'), ' to mute, or use the loudspeaker button')),
           h('p', {}, 'Online, both sets of keys control your own player. You can change that in the settings.'),
         ),
         h(

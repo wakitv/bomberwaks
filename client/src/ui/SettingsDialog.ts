@@ -1,8 +1,9 @@
 import type { Settings, SettingsStore } from '../settings';
+import { soundControls, toggle } from './controls';
 import { Dialog } from './Dialog';
 import { h, show } from './dom';
 
-type ChoiceKey = 'quality' | 'layout' | 'keys';
+type ChoiceKey = 'quality' | 'keys';
 
 export class SettingsDialog extends Dialog {
   private readonly matchNote = h('p', { class: 'settings__note' }, 'The match goes on while this window is open.');
@@ -12,6 +13,7 @@ export class SettingsDialog extends Dialog {
   constructor(
     private readonly store: SettingsStore,
     leaveMatch: () => void,
+    tryOutSound: () => void,
   ) {
     super('Settings', 'dialog--settings');
     this.leave = h('button', { class: 'btn btn--paper btn--wide', type: 'button' });
@@ -27,13 +29,10 @@ export class SettingsDialog extends Dialog {
     };
     this.body.append(
       this.matchNote,
-      this.slider('Music', 'music'),
-      this.slider('Sound effects', 'effects'),
-      this.toggle('Mute everything', 'muted'),
+      ...soundControls(store, tryOutSound),
       this.choice('Graphics', 'quality', { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' }),
-      this.choice('Split screen', 'layout', { auto: 'Auto', side: 'Side by side', stacked: 'Stacked' }),
       this.choice('Keys', 'keys', { both: 'Both sets', wasd: 'WASD + Space', arrows: 'Arrows + Enter' }),
-      this.toggle('Shake the camera in explosions', 'shake'),
+      toggle(store, 'Shake the camera in explosions', 'shake'),
       this.leave,
     );
     this.setInMatch(false);
@@ -50,24 +49,6 @@ export class SettingsDialog extends Dialog {
     this.leave.textContent = 'Leave match';
     this.leave.classList.replace('btn--red', 'btn--paper');
     super.open();
-  }
-
-  private slider(label: string, key: 'music' | 'effects'): HTMLElement {
-    const input = h('input', { type: 'range', min: '0', max: '100', step: '5', value: String(this.store.values[key] * 100) });
-    const paint = (): void => input.style.setProperty('--value', `${input.value}%`);
-    input.oninput = () => {
-      paint();
-      this.store.set(key, Number(input.value) / 100);
-    };
-    paint();
-    return h('label', { class: 'setting setting--slider' }, h('span', {}, label), input);
-  }
-
-  private toggle(label: string, key: 'muted' | 'shake'): HTMLElement {
-    const input = h('input', { type: 'checkbox', checked: this.store.values[key], attrs: { role: 'switch' } });
-    input.onchange = () => this.store.set(key, input.checked);
-    this.store.watch((settings) => (input.checked = settings[key]));
-    return h('label', { class: 'setting setting--toggle' }, h('span', {}, label), input);
   }
 
   private choice<K extends ChoiceKey>(label: string, key: K, options: Record<Settings[K], string>): HTMLElement {

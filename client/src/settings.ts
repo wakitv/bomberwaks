@@ -1,4 +1,3 @@
-import type { SplitMode } from './camera/SplitScreen';
 import type { Quality } from './game/Stage';
 import { deviceStorage } from './multiplayer/storage';
 
@@ -11,7 +10,6 @@ export interface Settings {
   muted: boolean;
   quality: 'auto' | Quality;
   shake: boolean;
-  layout: SplitMode;
   keys: KeySet;
 }
 
@@ -21,13 +19,11 @@ const DEFAULTS: Settings = {
   muted: false,
   quality: 'auto',
   shake: true,
-  layout: 'auto',
   keys: 'both',
 };
 
 const CHOICES = {
   quality: ['auto', 'low', 'medium', 'high'],
-  layout: ['auto', 'side', 'stacked'],
   keys: ['both', 'wasd', 'arrows'],
 } as const;
 
@@ -43,7 +39,7 @@ function load(): Settings {
       const value = saved[key];
       if (typeof value === 'boolean') settings[key] = value;
     }
-    for (const key of ['quality', 'layout', 'keys'] as const) {
+    for (const key of ['quality', 'keys'] as const) {
       if ((CHOICES[key] as readonly unknown[]).includes(saved[key])) Object.assign(settings, { [key]: saved[key] });
     }
   } catch {

@@ -1,6 +1,5 @@
 import type { Pair, PlayerSlot, PlayerStats } from '@bomberwaks/shared';
-import type { SplitLayout } from '../camera/SplitScreen';
-import type { Viewport } from '../game/Stage';
+import type { Covered } from '../camera/FollowCamera';
 import { h, replay, setText, show } from './dom';
 import { icon, type IconName } from './icons';
 
@@ -22,11 +21,9 @@ class Stat {
   }
 }
 
-/** Everything about one player, at the top of their view. */
+/** Everything about one player, in a corner at the top. */
 class StatusPanel {
   readonly element: HTMLElement;
-  /** A message over the player's whole view, such as "Eliminated". */
-  readonly note: HTMLElement;
   private readonly name = h('b', { class: 'panel__name' });
   private readonly you = h('span', { class: 'panel__you' }, 'You');
   private readonly score = h('span', { class: 'panel__score' });
@@ -36,16 +33,17 @@ class StatusPanel {
   private readonly speed = new Stat('speed', 'Speed');
   private readonly special = new Stat('star', 'Starburst bombs');
   private readonly shield = new Stat('shield', 'Shield');
+  private readonly out = h('span', { class: 'stamp', hidden: true }, 'Out');
   private shownLives = -1;
 
   constructor(readonly slot: PlayerSlot) {
-    this.note = h('div', { class: 'view-note', hidden: true }, h('span', { class: 'stamp' }, 'Out'));
     this.element = h(
       'section',
       { class: `panel panel--${slot}`, attrs: { 'aria-label': `Player ${slot + 1}` } },
       h('span', { class: 'panel__id' }, `P${slot + 1}`),
       h('div', { class: 'panel__who' }, h('div', { class: 'panel__line' }, this.name, this.you), h('div', { class: 'panel__line' }, this.lives, this.score)),
       h('ul', { class: 'panel__stats' }, this.bombs.element, this.range.element, this.speed.element, this.special.element, this.shield.element),
+      this.out,
     );
   }
 
@@ -74,7 +72,7 @@ class StatusPanel {
     show(this.shield.element, shield > 0);
     if (shield > 0) this.shield.set(`${shield}s`);
     this.element.classList.toggle('panel--out', !stats.alive);
-    show(this.note, !stats.alive);
+    show(this.out, !stats.alive);
   }
 }
 
@@ -86,72 +84,75 @@ export interface HudFrame {
   ping: number | null;
 }
 
-/** Everything on top of the two views during a match. The fuse between them is the match timer. */
+/** Everything on top of the arena during a match. */
 export class Hud {
   readonly element: HTMLElement;
-  readonly panels: Pair<StatusPanel> = [new StatusPanel(0), new StatusPanel(1)];
+  /** The strip along the top. The arena is shown below it. */
+  readonly bar: HTMLElement;
+  private readonly panels: Pair<StatusPanel> = [new StatusPanel(0), new StatusPanel(1)];
+  /** Burns down as the match time runs out. */
   private readonly fuse = h('div', { class: 'fuse', attrs: { 'aria-hidden': 'true' } }, h('i', { class: 'fuse__cord' }), h('i', { class: 'fuse__spark' }));
   private readonly timer = h('output', { class: 'timer', attrs: { role: 'timer', 'aria-label': 'Time left' } });
   private readonly signal = h('span', { class: 'signal' }, h('i'), h('i'), h('i'));
   private readonly ping = h('span', { class: 'signal__ping' });
-  private readonly cluster: HTMLElement;
   private readonly banner = h('div', { class: 'banner', hidden: true, attrs: { role: 'status' } });
   private readonly bannerTitle = h('strong', { class: 'banner__title' });
   private readonly bannerText = h('span', { class: 'banner__text' });
   private readonly count = h('div', { class: 'count', hidden: true, attrs: { 'aria-live': 'assertive' } });
   private countHidesAt = 0;
+  /** Points at the opponent while they are outside the picture. */
+  private readonly finder = h('div', { class: 'finder', hidden: true, attrs: { 'aria-hidden': 'true' } }, icon('arrow'));
+  /** The page, and the part of it that nothing covers. */
+  private page = { width: 0, height: 0 };
+  private free = { left: 0, right: 0, top: 0, bottom: 0 };
 
-  constructor(openMenu: () => void) {
-    this.cluster = h(
-      'div',
-      { class: 'cluster' },
-      h('button', { class: 'cluster__menu', type: 'button', title: 'Menu (Esc)', attrs: { 'aria-label': 'Menu' }, onclick: openMenu }, icon('gear')),
-      this.timer,
-      h('div', { class: 'cluster__link' }, this.signal, this.ping),
+  constructor(openMenu: () => void, soundButton: HTMLElement) {
+    this.bar = h(
+      'header',
+      { class: 'hud__bar' },
+      this.panels[0].element,
+      h(
+        'div',
+        { class: 'cluster' },
+        h(
+          'div',
+          { class: 'cluster__row' },
+          h('button', { class: 'cluster__button cluster__menu', type: 'button', title: 'Menu (Esc)', attrs: { 'aria-label': 'Menu' }, onclick: openMenu }, icon('gear')),
+          soundButton,
+          this.timer,
+          h('div', { class: 'cluster__link' }, this.signal, this.ping),
+        ),
+        this.fuse,
+      ),
+      this.panels[1].element,
     );
     this.banner.append(this.bannerTitle, this.bannerText);
-    this.element = h('div', { class: 'hud screen' }, this.panels[0].note, this.panels[1].note, this.fuse, this.panels[0].element, this.panels[1].element, this.cluster, this.count, this.banner);
+    this.element = h('div', { class: 'hud screen' }, this.finder, this.bar, this.count, this.banner);
   }
 
   begin(names: Pair<string>, localSlot: PlayerSlot, lives: number): void {
     for (const panel of this.panels) panel.setIdentity(names[panel.slot], panel.slot === localSlot, lives);
+    this.finder.classList.toggle('finder--1', localSlot === 0);
     show(this.banner, false);
     show(this.count, false);
   }
 
-  /** Puts every part in its place around the two views. */
-  setLayout(layout: SplitLayout): void {
-    this.element.dataset.direction = layout.direction;
-    const place = (element: HTMLElement, { x, y, width, height }: Viewport): void => {
-      Object.assign(element.style, { left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` });
-    };
-    for (const panel of this.panels) {
-      const view = layout.views[panel.slot];
-      place(panel.note, view);
-      // The panel is as wide as its content, at the outer edge of its view.
-      const { style } = panel.element;
-      const alignEnd = layout.direction === 'side' && panel.slot === 1;
-      style.top = `${view.y}px`;
-      style.left = alignEnd ? 'auto' : `${view.x}px`;
-      style.right = alignEnd ? `${window.innerWidth - view.x - view.width}px` : 'auto';
-      style.maxWidth = `${view.width}px`;
-    }
-    place(this.fuse, layout.divider);
-    const { divider } = layout;
-    this.cluster.style.left = layout.direction === 'side' ? `${divider.x + divider.width / 2}px` : `${divider.x + divider.width}px`;
-    this.cluster.style.top = layout.direction === 'side' ? `${divider.y}px` : `${divider.y + divider.height}px`;
-    for (const element of [this.banner, this.count]) {
-      element.style.left = `${divider.x + divider.width / 2}px`;
-      element.style.top = `${divider.y + divider.height / 2}px`;
-    }
-    // The fuse burns down from where the timer ends.
-    const { offsetWidth, offsetHeight } = this.cluster;
-    this.fuse.style.setProperty('--start', `${(layout.direction === 'side' ? offsetHeight : offsetWidth) + 8}px`);
+  /** Keeps messages and the pointer to the opponent within the visible part of the arena. */
+  setView(width: number, height: number, { top, bottom, side }: Covered): void {
+    this.page = { width, height };
+    this.free = { left: side, right: width - side, top, bottom: height - bottom };
+    this.element.style.setProperty('--middle', `${(this.free.top + this.free.bottom) / 2}px`);
   }
 
-  /** How much of each view the status panels cover at the top. */
-  get panelHeight(): number {
-    return this.panels[0].element.offsetHeight + 6;
+  /** Where the opponent is on the page, in pixels. */
+  pointAt({ x, y }: { x: number; y: number }): void {
+    const { left, right, top, bottom } = this.free;
+    // The touch controls are see-through, the strip at the top is not.
+    const outside = x < 0 || x > this.page.width || y < top || y > this.page.height;
+    show(this.finder, outside);
+    if (!outside) return;
+    const [atX, atY] = [Math.max(left + 24, Math.min(right - 24, x)), Math.max(top + 24, Math.min(bottom - 24, y))];
+    this.finder.style.transform = `translate(${atX}px, ${atY}px) rotate(${Math.atan2(y - atY, x - atX)}rad)`;
   }
 
   update({ stats, clock, matchMs, ping }: HudFrame, now: number): void {

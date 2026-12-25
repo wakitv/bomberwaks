@@ -65,7 +65,10 @@ export class Lobby {
   private room: RoomView | null = null;
   private iAmReady = false;
 
-  constructor(private readonly actions: LobbyActions) {
+  constructor(
+    private readonly actions: LobbyActions,
+    soundButton: HTMLElement,
+  ) {
     this.share = h(
       'div',
       { class: 'ticket__share' },
@@ -74,7 +77,7 @@ export class Lobby {
     );
     this.ready = h('button', { class: 'btn btn--gold btn--big', type: 'button', onclick: () => actions.setReady(!this.iAmReady) }, 'Ready');
     this.start = h('button', { class: 'btn btn--red btn--big', type: 'button', onclick: () => actions.start() }, 'Start match');
-    this.ticket = h('header', { class: 'ticket label' }, this.heading, this.code, this.share);
+    this.ticket = h('header', { class: 'ticket label' }, this.heading, this.code, this.share, soundButton);
     this.element = h(
       'main',
       { class: 'lobby screen' },

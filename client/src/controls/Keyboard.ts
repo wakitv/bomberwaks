@@ -29,7 +29,10 @@ export class Keyboard {
     });
     window.addEventListener('keyup', (event) => {
       const action = this.keys[event.code];
-      if (action !== undefined && action !== 'bomb') this.directions.release(action);
+      if (action === undefined) return;
+      // Some browsers press the focused button only now, when the space bar comes up.
+      if (this.enabled) event.preventDefault();
+      if (action !== 'bomb') this.directions.release(action);
     });
     // A key released in another window is never reported, so let go of everything.
     window.addEventListener('blur', () => this.clear());

@@ -3,21 +3,20 @@ import type {
   MatchResult,
   MatchState,
   Pair,
-  PlayerSlot,
   RoomClosedReason,
   RoomView,
   SessionReady,
   Snapshot,
 } from '@bomberwaks/shared';
 import { AudioEngine } from './audio/AudioEngine';
-import { SplitScreen, layoutSplit } from './camera/SplitScreen';
+import { FollowCamera } from './camera/FollowCamera';
 import { Keyboard } from './controls/Keyboard';
 import { TouchControls } from './controls/TouchControls';
 import { AutoQuality } from './game/AutoQuality';
 import { MatchView } from './game/MatchView';
 import type { PlayerFrame } from './game/PlayerView';
 import { Showcase } from './game/Showcase';
-import { Stage, type Viewport } from './game/Stage';
+import { Stage } from './game/Stage';
 import { tileX, tileZ } from './game/palette';
 import { Connection, type Answer, type LinkState } from './multiplayer/Connection';
 import { MatchClient, type ControlSample } from './multiplayer/MatchClient';
@@ -32,6 +31,7 @@ import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED } from './ui/messages';
 import { Notices } from './ui/Notices';
 import { Results } from './ui/Results';
 import { SettingsDialog } from './ui/SettingsDialog';
+import { SoundControl } from './ui/SoundControl';
 
 type Screen = 'menu' | 'lobby' | 'match' | 'results';
 
@@ -44,7 +44,7 @@ export class App {
   private readonly settings = new SettingsStore();
   private readonly audio = new AudioEngine();
   private readonly stage: Stage;
-  private readonly split = new SplitScreen();
+  private readonly camera = new FollowCamera();
   private readonly view: MatchView;
   private readonly showcase: Showcase;
   private readonly quality: AutoQuality;
@@ -58,6 +58,7 @@ export class App {
   private readonly hud: Hud;
   private readonly results: Results;
   private readonly settingsDialog: SettingsDialog;
+  private readonly sound: SoundControl;
   private readonly howToPlay = new HowToPlay();
   private readonly cover = new Cover();
   private readonly insets = h('div', { class: 'safe-area', attrs: { 'aria-hidden': 'true' } });
@@ -82,7 +83,7 @@ export class App {
 
   constructor(canvas: HTMLCanvasElement, root: HTMLElement) {
     this.stage = new Stage(canvas);
-    this.view = new MatchView(this.stage, this.split, this.audio);
+    this.view = new MatchView(this.stage, this.camera, this.audio);
     this.showcase = new Showcase(this.stage, this.view);
     const start = matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
     this.quality = new AutoQuality(start, (level) => this.setQuality(level));
@@ -96,21 +97,36 @@ export class App {
       howToPlay: () => this.howToPlay.open(),
       settings: () => this.settingsDialog.open(),
     });
-    this.lobby = new Lobby({
-      setReady: (ready) => void this.ask(this.connection.request('room:ready', { ready })),
-      start: () => void this.ask(this.connection.request('room:start')),
-      leave: () => this.leaveRoom(),
-      notify: (text) => this.notices.say(text),
-    });
-    this.notices = new Notices(this.lobby.ticket);
-    this.hud = new Hud(() => this.settingsDialog.open());
+    const tryOutSound = (): void => this.audio.play('powerUp');
+    this.sound = new SoundControl(this.settings, tryOutSound);
+    this.lobby = new Lobby(
+      {
+        setReady: (ready) => void this.ask(this.connection.request('room:ready', { ready })),
+        start: () => void this.ask(this.connection.request('room:start')),
+        leave: () => this.leaveRoom(),
+        notify: (text) => this.notices.say(text),
+      },
+      this.sound.button('ticket__sound'),
+    );
+    this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'));
+    this.notices = new Notices([this.lobby.ticket, this.hud.bar]);
     this.results = new Results({
       rematch: (want) => void this.ask(this.connection.request('match:rematch', { want })),
       lobby: () => this.returnToLobby(),
       menu: () => this.leaveRoom(),
     });
-    this.settingsDialog = new SettingsDialog(this.settings, () => this.leaveRoom());
-    root.append(this.insets, this.menu.element, this.lobby.element, this.results.element, this.hud.element, this.touch.element, this.notices.element);
+    this.settingsDialog = new SettingsDialog(this.settings, () => this.leaveRoom(), tryOutSound);
+    root.append(
+      this.insets,
+      this.menu.element,
+      this.lobby.element,
+      this.results.element,
+      this.hud.element,
+      this.touch.element,
+      this.sound.button('btn btn--icon corner'),
+      this.sound.element,
+      this.notices.element,
+    );
 
     this.connection = new Connection({
       onState: (state) => this.onLink(state),
@@ -127,21 +143,27 @@ export class App {
     this.settings.watch((settings) => {
       this.audio.applySettings(settings);
       this.keyboard.setKeys(settings.keys);
-      this.split.setShake(settings.shake);
-      this.layoutKey = '';
+      this.camera.shakeEnabled = settings.shake;
       if (settings.quality === 'auto') this.quality.restart(this.quality.level);
       this.setQuality(settings.quality === 'auto' ? this.quality.level : settings.quality);
     });
     this.readInvite();
     window.addEventListener('hashchange', () => this.readInvite());
     window.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && this.screen === 'match' && !this.isDialogOpen) {
+      const { key, target } = event;
+      if (key === 'Escape' && this.sound.isOpen) {
+        this.sound.close();
+      } else if (key === 'Escape' && this.screen === 'match' && !this.isDialogOpen) {
         event.preventDefault();
         this.settingsDialog.open();
+      } else if (key.toLowerCase() === 'm' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const isTyping = target instanceof HTMLInputElement && target.type === 'text';
+        if (!isTyping) this.settings.set('muted', !this.settings.values.muted);
       }
     });
     document.addEventListener('click', (event) => {
-      if ((event.target as Element).closest('button, summary, label')) this.audio.play('click');
+      const target = event.target as Element;
+      if (target.closest('button, summary, label') && !target.matches('[type="range"]')) this.audio.play('click');
     });
     document.addEventListener('visibilitychange', () => this.onVisibility());
   }
@@ -265,9 +287,8 @@ export class App {
     this.showcase.close();
     this.view.load(match, slot);
     this.hud.begin([match.players[0].name, match.players[1].name], slot, match.rules.startingLives);
-    this.layoutKey = '';
-    this.placeCameras();
     this.route();
+    this.placeCamera();
   }
 
   private endMatch(result: MatchResult): void {
@@ -287,7 +308,7 @@ export class App {
   }
 
   private onEvent(event: GameEvent): void {
-    if (!document.hidden) this.view.handle(event, this.client!.slot);
+    if (!document.hidden) this.view.handle(event);
   }
 
   /* ---------------------------------------------------------------- actions */
@@ -401,6 +422,7 @@ export class App {
     if (wanted !== this.screen) {
       this.screen = wanted;
       document.body.dataset.screen = wanted;
+      this.sound.close();
       this.menu.setVisible(wanted === 'menu');
       this.lobby.setVisible(wanted === 'lobby');
       this.hud.setVisible(wanted === 'match');
@@ -424,7 +446,7 @@ export class App {
     // Nothing was drawn in the meantime, so build the scene from the current state.
     if (this.client && !this.result) {
       this.view.load(this.client.state(), this.client.slot);
-      this.placeCameras();
+      this.placeCamera();
     }
   }
 
@@ -432,7 +454,10 @@ export class App {
     const keys = this.keyboard.sample();
     const touch = this.touch.sample();
     const { dir, alt } = touch.dir ? touch : keys;
-    return { dir, alt, bomb: keys.bomb || touch.bomb };
+    const bomb = keys.bomb || touch.bomb;
+    // Playing on means the volume is right.
+    if (this.sound.isOpen && (dir || bomb)) this.sound.close();
+    return { dir, alt, bomb };
   }
 
   /* ------------------------------------------------------------------ frame */
@@ -472,10 +497,13 @@ export class App {
     const client = this.client!;
     client.update(now);
     const { clock, stats, match } = client;
-    this.view.update(dt, { clock, players: this.playerFrames(client, now), bombs: client.shownBombs, powerUps: client.powerUps.values() });
+    const players = this.playerFrames(client, now);
+    this.view.update(dt, { clock, players, bombs: client.shownBombs, powerUps: client.powerUps.values() });
     this.layOut();
-    this.split.update(dt);
-    this.split.render(this.stage);
+    this.camera.update(dt);
+    this.stage.draw(this.camera.camera, { x: 0, y: 0, ...this.stage.size });
+    const opponent = players[client.slot === 0 ? 1 : 0];
+    this.hud.pointAt(this.camera.locate(opponent.x, 0.5, opponent.z));
     this.hud.update({ stats, clock, matchMs: match.rules.matchMs, ping: this.connection.ping }, now);
     this.showWaiting(now);
 
@@ -530,45 +558,41 @@ export class App {
     }
   }
 
-  /** Divides the page between the two views, their divider and the touch controls. */
+  /** Places the touch controls, and tells the camera which part of the page is left for the arena. */
   private layOut(): void {
     const { width, height } = this.stage.size;
-    const mode = this.settings.values.layout;
     const touch = this.touch.active;
-    const key = `${width} ${height} ${mode} ${touch} ${this.hud.panelHeight}`;
+    const top = this.hud.bar.offsetHeight;
+    const key = `${width} ${height} ${touch} ${top}`;
     if (key === this.layoutKey) return;
     this.layoutKey = key;
 
     const safe = getComputedStyle(this.insets);
-    const [top, right, bottom, left] = [safe.paddingTop, safe.paddingRight, safe.paddingBottom, safe.paddingLeft].map(parseFloat) as [number, number, number, number];
-    const area: Viewport = { x: left, y: top, width: width - left - right, height: height - top - bottom };
+    const [right, bottom, left] = [safe.paddingRight, safe.paddingBottom, safe.paddingLeft].map(parseFloat) as [number, number, number];
+    const covered = { top, bottom, side: Math.max(left, right) };
     const portrait = height > width;
     if (touch && portrait) {
-      // The controls sit below both views, where thumbs are.
-      const deck = Math.min(230, Math.max(150, height * 0.25));
-      area.height = height - top - Math.max(deck, bottom);
-      Object.assign(this.touch.element.style, { top: `${area.y + area.height}px`, height: `${height - area.y - area.height}px` });
+      // The controls sit below the arena, where thumbs are.
+      covered.bottom = Math.max(bottom, Math.min(230, Math.max(150, height * 0.25)));
+      Object.assign(this.touch.element.style, { top: `${height - covered.bottom}px`, height: `${covered.bottom}px` });
     } else if (touch) {
-      // The controls sit beside the views, so thumbs never cover a player.
-      const side = Math.max(left, right, Math.min(150, width * 0.155));
-      area.x = side;
-      area.width = width - side * 2;
+      // The controls sit beside the arena, so thumbs never cover a player.
+      covered.side = Math.max(covered.side, Math.min(150, width * 0.155));
       Object.assign(this.touch.element.style, { top: '0', height: `${height}px` });
-      this.touch.element.style.setProperty('--side', `${side}px`);
+      this.touch.element.style.setProperty('--side', `${covered.side}px`);
     }
     this.touch.element.dataset.layout = portrait ? 'below' : 'beside';
-    const layout = layoutSplit(area, mode, Math.min(width, height) < 600 ? 10 : 16);
-    this.hud.setLayout(layout);
-    this.split.setLayout(layout, this.hud.panelHeight);
+    this.hud.setView(width, height, covered);
+    this.camera.setView(width, height, covered);
   }
 
-  /** Points both cameras at their players without gliding there. */
-  private placeCameras(): void {
+  /** Points the camera at the player without gliding there. */
+  private placeCamera(): void {
     if (!this.client) return;
     this.layOut();
-    const frames = this.playerFrames(this.client, performance.now());
-    for (const slot of [0, 1] as PlayerSlot[]) this.split.cameras[slot].follow(frames[slot].x, frames[slot].z);
-    this.split.snap();
+    const { x, z } = this.playerFrames(this.client, performance.now())[this.client.slot];
+    this.camera.follow(x, z);
+    this.camera.snap();
   }
 
   private setQuality(level: Stage['quality']): void {
