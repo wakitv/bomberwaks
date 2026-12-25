@@ -1,5 +1,16 @@
 import type { SettingsStore } from '../settings';
 import { h } from './dom';
+import { icon, type IconName } from './icons';
+
+/** A big button that says what it leads to. */
+export function choice(title: string, text: string, tone: 'red' | 'blue' | 'gold', symbol: IconName, run: () => void): HTMLButtonElement {
+  return h(
+    'button',
+    { class: `choice choice--${tone}`, type: 'button', onclick: run },
+    h('span', { class: 'choice__icon' }, icon(symbol)),
+    h('span', { class: 'choice__text' }, h('b', {}, title), h('span', {}, text)),
+  );
+}
 
 /** A slider for one volume. Every slider for the same volume moves along. */
 function slider(store: SettingsStore, label: string, key: 'music' | 'effects', onRelease: (() => void) | null = null): HTMLElement {

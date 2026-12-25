@@ -386,6 +386,20 @@ body[data-screen="lobby"] :focus-visible {
   padding: 20px 22px 14px;
 }
 
+/* On one line, however narrow the menu is. */
+.menu__actions .btn--wide {
+  font-size: clamp(12px, 4.2cqw, 15px);
+}
+
+.menu__actions .pair .btn {
+  padding-inline: 4px;
+  font-size: clamp(11px, 3.7cqw, 15px);
+}
+
+.menu__actions .pair .btn--small {
+  font-size: clamp(11px, 3.5cqw, 13px);
+}
+
 .menu__status {
   display: flex;
   align-items: center;
@@ -458,6 +472,14 @@ body[data-screen="lobby"] :focus-visible {
   gap: 16px;
   padding: 4px 24px 26px;
   overflow: auto;
+}
+
+/* Below the part that scrolls, so it is always in sight. */
+.dialog__foot {
+  display: grid;
+  gap: 10px;
+  padding: 14px 24px 24px;
+  border-top: 3px solid var(--ink);
 }
 
 .choices {
@@ -652,6 +674,12 @@ kbd {
   border: 3px solid var(--ink);
   border-radius: 8px;
   font-weight: 700;
+}
+
+.settings__warning {
+  color: var(--vermilion);
+  font-weight: 700;
+  text-align: center;
 }
 
 .setting {
@@ -1649,6 +1677,49 @@ body[data-screen="results"] .corner {
 
 /* ------------------------------------------------------------ other screens */
 
+/* Low screens. Everything gives up some of its air before it has to scroll. */
+@media (max-height: 700px) {
+  .dialog__head {
+    padding: 13px 18px 8px 22px;
+  }
+
+  .dialog__body {
+    gap: 10px;
+    padding: 4px 22px 18px;
+  }
+
+  .dialog__foot {
+    padding: 11px 22px 19px;
+  }
+
+  .choices {
+    gap: 11px;
+  }
+
+  .choice {
+    padding: 9px 14px 11px;
+  }
+}
+
+@media (max-height: 700px) and (min-aspect-ratio: 1/1) {
+  .menu__crest {
+    padding: 2.6dvh 20px 2dvh;
+  }
+
+  .menu__crest .logo {
+    font-size: min(16.4cqw, 8.8dvh);
+  }
+
+  .menu__actions {
+    gap: 1.5dvh;
+    padding: 2.4dvh 22px 1.6dvh;
+  }
+
+  .menu__status {
+    padding-bottom: 2.2dvh;
+  }
+}
+
 @media (max-width: 760px), (max-aspect-ratio: 1/1) {
   .menu {
     align-items: flex-end;
@@ -1658,7 +1729,7 @@ body[data-screen="results"] .corner {
 
   .menu__label {
     width: min(480px, 100%);
-    max-height: 74dvh;
+    max-height: calc(100dvh - 20px);
   }
 
   .menu__crest {
@@ -1928,8 +1999,9 @@ body[data-screen="results"] .corner {
 
   .menu__label {
     display: grid;
-    grid-template-columns: 0.8fr 1fr;
-    width: min(620px, 70vw);
+    grid-template-columns: 0.6fr 1fr;
+    width: clamp(460px, 72vw, 620px);
+    max-height: 100%;
   }
 
   .menu__crest {
@@ -1943,17 +2015,17 @@ body[data-screen="results"] .corner {
   }
 
   .menu__crest .logo {
-    font-size: 7.2cqw;
+    font-size: 6.1cqw;
   }
 
   .menu__actions {
-    gap: 9px;
-    padding: 14px 16px 4px;
+    gap: min(9px, 2.1dvh);
+    padding: min(14px, 3dvh) 16px 4px;
   }
 
   .menu__status {
     grid-column: 2;
-    padding-bottom: 12px;
+    padding-bottom: min(12px, 2.6dvh);
     font-size: 15px;
   }
 
@@ -1970,6 +2042,84 @@ body[data-screen="results"] .corner {
 
   .field__input {
     min-height: 38px;
+  }
+
+  .menu__actions .btn,
+  .menu .field__input {
+    min-height: min(38px, 10dvh);
+  }
+
+  .menu__actions .btn--big {
+    min-height: min(44px, 11.5dvh);
+  }
+
+  .menu__actions .btn--wide {
+    padding-inline: 8px;
+    font-size: clamp(12px, 2.4cqw, 14px);
+  }
+
+  .menu__actions .pair .btn,
+  .menu__actions .pair .btn--small {
+    font-size: clamp(10.5px, 2.2cqw, 12.5px);
+  }
+
+  .dialog__head {
+    padding: 10px 18px 6px 20px;
+  }
+
+  .dialog__title {
+    font-size: 22px;
+  }
+
+  .dialog__body {
+    padding: 4px 20px 16px;
+  }
+
+  .dialog__foot {
+    padding: 9px 20px 16px;
+  }
+
+  .dialog--play,
+  .dialog--settings {
+    width: min(700px, calc(100vw - 24px));
+  }
+
+  .choices {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+
+  .choice {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 12px 12px;
+    font-size: 15px;
+    line-height: 1.25;
+  }
+
+  .choice__icon {
+    font-size: 24px;
+  }
+
+  .choice b {
+    font-size: 16px;
+  }
+
+  .dialog--settings .dialog__body {
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 10px 26px;
+  }
+
+  /* Switches next to each other, and choices next to each other. */
+  .setting--choice {
+    order: 1;
+  }
+
+  .settings__note {
+    grid-column: 1 / -1;
+    padding: 4px 12px;
   }
 
   .lobby {
@@ -2100,6 +2250,43 @@ body[data-screen="results"] .corner {
     width: 32px;
     height: 30px;
     font-size: 16px;
+  }
+}
+
+/* Short phones, held upright. The characters above the menu need some room too. */
+@media (max-height: 700px) and (max-aspect-ratio: 1/1) {
+  .menu__crest {
+    padding: 11px 20px 8px;
+  }
+
+  .menu__crest .logo {
+    font-size: 10cqw;
+  }
+
+  .menu__actions {
+    gap: 8px;
+    padding: 11px 16px 7px;
+  }
+
+  .menu__actions .btn {
+    min-height: 40px;
+    padding-block: 6px 8px;
+  }
+
+  .menu__actions .btn--big {
+    min-height: 48px;
+  }
+
+  .menu__actions .btn--small {
+    min-height: 36px;
+  }
+
+  .menu .field__input {
+    min-height: 38px;
+  }
+
+  .menu__status {
+    padding-bottom: 12px;
   }
 }
 

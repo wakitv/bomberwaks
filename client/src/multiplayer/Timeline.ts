@@ -13,6 +13,11 @@ export class Timeline {
   private samples: { at: number; offset: number }[] = [];
   private offset = 0;
 
+  /** False until the first snapshot after a break. */
+  get isKnown(): boolean {
+    return this.samples.length > 0;
+  }
+
   /** Forget everything. Call when the match stops or goes on after a pause. */
   reset(): void {
     this.samples = [];

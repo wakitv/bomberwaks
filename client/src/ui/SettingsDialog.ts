@@ -4,10 +4,26 @@ import { Dialog } from './Dialog';
 import { h, show } from './dom';
 
 type ChoiceKey = 'quality' | 'keys';
+type Place = 'menu' | 'online' | 'solo';
+
+const NOTES: Readonly<Record<Place, string>> = {
+  menu: '',
+  online: 'The match goes on while this window is open.',
+  solo: 'The match waits for you.',
+};
+const WARNINGS: Readonly<Record<Place, string>> = {
+  menu: '',
+  online: 'Really leave? Your opponent wins.',
+  solo: 'Really leave this match?',
+};
 
 export class SettingsDialog extends Dialog {
-  private readonly matchNote = h('p', { class: 'settings__note' }, 'The match goes on while this window is open.');
+  private readonly matchNote = h('p', { class: 'settings__note' });
+  private readonly warning = h('p', { class: 'settings__warning', attrs: { role: 'alert' } });
   private readonly leave: HTMLButtonElement;
+  /** What to do about the match. Always in sight, even when the settings above have to scroll. */
+  private readonly foot: HTMLElement;
+  private place: Place = 'menu';
   private confirming = false;
 
   constructor(
@@ -16,39 +32,52 @@ export class SettingsDialog extends Dialog {
     tryOutSound: () => void,
   ) {
     super('Settings', 'dialog--settings');
-    this.leave = h('button', { class: 'btn btn--paper btn--wide', type: 'button' });
+    this.leave = h('button', { class: 'btn', type: 'button' });
     this.leave.onclick = () => {
       if (!this.confirming) {
-        this.confirming = true;
-        this.leave.textContent = 'Really leave? Your opponent wins.';
-        this.leave.classList.replace('btn--paper', 'btn--red');
+        this.setConfirming(true);
         return;
       }
       this.close();
       leaveMatch();
     };
+    this.foot = h(
+      'footer',
+      { class: 'dialog__foot' },
+      this.warning,
+      h('div', { class: 'pair' }, h('button', { class: 'btn btn--gold', type: 'button', onclick: () => this.close() }, 'Continue'), this.leave),
+    );
     this.body.append(
       this.matchNote,
       ...soundControls(store, tryOutSound),
       this.choice('Graphics', 'quality', { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' }),
       this.choice('Keys', 'keys', { both: 'Both sets', wasd: 'WASD + Space', arrows: 'Arrows + Enter' }),
       toggle(store, 'Shake the camera in explosions', 'shake'),
-      this.leave,
     );
-    this.setInMatch(false);
+    this.element.append(this.foot);
+    this.setPlace('menu');
   }
 
-  setInMatch(inMatch: boolean): void {
-    show(this.matchNote, inMatch);
-    show(this.leave, inMatch);
-    this.setTitle(inMatch ? 'Menu' : 'Settings');
+  /** Where the player is when opening this window. */
+  setPlace(place: Place): void {
+    this.place = place;
+    this.matchNote.textContent = NOTES[place];
+    show(this.matchNote, place !== 'menu');
+    show(this.foot, place !== 'menu');
+    this.setTitle({ menu: 'Settings', online: 'Menu', solo: 'Paused' }[place]);
   }
 
   override open(): void {
-    this.confirming = false;
-    this.leave.textContent = 'Leave match';
-    this.leave.classList.replace('btn--red', 'btn--paper');
+    this.setConfirming(false);
     super.open();
+  }
+
+  private setConfirming(confirming: boolean): void {
+    this.confirming = confirming;
+    this.leave.textContent = confirming ? 'Yes, leave' : 'Leave match';
+    this.leave.classList.toggle('btn--red', confirming);
+    this.warning.textContent = confirming ? WARNINGS[this.place] : '';
+    show(this.warning, confirming);
   }
 
   private choice<K extends ChoiceKey>(label: string, key: K, options: Record<Settings[K], string>): HTMLElement {

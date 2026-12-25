@@ -1,9 +1,10 @@
-import type { MatchResult, PlayerSlot, PlayerStats, RoomView } from '@bomberwaks/shared';
+import type { MatchResult, PlayerSlot, PlayerStats, RoomView, SeriesScore } from '@bomberwaks/shared';
 import type { Viewport } from '../game/Stage';
 import { freeAreaAround, h, setText, show } from './dom';
 
 export interface ResultActions {
   rematch(want: boolean): void;
+  /** Back to the lobby, or to the choice of a bot. */
   lobby(): void;
   menu(): void;
 }
@@ -77,11 +78,8 @@ export class Results {
     if (open) this.rematch.disabled = !other.online;
     setText(this.rematch, this.wanted ? 'Cancel rematch' : 'Rematch');
     show(this.lobby, !!room);
-
-    const series = room?.series;
-    const played = series ? series.wins[0] + series.wins[1] + series.draws : 0;
-    show(this.series, open && played > 1);
-    if (series) setText(this.series, `Matches won: ${series.wins[0]} to ${series.wins[1]}${series.draws ? `, ${series.draws} drawn` : ''}`);
+    setText(this.lobby, 'Return to lobby');
+    this.showSeries(open ? room.series : null);
 
     let hint = '';
     if (!room) hint = 'The room is closed.';
@@ -92,6 +90,24 @@ export class Results {
     else if (this.wanted) hint = `Waiting for ${other.name} to accept.`;
     setText(this.hint, hint);
     show(this.hint, hint !== '');
+  }
+
+  /** After a match against a bot there is nobody to wait for. */
+  updateSolo(series: SeriesScore): void {
+    this.wanted = false;
+    show(this.rematch, true);
+    this.rematch.disabled = false;
+    setText(this.rematch, 'Play again');
+    show(this.lobby, true);
+    setText(this.lobby, 'Change bot');
+    this.showSeries(series);
+    show(this.hint, false);
+  }
+
+  private showSeries(series: SeriesScore | null): void {
+    const { wins, draws } = series ?? { wins: [0, 0], draws: 0 };
+    show(this.series, wins[0]! + wins[1]! + draws > 1);
+    setText(this.series, `Matches won: ${wins[0]} to ${wins[1]}${draws ? `, ${draws} drawn` : ''}`);
   }
 
   /** The free part of the page, where the winner stands. */

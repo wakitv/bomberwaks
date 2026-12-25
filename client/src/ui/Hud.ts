@@ -95,6 +95,7 @@ export class Hud {
   private readonly timer = h('output', { class: 'timer', attrs: { role: 'timer', 'aria-label': 'Time left' } });
   private readonly signal = h('span', { class: 'signal' }, h('i'), h('i'), h('i'));
   private readonly ping = h('span', { class: 'signal__ping' });
+  private readonly link = h('div', { class: 'cluster__link' }, this.signal, this.ping);
   private readonly banner = h('div', { class: 'banner', hidden: true, attrs: { role: 'status' } });
   private readonly bannerTitle = h('strong', { class: 'banner__title' });
   private readonly bannerText = h('span', { class: 'banner__text' });
@@ -120,7 +121,7 @@ export class Hud {
           h('button', { class: 'cluster__button cluster__menu', type: 'button', title: 'Menu (Esc)', attrs: { 'aria-label': 'Menu' }, onclick: openMenu }, icon('gear')),
           soundButton,
           this.timer,
-          h('div', { class: 'cluster__link' }, this.signal, this.ping),
+          this.link,
         ),
         this.fuse,
       ),
@@ -130,8 +131,9 @@ export class Hud {
     this.element = h('div', { class: 'hud screen' }, this.finder, this.bar, this.count, this.banner);
   }
 
-  begin(names: Pair<string>, localSlot: PlayerSlot, lives: number): void {
+  begin(names: Pair<string>, localSlot: PlayerSlot, lives: number, isOnline: boolean): void {
     for (const panel of this.panels) panel.setIdentity(names[panel.slot], panel.slot === localSlot, lives);
+    show(this.link, isOnline);
     this.finder.classList.toggle('finder--1', localSlot === 0);
     show(this.banner, false);
     show(this.count, false);

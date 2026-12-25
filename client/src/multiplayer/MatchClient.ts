@@ -208,12 +208,18 @@ export class MatchClient {
   /** Starts from what the server knows and replays what it has not seen yet. */
   private reconcile(now: number): void {
     const before = this.localPosition(now);
+    const { body: expected, previous } = this;
     const wire = this.motion[this.slot];
     this.body = this.bodyFrom(wire);
     this.previous = { x: this.body.x, y: this.body.y };
     this.predicted = [];
     this.pending = this.isOver ? [] : this.pending.filter((command) => command.seq > wire[4]);
     for (const command of this.pending) this.predict(command);
+    if (this.body.x === expected.x && this.body.y === expected.y) {
+      // Exactly as predicted, so the movement on screen simply goes on.
+      this.previous = previous;
+      return;
+    }
 
     // Keep drawing where we were, and let the difference fade away.
     this.error = { x: 0, y: 0 };
@@ -288,7 +294,7 @@ export class MatchClient {
       }
       // Never run far ahead of what the server has confirmed.
       const tick = Math.min(this.timeline.tickAt(now), this.tick + 8);
-      if (this.tick > this.match.tick) this.shownClock = Math.max(this.shownClock, tick * TICK_MS);
+      if (this.timeline.isKnown) this.shownClock = Math.max(this.shownClock, tick * TICK_MS);
     } else if (now - this.lastInputAt > HEARTBEAT_MS) {
       this.lastInputAt = now;
       this.heartbeat();

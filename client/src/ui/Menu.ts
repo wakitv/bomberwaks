@@ -1,8 +1,8 @@
 import { MAX_NAME_LENGTH, ROOM_CODE_LENGTH, parseRoomCode } from '@bomberwaks/shared';
 import type { Connection } from '../multiplayer/Connection';
+import { choice } from './controls';
 import { Dialog } from './Dialog';
 import { freeAreaAround, h, setText, show } from './dom';
-import { icon } from './icons';
 import { logo } from './Logo';
 import { REFUSALS } from './messages';
 
@@ -13,6 +13,7 @@ export interface MenuActions {
   /** Resolves to a message if the room cannot be joined. */
   joinRoom(code: string): Promise<string | null>;
   rename(name: string): void;
+  solo(): void;
   howToPlay(): void;
   settings(): void;
 }
@@ -102,28 +103,18 @@ class PlayDialog extends Dialog {
   constructor(actions: MenuActions, join: () => void) {
     super('Play online', 'dialog--play');
     this.name = new NameField((name) => actions.rename(name));
-    const choice = (title: string, text: string, tone: string, symbol: 'bomb' | 'crown' | 'door', run: () => void) =>
-      h(
-        'button',
-        {
-          class: `choice choice--${tone}`,
-          type: 'button',
-          onclick: () => {
-            this.close();
-            run();
-          },
-        },
-        h('span', { class: 'choice__icon' }, icon(symbol)),
-        h('span', { class: 'choice__text' }, h('b', {}, title), h('span', {}, text)),
-      );
+    const then = (run: () => void) => () => {
+      this.close();
+      run();
+    };
     this.body.append(
       this.name.element,
       h(
         'div',
         { class: 'choices' },
-        choice('Quick match', 'Play the next person who is looking for a game.', 'red', 'bomb', () => actions.quickMatch()),
-        choice('Create private room', 'Get a code and send it to a friend.', 'blue', 'crown', () => actions.createRoom()),
-        choice('Join room', 'Enter the code a friend sent you.', 'gold', 'door', join),
+        choice('Quick match', 'Play the next person who is looking for a game.', 'red', 'bomb', then(() => actions.quickMatch())),
+        choice('Create private room', 'Get a code and send it to a friend.', 'blue', 'crown', then(() => actions.createRoom())),
+        choice('Join room', 'Enter the code a friend sent you.', 'gold', 'door', then(join)),
       ),
     );
   }
@@ -171,6 +162,7 @@ export class Menu {
           online[0]!,
           h('div', { class: 'pair' }, online[1]!, online[2]!),
           online[3]!,
+          button('Solo vs bot', 'btn--gold btn--wide', () => actions.solo()),
           h(
             'div',
             { class: 'pair' },
