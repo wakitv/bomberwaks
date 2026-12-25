@@ -1057,13 +1057,20 @@ kbd {
 
 .panel__who {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.2em;
+  min-width: 0;
+}
+
+.panel--1 .panel__who {
+  justify-items: end;
 }
 
 .panel__line {
   display: flex;
   align-items: center;
   gap: 0.55em;
+  max-width: 100%;
 }
 
 .panel__name {
@@ -1798,6 +1805,36 @@ body[data-screen="results"] .corner {
   }
 }
 
+/* Little room beside the timer, but enough height: the numbers move below the name. */
+@media (max-width: 1000px) and (min-height: 521px) {
+  .hud {
+    font-size: 13.5px;
+  }
+
+  .panel {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 8px;
+    padding: 5px 8px 6px 5px;
+  }
+
+  .panel--1 {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 5px 5px 6px 8px;
+  }
+
+  .panel--1 .panel__id {
+    order: 1;
+  }
+
+  .panel__stats {
+    grid-column: 1 / -1;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    order: 2;
+  }
+}
+
 /* The lobby fills the whole page of a phone, so its loudspeaker moves onto the ticket. */
 @media (max-width: 620px), (max-height: 520px) {
   .ticket__sound {
@@ -1823,6 +1860,22 @@ body[data-screen="results"] .corner {
 
 /* Phones held upright. */
 @media (max-width: 620px) and (max-aspect-ratio: 1/1) {
+  .ticket__share .btn {
+    min-height: 42px;
+    padding-inline: 11px;
+    font-size: 12px;
+  }
+
+  .ticket__share .icon {
+    display: none;
+  }
+
+  .seat__empty {
+    padding: 6px;
+    font-size: 15px;
+    line-height: 1.25;
+  }
+
   /* The timer gets a row of its own, with both players below it. */
   .hud__bar {
     grid-template: "timer timer" auto "one two" auto / minmax(0, 1fr) minmax(0, 1fr);
@@ -1835,12 +1888,8 @@ body[data-screen="results"] .corner {
 
   .panel {
     grid-area: one;
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
     justify-self: stretch;
-    gap: 3px 7px;
     margin: 6px 3px 0 6px;
-    padding: 5px 7px 6px 5px;
     font-size: 12.5px;
   }
 
@@ -1850,11 +1899,7 @@ body[data-screen="results"] .corner {
   }
 
   .panel__stats {
-    grid-column: 1 / -1;
-    flex-wrap: nowrap;
-    justify-content: space-between;
     gap: 2px;
-    padding: 0;
   }
 
   /* All five numbers have to fit into half the width of a phone. */
@@ -2031,8 +2076,6 @@ body[data-screen="results"] .corner {
     height: 30px;
     font-size: 16px;
   }
-
-
 }
 
 /* --------------------------------------------------------------- animations */
