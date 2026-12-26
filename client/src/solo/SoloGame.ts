@@ -5,6 +5,7 @@ import {
   type InputWire,
   type MatchResult,
   type MatchState,
+  type RandomSource,
   type SeriesScore,
   type Snapshot,
 } from '@bomberwaks/shared';
@@ -36,11 +37,13 @@ export class SoloGame {
   constructor(
     private readonly level: Level,
     private readonly playerName: string,
+    private readonly random: RandomSource = Math.random,
   ) {}
 
   /** Sets up a new match, in another arena than the last one. */
   begin(now: number): MatchState {
-    const arena = generateArena(Math.random, this.arena);
+    const { random } = this;
+    const arena = generateArena(random, this.arena);
     this.arena = arena.map.id;
     this.simulation = new GameSimulation({
       matchId: `solo-${now}`,
@@ -50,9 +53,9 @@ export class SoloGame {
       ],
       rules: DEFAULT_RULES,
       arena,
-      random: Math.random,
+      random,
     });
-    this.bot = new Bot(1, SKILLS[this.level], Math.random);
+    this.bot = new Bot(1, SKILLS[this.level], random);
     this.inputs = [];
     this.isPlaying = false;
     this.goesOnAt = now + DEFAULT_RULES.countdownMs;

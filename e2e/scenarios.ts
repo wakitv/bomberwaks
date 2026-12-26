@@ -1,6 +1,6 @@
 import { devices } from 'playwright-core';
 import { io } from 'socket.io-client';
-import { PROTOCOL_VERSION, TICK_RATE, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { Dir, GRID_COLS, GRID_ROWS, PROTOCOL_VERSION, TICK_RATE, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
 import { GRACE_SECONDS, type Environment } from './Environment';
 import { Player, assert, expectedBlast, pause, same } from './Player';
 
@@ -109,24 +109,21 @@ export const match: Scenario = async (env, check, players) => {
     return `both start within ${gap.toFixed(0)} ms, in the same arena`;
   });
 
-  const cameraFor = async (player: Player, slot: PlayerSlot) => (await player.cameras())[slot]!;
-  const start = await cameraFor(one, 0);
-  await check('6', 'Both split-screen cameras work in both browsers', async () => {
+  await check('6', 'Every player has one camera, and the whole screen', async () => {
     for (const player of both) {
-      const views = await player.cameras();
-      assert(views.length === 2, `${player.label} sees ${views.length} views instead of 2`);
-      const [left, right] = views as [typeof start, typeof start];
-      const { width, height } = await player.page.evaluate(() => {
-        const canvas = document.querySelector('canvas')!;
-        return { width: canvas.width, height: canvas.height };
-      });
-      assert(left.viewport[2] === right.viewport[2] && left.viewport[3] === height && right.viewport[3] === height, 'The views have different sizes');
-      assert(left.viewport[0] === 0 && right.viewport[0] + right.viewport[2] === width && left.viewport[2] < right.viewport[0], 'The views are not side by side');
-      for (const { aspect, viewport } of views) assert(Math.abs(aspect - viewport[2] / viewport[3]) < 0.02, 'A view is stretched');
-      // Player 1 starts at the bottom left, Player 2 at the top right.
-      assert(left.position.x < right.position.x && left.position.z > right.position.z, 'The cameras do not look at their own players');
+      const camera = await player.camera();
+      const { width, height } = player.page.viewportSize()!;
+      const bar = (await player.page.locator('.hud__bar').boundingBox())!;
+      // A computer has room for the whole arena.
+      for (const col of [-0.5, GRID_COLS - 0.5]) {
+        for (const row of [-0.5, GRID_ROWS - 0.5]) {
+          const { x, y } = player.onPage(camera, { col, row });
+          assert(x > 0 && x < width && y > bar.height && y < height, `${player.label} cannot see the corner at column ${col}, row ${row}`);
+        }
+      }
     }
     await Promise.all(both.map((player) => player.shot('match-start')));
+    return 'the whole arena is in the picture';
   });
 
   await check('7', 'Both players can move independently', async () => {
@@ -229,25 +226,31 @@ export const match: Scenario = async (env, check, players) => {
     return `collected "${kinds.join(', ')}"`;
   });
 
-  await check('6', 'Each camera follows its own player', async () => {
-    const shift = async (player: Player, slot: PlayerSlot) => {
-      const { position } = await cameraFor(player, slot);
-      return { x: position.x, z: position.z };
+  await check('6', 'On a small screen, each camera follows its own player', async () => {
+    const [width, height] = [340, 620];
+    await Promise.all(both.map((player) => player.page.setViewportSize({ width, height })));
+    await pause(600);
+    const look = async (player: Player) => {
+      const camera = await player.camera();
+      const { x, y } = player.onPage(camera, player.tile());
+      assert(x > 20 && x < width - 20 && y > 80 && y < height - 10, `${player.label} cannot see their own player`);
+      return camera.position;
     };
-    const right = await shift(one, 1);
+    // Player 1 is somewhere on the left, Player 2 at home on the right.
+    const [home, other] = [await look(one), await look(two)];
+    assert(other.x - home.x > 1, 'Both players see the same part of the arena');
     for (let round = 0; ; round++) {
-      // To the reachable tile that is furthest from home.
-      const far = (tile: { col: number; row: number }) => tile.col * 1.5 + (10 - tile.row);
+      // To the reachable tile that is furthest to the right.
       let goal = one.tile();
-      one.pathTo((tile) => (far(tile) > far(goal) && (goal = tile), false));
+      one.pathTo((tile) => (tile.col > goal.col && (goal = tile), false));
       await one.walk(one.pathTo((tile) => same(tile, goal))!);
       await pause(900);
-      const views = await Promise.all(both.map((player) => shift(player, 0)));
-      const moved = Math.hypot(views[0]!.x - start.position.x, views[0]!.z - start.position.z);
+      const moved = (await look(one)).x - home.x;
       if (moved > 0.6) {
-        assert(Math.hypot(views[0]!.x - views[1]!.x, views[0]!.z - views[1]!.z) < 0.25, 'The two browsers follow Player 1 differently');
-        const still = await shift(one, 1);
-        assert(Math.hypot(still.x - right.x, still.z - right.z) < 0.05, "Player 2's camera moved with Player 1");
+        const still = await look(two);
+        assert(Math.hypot(still.x - other.x, still.z - other.z) < 0.05, "Player 2's camera moved with Player 1");
+        await one.shot('match-small');
+        await Promise.all(both.map((player) => player.page.setViewportSize({ width: 1100, height: 620 })));
         return `Player 1's view moved by ${moved.toFixed(1)} tiles, Player 2's stayed`;
       }
       assert(round < 10, 'Player 1 never got far enough for the camera to move');
@@ -493,7 +496,7 @@ export const mobile: Scenario = async (env, check, players) => {
       for (const element of scope.querySelectorAll<HTMLElement>('button, input, .panel, .timer, .seat, .ticket')) {
         if (!element.checkVisibility() || element.closest('.offscreen')) continue;
         const { left, right, top, bottom } = element.getBoundingClientRect();
-        const scrolls = element.closest('.dialog__body, .menu__label, .results__card');
+        const scrolls = element.closest('.dialog__body');
         if (left < -1 || right > width + 1 || (!scrolls && (top < -1 || bottom > innerHeight + 1))) problems.push(`${element.className || element.tagName} "${element.textContent}" is cut off`);
       }
       return problems;
@@ -503,13 +506,17 @@ export const mobile: Scenario = async (env, check, players) => {
 
   await check('20', 'Menu, windows and lobby fit on a phone', async () => {
     await fits(one, 'Menu');
-    for (const name of ['Play online', 'How to play', 'Settings']) {
+    for (const name of ['Play online', 'Solo vs bot', 'How to play', 'Settings']) {
       await one.page.locator('.menu').getByRole('button', { name, exact: true }).tap();
       await one.sees('.dialog[open]', name);
       await pause(200);
       await fits(one, name);
       await one.page.locator('.dialog[open]').getByRole('button', { name: 'Close' }).tap();
     }
+    await one.page.locator('.corner').tap();
+    await one.sees('.sound', 'the volume controls');
+    await fits(one, 'Sound');
+    await one.page.locator('.corner').tap();
     await intoMatchByTouch();
   });
 
@@ -529,14 +536,14 @@ export const mobile: Scenario = async (env, check, players) => {
     await Promise.all([one, two].map((player) => player.until('the match to begin', () => player.room?.phase === 'playing', 12_000)));
   }
 
-  await check('20', 'Upright: views one above the other, controls below', async () => {
+  await check('20', 'Upright: the arena on top, controls below', async () => {
     await fits(one, 'Match');
-    const [top, bottom] = await one.cameras();
-    assert(top && bottom, 'There are not two views');
-    assert(top.viewport[0] === bottom.viewport[0] && top.viewport[1] > bottom.viewport[1] && Math.abs(top.viewport[3] - bottom.viewport[3]) <= 1, 'The views are not stacked');
-    const ratio = await one.page.evaluate(() => document.querySelector('canvas')!.height / innerHeight);
+    const camera = await one.camera();
     const deck = (await one.page.locator('.touch').boundingBox())!;
-    assert(bottom.viewport[1] / ratio >= 760 - deck.y - 1, 'The controls cover a view');
+    const front = one.onPage(camera, { col: 0, row: GRID_ROWS - 0.5 });
+    assert(front.y < deck.y, 'The controls cover the arena');
+    const me = one.onPage(camera, one.tile());
+    assert(me.x > 20 && me.x < 370, 'The own player is outside the picture');
     await one.shot('mobile-upright');
   });
 
@@ -556,15 +563,16 @@ export const mobile: Scenario = async (env, check, players) => {
     await two.until("the opponent's bomb", () => two.of('bomb-placed').length === 1, 1500);
   });
 
-  await check('20', 'Sideways: views side by side, controls at the edges', async () => {
+  await check('20', 'Sideways: the arena in the middle, controls at the edges', async () => {
     await one.page.setViewportSize({ width: 760, height: 360 });
     await pause(400);
     await fits(one, 'Match sideways');
-    const [left, right] = await one.cameras();
-    assert(left && right && left.viewport[1] === right.viewport[1] && left.viewport[0] < right.viewport[0], 'The views are not side by side');
+    const camera = await one.camera();
+    const stick = (await one.page.locator('.stick').boundingBox())!;
     const bomb = (await one.page.locator('.touch__bomb').boundingBox())!;
-    const ratio = await one.page.evaluate(() => document.querySelector('canvas')!.width / innerWidth);
-    assert(bomb.x >= (right.viewport[0] + right.viewport[2]) / ratio, 'The bomb button covers a view');
+    const row = GRID_ROWS - 1;
+    const [left, right] = [one.onPage(camera, { col: -0.5, row }), one.onPage(camera, { col: GRID_COLS - 0.5, row })];
+    assert(left.x >= stick.x + stick.width - 1 && right.x <= bomb.x + 1, 'The controls cover the arena');
     await one.shot('mobile-sideways');
   });
 
@@ -572,7 +580,8 @@ export const mobile: Scenario = async (env, check, players) => {
     await two.page.locator('.cluster__menu').tap();
     await two.sees('.dialog[open]', 'the menu');
     await two.page.getByRole('button', { name: 'Leave match' }).tap();
-    await two.page.getByRole('button', { name: /Really leave/ }).tap();
+    await two.reads('.settings__warning', /Your opponent wins/);
+    await two.page.getByRole('button', { name: 'Yes, leave' }).tap();
     await two.sees('.menu', 'the menu after leaving');
     await one.sees('.results', 'the result screen');
     await pause(400);
@@ -583,6 +592,140 @@ export const mobile: Scenario = async (env, check, players) => {
     await one.shot('mobile-result');
     await two.sees('.menu', 'the menu a moment later');
     noProblems([one, two]);
+  });
+};
+
+/* --------------------------------------------------------------------- solo */
+
+export const solo: Scenario = async (env, check, players) => {
+  const player = await env.player('Solo player');
+  players.push(player);
+  const { page, cable } = player;
+  const field = page.locator('.menu .field__input');
+  await field.fill('Ana');
+  await field.blur();
+
+  const timer = (): Promise<string> => player.text('.timer');
+  const goesOn = (from: string): Promise<void> => player.reads('.timer', new RegExp(`^(?!${from}$)`), 6000);
+  const forgetSteps = (): Promise<unknown> => page.evaluate(() => (window.__tags.length = 0));
+  /** What someone has walked, read from their name tag. The player starts on the left, the bot on the right. */
+  const steps = async (who: 'player' | 'bot'): Promise<{ distance: number; largest: number }> => {
+    const path = await page.evaluate((isLeft) => window.__tags.filter(({ x }) => x < 0 === isLeft), who === 'player');
+    const lengths = path.slice(1).map(({ x, z }, i) => Math.hypot(x - path[i]!.x, z - path[i]!.z));
+    return { distance: lengths.reduce((sum, length) => sum + length, 0), largest: Math.max(0, ...lengths) };
+  };
+  /** Stands on own bombs until the match is over. */
+  const lose = async (): Promise<string> => {
+    const end = Date.now() + 40_000;
+    while (!(await page.locator('.results').isVisible())) {
+      assert(Date.now() < end, 'The match does not end');
+      await player.pressBomb();
+      await pause(100);
+    }
+    const title = await player.text('.results__title');
+    assert(/^((Easy|Normal) bot wins!|You win!|Draw!)$/.test(title), `The result says "${title}"`);
+    return title;
+  };
+  const pickBot = (name: string): Promise<void> => page.locator('.dialog[open] .choice', { hasText: name }).click();
+  const beginsNew = async (bot: string): Promise<void> => {
+    await player.sees('.hud', 'the match');
+    await player.reads('.panel--0 .panel__name', 'Ana');
+    await player.reads('.panel--1 .panel__name', bot);
+    await player.reads('.timer', '3:00');
+    assert((await hearts(player, 0)) === 3 && (await hearts(player, 1)) === 3, 'Someone does not have all lives');
+  };
+
+  await check('+', cable ? 'Solo mode works without a connection to the server' : 'Solo mode starts', async () => {
+    if (cable) {
+      cable.cut();
+      await player.sees('.menu__status[data-state="busy"]', 'the lost connection');
+      assert(await page.locator('.menu').getByRole('button', { name: 'Quick match' }).isDisabled(), 'Online play is offered without a connection');
+    }
+    await player.click('Solo vs bot', '.menu');
+    await pickBot('Normal');
+    await beginsNew('Normal bot');
+    assert(!(await page.locator('.signal').isVisible()), 'The match shows a connection that it does not have');
+    await player.camera();
+    await player.reads('.timer', '2:59', 8000);
+  });
+
+  await check('+', 'The player walks by keys, and the bot by itself', async () => {
+    await forgetSteps();
+    await player.steer(Dir.Up);
+    await pause(500);
+    await player.steer(Dir.None);
+    await pause(200);
+    const mine = await steps('player');
+    assert(mine.distance > 1 && mine.distance < 2.6, `The player walked ${mine.distance.toFixed(2)} tiles in half a second`);
+    let its = await steps('bot');
+    for (let i = 0; i < 60 && its.distance < 1; i++) {
+      await pause(200);
+      its = await steps('bot');
+    }
+    assert(its.distance >= 1, 'The bot does not move');
+    for (const { largest } of [mine, its]) assert(largest < 0.3, `Someone jumps by ${largest.toFixed(2)} tiles`);
+    await player.shot('solo-match');
+  });
+
+  await check('+', 'A solo match can be paused', async () => {
+    await page.keyboard.press('Escape');
+    await player.reads('.dialog[open] .dialog__title', 'Paused');
+    const at = await timer();
+    await forgetSteps();
+    await pause(1500);
+    assert((await timer()) === at, 'The clock runs during the pause');
+    for (const who of ['player', 'bot'] as const) assert((await steps(who)).distance < 0.01, `The ${who} moves during the pause`);
+    await player.click('Continue', '.dialog[open]');
+    const from = performance.now();
+    await goesOn(at);
+    return `goes on after ${((performance.now() - from) / 1000).toFixed(1)} s`;
+  });
+
+  await check('+', 'Looking at another tab pauses a solo match', async () => {
+    const at = await timer();
+    await page.evaluate(() => window.__setHidden(true));
+    await pause(1500);
+    await page.evaluate(() => window.__setHidden(false));
+    await player.reads('.dialog[open] .dialog__title', 'Paused');
+    await pause(300);
+    const now = await timer();
+    const seconds = (time: string): number => Number(time.split(':')[0]) * 60 + Number(time.split(':')[1]);
+    assert(seconds(at) - seconds(now) <= 1, `The clock went from ${at} to ${now} in the meantime`);
+    await player.click('Continue', '.dialog[open]');
+    await goesOn(now);
+  });
+
+  await check('+', 'After a solo match, there is another one', async () => {
+    const titles = [await lose()];
+    await player.click('Play again', '.results');
+    await beginsNew('Normal bot');
+    titles.push(await lose());
+    await player.reads('.results__series', /^Matches won: \d to \d/);
+    await player.shot('solo-result');
+    await player.click('Change bot', '.results');
+    await pickBot('Easy');
+    await beginsNew('Easy bot');
+    return `"${titles.join('" and "')}"`;
+  });
+
+  await check('+', 'Leaving a solo match leads back to online play', async () => {
+    cable?.restore();
+    // An invite that is opened during the match waits until it is over.
+    await page.evaluate(() => (location.hash = 'room=ABCDEF'));
+    await player.reads('.notice', /as soon as you leave/);
+    await page.keyboard.press('Escape');
+    await player.click('Leave match', '.dialog[open]');
+    await player.click('Yes, leave', '.dialog[open]');
+    await player.sees('.menu', 'the menu');
+    await player.sees('.menu__status[data-state="online"]', 'the connected menu', 15_000);
+    await player.sees('.dialog[open] .code-input', 'the invite');
+    assert((await page.locator('.dialog[open] .code-input').inputValue()) === 'ABCDEF', 'The invite has lost its code');
+    await page.keyboard.press('Escape');
+    await player.click('Create private room', '.menu');
+    await player.sees('.lobby', 'the lobby');
+    await player.click('Leave', '.lobby');
+    await player.sees('.menu', 'the menu');
+    noProblems([player]);
   });
 };
 
@@ -623,25 +766,53 @@ export const hosting: Scenario = async (env, check, players) => {
     });
   }
 
-  await check('+', 'Sound plays after the first click, and can be muted', async () => {
+  await check('+', 'Sound plays after the first click, and can be adjusted and muted', async () => {
+    const { page } = player;
+    /** The loudest moment within two seconds, after a change has settled. */
+    const listen = async (): Promise<number> => {
+      await pause(700);
+      let loudest = 0;
+      for (let i = 0; i < 20; i++) {
+        await pause(100);
+        loudest = Math.max(loudest, await player.loudness());
+      }
+      return loudest;
+    };
+    const isSilent = (level: number): boolean => level < 0.0005;
     assert((await player.loudness()) === 0, 'Sound plays before the first click');
+    await page.locator('.corner').click();
+    await player.sees('.sound', 'the volume controls');
+    const slider = page.locator('.sound').getByRole('slider', { name: 'Music' });
+    const mute = page.locator('.sound').getByRole('switch', { name: 'Mute everything' });
+    const before = await listen();
+    assert(before > 0.005, `The music is silent (${before.toFixed(4)})`);
+    await slider.press('Home');
+    assert(isSilent(await listen()), 'The music can still be heard at volume 0');
+    await slider.press('End');
+    const full = await listen();
+    assert(full > before * 1.2, 'Turning the music up does not make it louder');
+    await page.keyboard.press('m');
+    assert(await mute.isChecked(), 'The M key does not mute');
+    assert(isSilent(await listen()), 'Muting leaves some sound');
+    await page.keyboard.press('m');
+    assert(!(await mute.isChecked()) && (await listen()) > 0.005, 'The sound does not come back');
+    // The settings show the same volumes, and can mute as well.
     await player.click('Settings', '.menu');
-    let music = 0;
-    for (let i = 0; i < 20; i++) {
-      await pause(100);
-      music = Math.max(music, await player.loudness());
-    }
-    assert(music > 0.005, `The music is silent (${music.toFixed(4)})`);
-    await player.page.getByRole('switch', { name: 'Mute everything' }).click();
-    await pause(700);
-    const muted = await player.loudness();
-    assert(muted < 0.0005, `Muting leaves some sound (${muted.toFixed(5)})`);
-    return `music level ${(20 * Math.log10(music)).toFixed(0)} dB`;
+    assert(!(await page.locator('.sound').isVisible()), 'The volume controls stay open');
+    const settings = page.locator('.dialog--settings');
+    assert((await settings.getByRole('slider', { name: 'Music' }).inputValue()) === '100', 'The settings show another volume');
+    await settings.getByRole('switch', { name: 'Mute everything' }).click();
+    assert(isSilent(await listen()), 'Muting in the settings leaves some sound');
+    const decibels = (level: number): string => `${(20 * Math.log10(level)).toFixed(0)} dB`;
+    return `music at ${decibels(before)}, turned up to ${decibels(full)}`;
   });
 
   await check('+', 'Only the newest tab plays, and the older one can take over again', async () => {
     const [second] = await Promise.all([player.page.waitForEvent('popup'), player.page.evaluate(() => void window.open(location.href))]);
     await second.locator('.menu__status[data-state="online"]').waitFor({ timeout: 10_000 });
+    // It has remembered the volume and that everything is muted.
+    assert((await second.locator('.dialog--settings input[type="range"]').first().inputValue()) === '100', 'The volume was not remembered');
+    assert(await second.locator('.dialog--settings [role="switch"]').first().isChecked(), 'Muting was not remembered');
     await player.reads('.cover__box p', /another tab/);
     // The settings are still open from before. The message has to be in front of them.
     await player.sees('.dialog--settings[open]', 'the settings');

@@ -3,6 +3,8 @@ import type { CDPSession, Page } from 'playwright-core';
 import {
   Cell,
   Dir,
+  GRID_COLS,
+  GRID_ROWS,
   POSITION_SCALE,
   TICK_RATE,
   cellAt,
@@ -239,16 +241,31 @@ export class Player {
     return this.page.screenshot({ path: join(OUTPUT, `${name}-${this.label.toLowerCase().replace(/\W+/g, '-')}.png`) });
   }
 
-  /** Both cameras as they drew the latest frame, Player 1's first. */
-  async cameras(): Promise<CameraReport[]> {
+  /** The camera as it drew the latest frame. There must be only one, on the whole page. */
+  async camera(): Promise<CameraReport> {
     await this.page.evaluate(() => window.__cameras.clear());
-    await pause(250);
-    const reports = await this.page.evaluate(() => {
+    // The first picture of a match takes a moment.
+    await this.page.waitForFunction(() => window.__cameras.size > 0);
+    await pause(100);
+    const { views, width, height } = await this.page.evaluate(() => {
       const all = [...window.__cameras.values()];
       const newest = Math.max(...all.map(({ at }) => at));
-      return all.filter(({ at }) => newest - at < 60);
+      const canvas = document.querySelector('canvas')!;
+      return { views: all.filter(({ at }) => newest - at < 60), width: canvas.width, height: canvas.height };
     });
-    return reports.sort((a, b) => a.viewport[0] - b.viewport[0] || b.viewport[1] - a.viewport[1]);
+    assert(views.length === 1, `${this.label} sees ${views.length} views instead of 1`);
+    const [view] = views as [CameraReport];
+    assert(view.viewport.join() === [0, 0, width, height].join(), `${this.label}'s view does not fill the page`);
+    assert(Math.abs(view.aspect - width / height) < 0.01, `${this.label}'s view is stretched`);
+    return view;
+  }
+
+  /** Where something that stands on a tile appears on the page, in pixels. */
+  onPage({ view, projection }: CameraReport, { col, row }: GridPos): { x: number; y: number } {
+    const times = (m: number[], v: number[]): number[] => [0, 1, 2, 3].map((i) => m[i]! * v[0]! + m[i + 4]! * v[1]! + m[i + 8]! * v[2]! + m[i + 12]! * v[3]!);
+    const [x, y, , w] = times(projection, times(view, [col - (GRID_COLS - 1) / 2, 0, row - (GRID_ROWS - 1) / 2, 1])) as [number, number, number, number];
+    const { width, height } = this.page.viewportSize()!;
+    return { x: ((x / w + 1) / 2) * width, y: ((1 - y / w) / 2) * height };
   }
 
   /** How loud the page is right now, from 0 to 1. */

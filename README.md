@@ -1,14 +1,15 @@
 # Bomberwaks
 
-Isang 3D na bomb-arena game para sa dalawang manlalaro, online at sa browser. Sabay na nakikita ng bawat isa ang dalawang view: si Player 1 sa kaliwa at si Player 2 sa kanan.
+Isang 3D na bomb-arena game sa browser. Dalawang manlalaro ang naglalaban online, at sariling buong screen ang gamit ng bawat isa. Kapag wala kang kalaban, puwede kang maglaro nang solo laban sa bot.
 
-![Isang match sa split-screen habang sumasabog ang mga bomba](docs/screenshot.jpg)
+![Isang match habang sumasabog ang mga bomba](docs/screenshot.jpg)
 
 1. [Laruin sa sarili mong computer](#laruin-sa-sarili-mong-computer)
-2. [Ilagay online](#ilagay-online)
-3. [Controls](#controls)
-4. [Kapag may problema](#kapag-may-problema)
-5. [Para sa developer](#para-sa-developer)
+2. [Solo laban sa bot](#solo-laban-sa-bot)
+3. [Controls at tunog](#controls-at-tunog)
+4. [Ilagay online](#ilagay-online)
+5. [Kapag may problema](#kapag-may-problema)
+6. [Para sa developer](#para-sa-developer)
 
 ## Laruin sa sarili mong computer
 
@@ -27,7 +28,7 @@ Kailangan mo ng [Node.js](https://nodejs.org) na version 22.12 o mas bago.
    npm.cmd run dev
    ```
 
-4. Buksan ang <http://localhost:5173> sa dalawang magkatabing window ng browser. Isang manlalaro ang bawat window.
+4. Buksan ang <http://localhost:5173> sa dalawang magkatabing window ng browser. Isang manlalaro ang bawat window. Kung mag-isa ka lang, isang window ang buksan mo at i-click ang **Solo vs bot**.
 5. Sa unang window, i-click ang **Create private room**. Lalabas ang code na may anim na character.
 6. Sa ikalawang window, i-click ang **Join room** at ilagay ang code.
 7. I-click ang **Ready** sa parehong window, saka ang **Start match** sa unang window.
@@ -39,6 +40,33 @@ Hinaharang ng karaniwang setting ng PowerShell ang `npm`, kaya `npm.cmd` ang nas
 ### Dalawang device sa iisang Wi-Fi
 
 Habang tumatakbo ang laro, hanapin sa terminal ang linyang may `Network`, halimbawa `http://192.168.1.2:5173/`. Buksan ang address na iyon sa phone o sa ibang computer na nasa parehong Wi-Fi. Kung magtanong ang Windows Firewall tungkol sa Node.js, payagan ito.
+
+## Solo laban sa bot
+
+Sa main menu, i-click ang **Solo vs bot** at pumili ng kalaban:
+
+| Bot | Paano maglaro |
+| --- | --- |
+| **Easy** | Mabagal mag-isip at nagkakamali. Bagay sa unang laro. |
+| **Normal** | Hinahabol ka at sinusubukang harangan ang daan mo. |
+| **Hard** | Mabilis at maingat. Bihirang mahuli sa bitag. |
+
+- Pareho ang rules, arena at bilis sa online match. Alam lang ng bot ang nakikita rin sa screen.
+- Pindutin ang Esc para mag-pause. Kusa ring naka-pause ang laro kapag lumipat ka ng tab.
+- Hindi nito kailangan ang game server, kaya makakapaglaro ka kahit tulog pa ang server.
+
+Tao laban sa tao pa rin ang lahat ng online match.
+
+## Controls at tunog
+
+| Device | Galaw | Bomba |
+| --- | --- | --- |
+| Keyboard | W, A, S, D o arrow keys | Space o Enter |
+| Phone o tablet | I-drag ang daliri sa kaliwa | I-tap ang bomba sa kanan |
+
+Kung isang set lang ng keys ang gusto mo, piliin ito sa **Settings**. Nasa **How to play** sa menu ang mga rule at power-up.
+
+May button na loudspeaker sa bawat screen, pati habang naglalaro. I-click ito para lakasan o hinaan ang music at sound effects. Pindutin ang M para i-mute ang lahat, at pindutin ulit para ibalik. Natatandaan ng browser ang huling pinili mo.
 
 ## Ilagay online
 
@@ -97,19 +125,9 @@ Ulitin lang ang Hakbang 1. Sinusubukan muna ng GitHub ang code, saka nito ina-up
 
 ### Mga limitasyon ng libreng server
 
-- Natutulog ang server pagkalipas ng 15 minutong walang gumagamit. Mga isang minuto bago ito magising. Sinasabi iyon ng menu, at kusang kumokonekta ang laro.
+- Natutulog ang server pagkalipas ng 15 minutong walang gumagamit. Mga isang minuto bago ito magising. Sinasabi iyon ng menu, at kusang kumokonekta ang laro. Habang naghihintay, puwede nang maglaro sa **Solo vs bot**.
 - Puwedeng i-restart ng Render ang libreng server anumang oras. Mapuputol ang match na maaabutan nito.
 - Nasa Singapore ang server. Kung mas malapit ang mga manlalaro sa ibang region, palitan ang `region` sa `render.yaml` bago ang Hakbang 3. Hindi na ito mababago pagkatapos.
-
-## Controls
-
-| Manlalaro | Galaw | Bomba |
-| --- | --- | --- |
-| Player 1 | W, A, S, D | Space |
-| Player 2 | Arrow keys | Enter |
-| Phone o tablet | I-drag ang daliri sa kaliwa | I-tap ang bomba sa kanan |
-
-Kapag online, sarili mong karakter ang ginagalaw ng parehong set ng keys. Mababago ito sa **Settings**. Nasa **How to play** sa menu ang mga rule at power-up.
 
 ## Kapag may problema
 
@@ -132,7 +150,7 @@ Kapag online, sarili mong karakter ang ginagalaw ng parehong set ng keys. Mababa
 | `npm.cmd test` | Mga unit test at network test |
 | `npm.cmd run typecheck` | Type check ng lahat ng bahagi |
 | `npm.cmd run build` | Production build ng server at page |
-| `npm.cmd run test:e2e` | Nilalaro ang laro sa dalawang totoong browser. Kailangan ang Google Chrome. |
+| `npm.cmd run test:e2e` | Nilalaro ang laro sa mga totoong browser. Kailangan ang Google Chrome. |
 
 Kapag online na ang laro, puwede ring patakbuhin ang huling test sa totoong address:
 
@@ -142,9 +160,9 @@ $env:E2E_URL = "https://wakitv.github.io/bomberwaks/"; npm.cmd run test:e2e
 
 | Folder | Laman |
 | --- | --- |
-| `shared/` | Mga rule, galaw at mensahe na pareho sa server at page |
+| `shared/` | Mga rule, mensahe at ang simulation ng match, na pareho sa server at page |
 | `server/` | Node.js, Express at Socket.IO |
-| `client/` | Three.js at Vite: ang 3D na mundo, mga camera, tunog at menu |
+| `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog, menu at ang bot |
 | `e2e/` | Mga test sa totoong browser |
 
 Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng haba ng match, bilang ng lives at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.

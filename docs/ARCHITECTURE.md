@@ -6,16 +6,16 @@ How Bomberwaks works inside, for whoever changes it next. To run or deploy it, s
 
 | Folder | Job |
 | --- | --- |
-| `shared/` | Rules, grid, player movement and message types. Server and page import the same source, so they cannot disagree. |
-| `server/` | Decides everything that happens in a match. |
-| `client/` | Sends key presses and draws what the server reports. |
+| `shared/` | Rules, grid, message types and the simulation of a match. Server and page import the same source, so they cannot disagree. |
+| `server/` | Decides everything that happens in an online match. |
+| `client/` | Sends key presses and draws what the server reports. It also runs matches against a bot. |
 | `e2e/` | Plays the finished game in real browsers. |
 
-The page never sends a position, a hit or a result. It sends which keys are down, and the server works out the rest.
+In an online match, the page never sends a position, a hit or a result. It sends which keys are down, and the server works out the rest.
 
 ## One step of a match
 
-The server plays 30 steps per second (`TickLoop.ts`). `GameSimulation.step()` does one of them:
+The server plays 30 steps per second (`TickLoop.ts`). `GameSimulation.step()` in `shared/src/simulation` does one of them:
 
 1. Old blasts go out.
 2. Each player moves by their next input. A bomb is placed here too.
@@ -62,9 +62,24 @@ A returning player proves who they are with a random 256-bit token that only the
 
 All settings come from environment variables (`config.ts`). The page contains no secrets. `VITE_SERVER_URL` is public by nature.
 
+## Matches against a bot
+
+`solo/SoloGame.ts` runs the same `GameSimulation` inside the page. Every input of the player plays one step, and the bot gives its input for the same step. `MatchClient` receives the snapshots as if they came from a server, so everything on screen works as it does online. The server is not involved. That is why these matches need no connection and can be paused.
+
+The bot (`solo/Bot.ts`) is shown the same state a player sees and answers with key presses. It never learns what is hidden in a crate. A few times per second it makes a plan:
+
+1. `Forecast.ts` works out when every tile will burn if nobody places another bomb.
+2. `routes.ts` finds every tile the bot can reach unharmed, including those that first need a wait.
+3. Everything worth doing there gets a score: a power-up, crates to break, an attack, or just getting closer.
+4. The best idea that leaves a way out is carried out. Right before it places a bomb, the bot checks the way out again.
+
+`skills.ts` describes the three levels: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. All of them walk as fast as the player. To check a change, let bots play each other: `client/test/bot-matches.ts`.
+
 ## Drawing
 
-One WebGL renderer draws one scene twice, with two cameras and two scissor regions (`camera/SplitScreen.ts`). Shadows are computed once per frame. Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help.
+One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. An arrow at the edge then points to an opponent outside the picture (`Hud.pointAt`).
+
+Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help.
 
 ## Adding accounts and leaderboards
 
