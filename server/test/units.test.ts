@@ -6,8 +6,8 @@ import { KeyedRateLimiter, RateLimiter } from '../src/RateLimiter';
 import { SessionStore, accountKey } from '../src/SessionStore';
 
 describe('configuration', () => {
-  it('offers bots after 15 seconds, and lets them in after 30', () => {
-    expect(loadConfig({})).toMatchObject({ botOfferMs: 15_000, botFillMs: 30_000 });
+  it('offers bots after 15 seconds, and lets them in after 30, or after 10 when nobody else is online', () => {
+    expect(loadConfig({})).toMatchObject({ botOfferMs: 15_000, botFillMs: 30_000, botAloneMs: 10_000 });
     // They never come before they were offered.
     expect(loadConfig({ BOT_OFFER_SECONDS: '40' })).toMatchObject({ botOfferMs: 40_000, botFillMs: 40_000 });
   });
@@ -109,16 +109,22 @@ describe('sessions', () => {
 });
 
 describe('matchmaking', () => {
-  const line = () => {
+  const line = (online = () => 99) => {
     const found: [GameMode, string[]][] = [];
     const told: string[] = [];
+    const fillAt: number[] = [];
     const queue = new Matchmaking({
       offerMs: 30_000,
       fillMs: 55_000,
+      aloneMs: 10_000,
+      online,
       onFound: (mode, playerIds) => found.push([mode, playerIds]),
-      onChange: (playerId, { waiting }) => told.push(`${playerId}: ${waiting}`),
+      onChange: (playerId, search) => {
+        told.push(`${playerId}: ${search.waiting}`);
+        fillAt.push(search.fillAt);
+      },
     });
-    return { queue, found, told };
+    return { queue, found, told, fillAt };
   };
 
   it('pairs in order and never matches a player with themselves', () => {
@@ -162,6 +168,30 @@ describe('matchmaking', () => {
     expect(queue.takeBots('two', 111_000)).toEqual({ ok: true, data: null });
     expect(found.at(-1)).toEqual(['squad', ['two', 'one', 'three']]);
     expect(queue.size).toBe(0);
+  });
+
+  it('brings bots sooner when nobody else is online, and says so whenever that changes', () => {
+    let online = 1;
+    const { queue, found, fillAt } = line(() => online);
+    expect(queue.join('a', 'duel', 0)).toMatchObject({ fillAt: 10_000 });
+    // Someone opens the game, and may still join.
+    online = 2;
+    queue.tick(5000);
+    queue.tick(12_000);
+    expect(fillAt).toEqual([55_000]);
+    expect(found).toEqual([]);
+    // They leave again, and there is no reason to wait any longer.
+    online = 1;
+    queue.tick(13_000);
+    expect(found).toEqual([['duel', ['a']]]);
+    // Two who wait together for a squad are not two who could still join.
+    online = 2;
+    queue.join('a', 'squad', 20_000);
+    queue.join('b', 'squad', 21_000);
+    queue.tick(29_999);
+    expect(found).toHaveLength(1);
+    queue.tick(30_000);
+    expect(found.at(-1)).toEqual(['squad', ['a', 'b']]);
   });
 
   it('remembers how long someone has waited whose connection was lost for a moment', () => {

@@ -21,6 +21,8 @@ export interface MenuActions {
   joinRoom(code: string): Promise<string | null>;
   /** Someone has typed a name. */
   rename(name: string): void;
+  /** Someone would like a name from the game. */
+  suggestName(): void;
   chooseCharacter(): void;
   leaderboard(): void;
   howToPlay(): void;
@@ -35,7 +37,7 @@ class ProfileField {
   private readonly best = h('span', { class: 'me__best' });
 
   constructor(
-    onRename: (name: string) => void,
+    { rename, suggestName }: Pick<MenuActions, 'rename' | 'suggestName'>,
     onFace: () => void,
     private readonly paint: PaintPortrait,
   ) {
@@ -44,7 +46,7 @@ class ProfileField {
       maxLength: MAX_NAME_LENGTH,
       spellcheck: false,
       attrs: { autocomplete: 'nickname' },
-      onchange: () => onRename(this.input.value),
+      onchange: () => rename(this.input.value),
       onkeydown: (event: KeyboardEvent) => {
         if (event.key === 'Enter') this.input.blur();
       },
@@ -53,7 +55,12 @@ class ProfileField {
       'div',
       { class: 'me' },
       h('button', { class: 'me__face', type: 'button', title: 'Change character', attrs: { 'aria-label': 'Change character' }, onclick: onFace }, this.face, h('span', { class: 'me__change' }, 'Change')),
-      h('label', { class: 'me__name' }, h('span', { class: 'me__label' }, 'Your name'), this.best, this.input),
+      h(
+        'div',
+        { class: 'me__name' },
+        h('label', {}, h('span', { class: 'me__label' }, 'Your name'), this.best, this.input),
+        h('button', { class: 'me__suggest', type: 'button', title: 'Suggest a name', attrs: { 'aria-label': 'Suggest a name' }, onclick: suggestName }, icon('dice')),
+      ),
     );
   }
 
@@ -129,7 +136,7 @@ class PlayDialog extends Dialog {
       this.close();
       run();
     };
-    this.profile = new ProfileField((name) => actions.rename(name), then(() => actions.chooseCharacter()), paint);
+    this.profile = new ProfileField(actions, then(() => actions.chooseCharacter()), paint);
     this.body.append(
       this.profile.element,
       modeSwitch(store, 'mode-play'),
@@ -170,7 +177,7 @@ export class Menu {
   constructor(actions: MenuActions, store: SettingsStore, paint: PaintPortrait) {
     this.join = new JoinDialog(actions);
     this.play = new PlayDialog(actions, store, () => this.join.openWith(), paint);
-    this.profile = new ProfileField((name) => actions.rename(name), () => actions.chooseCharacter(), paint);
+    this.profile = new ProfileField(actions, () => actions.chooseCharacter(), paint);
 
     const button = (text: string, tone: string, run: () => void) => h('button', { class: `btn ${tone}`, type: 'button', onclick: run }, text);
     const online = [

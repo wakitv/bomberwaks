@@ -135,6 +135,7 @@ export class App {
         createRoom: () => void this.enterRoom(this.connection.request('room:create', { mode: this.settings.values.mode })),
         joinRoom: (code) => this.enterRoom(this.connection.request('room:join', { code }), true),
         rename: (name) => this.rename(name),
+        suggestName: () => this.rename(accounts.suggestName(), true),
         chooseCharacter: () => this.setChoosing(true),
         leaderboard: () => this.leaderboard.openAt(this.settings.values.mode),
         howToPlay: () => this.howToPlay.open(),
@@ -435,8 +436,8 @@ export class App {
     if (this.screen) this.route();
   }
 
-  /** Someone has typed a name in the menu. */
-  private rename(typed: string): void {
+  /** Someone has typed a name in the menu, or asked for a suggestion. */
+  private rename(typed: string, isSuggested = false): void {
     const { accounts } = this;
     const { current } = accounts;
     const name = cleanName(typed);
@@ -447,7 +448,7 @@ export class App {
       accounts.switchTo(known.id);
       this.notices.say(`Welcome back, ${known.name}!`);
     } else if (known || !accounts.isEstablished) {
-      accounts.rename(name);
+      accounts.rename(name, isSuggested);
     } else {
       this.nameDialog.ask(current.name, name, {
         isNew: () => accounts.add(name),

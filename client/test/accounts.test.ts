@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHARACTERS, seededRandom, type PlayerSlot, type Profile } from '@bomberwaks/shared';
+import { CHARACTERS, cleanName, seededRandom, type PlayerSlot, type Profile } from '@bomberwaks/shared';
 import { Accounts, type FinishedMatch } from '../src/accounts';
 import type { SafeStorage } from '../src/multiplayer/storage';
 
@@ -63,12 +63,28 @@ describe('the accounts of a browser', () => {
     const browser = new Browser();
     const tab = new Memory();
     const first = await browser.open(tab);
-    expect(first.current.name).toMatch(/^Player \d{3}$/);
+    expect(first.current.name).toMatch(/^[a-z]+\d{4}$/);
     expect(CHARACTERS).toContain(first.current.character);
     first.rename('Ana');
     first.setCharacter('panda');
     browser.close(tab);
     expect((await browser.open()).current).toEqual({ ...first.current, name: 'Ana', character: 'panda' });
+  });
+
+  it('ask no questions about a name that the game has suggested', async () => {
+    const browser = new Browser();
+    const tab = new Memory();
+    const accounts = await browser.open(tab);
+    const names = Array.from({ length: 200 }, () => accounts.suggestName());
+    for (const name of names) expect(cleanName(name)).toBe(name);
+    accounts.rename(names[0]!, true);
+    accounts.record('duel', finished(0, [names[0]!, 500], ['Ben', 100]), 0);
+    expect(accounts.isEstablished).toBe(false);
+    // Also after a reload. A name of one's own is another matter.
+    const again = await browser.open(tab);
+    expect(again.isEstablished).toBe(false);
+    again.rename('Ana');
+    expect(again.isEstablished).toBe(true);
   });
 
   it('take over the name from before there were accounts', async () => {
@@ -122,14 +138,14 @@ describe('the accounts of a browser', () => {
       const browser = new Browser();
       browser.device.set('accounts', text);
       const accounts = await browser.open();
-      expect(accounts.current.name).toMatch(/^Player/);
+      expect(accounts.current.name).toMatch(/^[a-z]+\d{4}$/);
       expect(accounts.board('duel')).toEqual([]);
       expect(accounts.record('duel', finished(0, ['A', 5], ['B', 3]), 0)).toBe(false);
       expect(accounts.board('duel')).toHaveLength(2);
     }
     const browser = new Browser();
     browser.device.set('accounts', '{"accounts":[{"id":"a","name":"Ana","character":"dodo","matches":-4,"wins":2,"draws":"1","best":1e999}]}');
-    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], records: { duel: { matches: 2, wins: 2, draws: 0, best: 0 }, squad: NOTHING } });
+    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], isNameSuggested: false, records: { duel: { matches: 2, wins: 2, draws: 0, best: 0 }, squad: NOTHING } });
   });
 
   it('keep what they had before there were squads', async () => {

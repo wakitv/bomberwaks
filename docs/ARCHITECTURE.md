@@ -98,7 +98,7 @@ All settings come from environment variables (`config.ts`). The page contains no
 
 ## Finding opponents, and bots
 
-`Matchmaking.ts` has a queue for each mode. As soon as enough people wait, they get a room together. The page is told how many are waiting and at which times bots are offered (`BOT_OFFER_SECONDS`) and join by themselves (`BOT_FILL_SECONDS`). If one person says yes, everyone who waits for the same mode comes along.
+`Matchmaking.ts` has a queue for each mode. As soon as enough people wait, they get a room together. The page is told how many are waiting and at which times bots are offered (`BOT_OFFER_SECONDS`) and join by themselves (`BOT_FILL_SECONDS`). If everyone who is online already waits for the same mode, nobody else can come, and bots join after `BOT_ALONE_SECONDS`. `fillAt` is then earlier than `offerAt`, which is how the page knows. The server sends it again whenever that changes. If one person says yes, everyone who waits for the same mode comes along.
 
 `GameRoom.fillWithBots` gives the open places to bots. A bot is a member of the room like any other, with `isBot`. The search window says when bots join, but no label marks them in the lobby, the match or the leaderboard. Bots are always ready and always want a rematch. Private rooms have no bots.
 

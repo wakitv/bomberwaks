@@ -83,6 +83,8 @@ export class SocketServer {
     this.matchmaking = new Matchmaking({
       offerMs: config.botOfferMs,
       fillMs: config.botFillMs,
+      aloneMs: config.botAloneMs,
+      online: () => this.sessions.online,
       onFound: (mode, playerIds) => this.bringTogether(mode, playerIds),
       onChange: (playerId, search) => this.socketOf(playerId)?.emit('queue:state', search),
     });

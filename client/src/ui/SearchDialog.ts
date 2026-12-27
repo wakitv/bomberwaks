@@ -92,10 +92,13 @@ export class SearchDialog extends Dialog {
     const missing = needed - waiting;
     const found = isSquad ? `${waiting} of ${needed} players are here.` : 'Nobody else is searching yet.';
     let text = isSquad ? `${found} The match starts when all four are.` : 'You will be paired with the next player who searches too.';
+    // Bots only come before they are offered if there is nobody to wait for.
+    const isAlone = fillAt < offerAt;
     if (isOffered) text = found;
-    else if (now >= offerAt) {
+    else if (isAlone || now >= offerAt) {
       const left = Math.max(1, Math.ceil((fillAt - now) / 1000));
-      text = `${found} If nobody comes, ${missing > 1 ? 'bots join' : 'a bot joins'} in ${left} ${left === 1 ? 'second' : 'seconds'}.`;
+      const arrival = `${missing > 1 ? 'bots join' : 'a bot joins'} in ${left} ${left === 1 ? 'second' : 'seconds'}.`;
+      text = isAlone ? `Nobody else is online right now, so ${arrival}` : `${found} If nobody comes, ${arrival}`;
     }
     setText(this.text, text);
     setText(this.question, missing > 1 ? `Play with ${missing} bots?` : 'Play with a bot?');

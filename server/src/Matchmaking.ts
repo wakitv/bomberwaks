@@ -13,6 +13,10 @@ export interface MatchmakingOptions {
   /** How long to look for people before bots are offered, and before they come anyway. */
   offerMs: number;
   fillMs: number;
+  /** When they come if nobody else is online who could still join. */
+  aloneMs: number;
+  /** How many people have the game open, including those who are searching. */
+  online(): number;
   /** These players belong together. If there are fewer than the mode needs, bots take the other places. */
   onFound(mode: GameMode, playerIds: string[]): void;
   /** Something has changed for someone who is still searching. */
@@ -28,6 +32,8 @@ export class Matchmaking {
   /** Whoever has waited longest comes first. */
   private queue: (Search & { playerId: string })[] = [];
   private readonly interrupted = new Map<string, Search & { until: number }>();
+  /** What those who wait were told last: whether nobody else is online. */
+  private readonly toldAlone = new Map<GameMode, boolean>();
 
   constructor(private readonly options: MatchmakingOptions) {}
 
@@ -78,7 +84,9 @@ export class Matchmaking {
     for (const mode of Object.keys(MODES) as GameMode[]) {
       while (this.waitingFor(mode).length >= MODES[mode].players) this.start(mode);
       const [first] = this.waitingFor(mode);
-      if (first && now >= first.since + this.options.fillMs) this.start(mode);
+      if (!first) continue;
+      if (now >= first.since + this.fillMs(mode)) this.start(mode);
+      else if (this.toldAlone.get(mode) !== this.isAlone(mode)) this.tellOthers(mode);
     }
   }
 
@@ -86,15 +94,26 @@ export class Matchmaking {
     return this.queue.filter((search) => search.mode === mode);
   }
 
+  /** Everyone who is online waits here already, so nobody else can come. */
+  private isAlone(mode: GameMode): boolean {
+    return this.options.online() <= this.waitingFor(mode).length;
+  }
+
+  private fillMs(mode: GameMode): number {
+    const { aloneMs, fillMs } = this.options;
+    return this.isAlone(mode) ? Math.min(aloneMs, fillMs) : fillMs;
+  }
+
   private view(playerId: string): SearchView | null {
     const search = this.queue.find((each) => each.playerId === playerId);
     if (!search) return null;
     const { mode, since } = search;
     const needed = MODES[mode].players;
-    return { mode, waiting: Math.min(needed, this.waitingFor(mode).length), needed, since, offerAt: since + this.options.offerMs, fillAt: since + this.options.fillMs };
+    return { mode, waiting: Math.min(needed, this.waitingFor(mode).length), needed, since, offerAt: since + this.options.offerMs, fillAt: since + this.fillMs(mode) };
   }
 
   private tellOthers(mode: GameMode, except?: string): void {
+    this.toldAlone.set(mode, this.isAlone(mode));
     for (const { playerId } of this.waitingFor(mode)) if (playerId !== except) this.options.onChange(playerId, this.view(playerId)!);
   }
 

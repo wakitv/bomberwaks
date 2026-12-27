@@ -63,6 +63,8 @@ describe('bots in a quick match', () => {
     const { url } = await startServer({ ...SOON, botFillMs: 60_000 });
     const client = await TestClient.connect(url, { name: 'Ana', account: 'the-secret-of-ana-1234567' });
     expect(await client.ask('queue:bots')).toEqual({ ok: false, error: 'wrong-phase' });
+    // Someone who could still join.
+    await TestClient.connect(url);
     await client.find();
     const { offerAt, fillAt } = client.search!;
     expect(fillAt - offerAt).toBe(59_700);
@@ -95,6 +97,19 @@ describe('bots in a quick match', () => {
     const { matchId } = client.match!;
     await client.ask('match:rematch', { want: true });
     await until('the next match', () => client.match!.matchId !== matchId && client.snapshots.length > 0);
+  });
+
+  it('come even sooner when nobody else has the game open', async () => {
+    const { url } = await startServer({ botAloneMs: 400, botOfferMs: 5000, botFillMs: 60_000 });
+    const client = await TestClient.connect(url);
+    await client.find();
+    expect(client.search!.fillAt - client.search!.since).toBe(400);
+    const other = await TestClient.connect(url);
+    await until('the news', () => client.search!.fillAt - client.search!.since === 60_000);
+    await sleep(500);
+    expect(client.room).toBeNull();
+    other.socket.disconnect();
+    await until('a bot', () => client.room?.members[1]?.isBot);
   });
 
   it('take only the places in a squad for which there is nobody', async () => {

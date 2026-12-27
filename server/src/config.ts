@@ -25,6 +25,8 @@ export interface ServerConfig {
   /** How long a quick match looks for people before it offers bots, and before they come anyway. */
   botOfferMs: number;
   botFillMs: number;
+  /** When they come if nobody else is online. */
+  botAloneMs: number;
   forfeitRule: ForfeitRule;
   /** The database of the leaderboards. Without one, the server forgets them when it stops. */
   database: { url: string; token: string } | null;
@@ -103,8 +105,8 @@ export function loadConfig(env: Env): ServerConfig {
     resumeMs: 3000,
     roomIdleMs: number(env, 'ROOM_IDLE_MINUTES', 10, 1, 1440) * 60_000,
     botOfferMs: offerSeconds * 1000,
-    // Not a moment after a whole minute, but a little before.
     botFillMs: Math.max(offerSeconds, number(env, 'BOT_FILL_SECONDS', 30, 1, 600)) * 1000,
+    botAloneMs: number(env, 'BOT_ALONE_SECONDS', 10, 1, 600) * 1000,
     forfeitRule,
     database: parseDatabase(env),
     rules: {

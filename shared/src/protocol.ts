@@ -165,7 +165,10 @@ export interface SearchView {
   needed: number;
   /** Server time at which the search began. */
   since: number;
-  /** Server time from which on a player may ask for bots, and at which they come anyway. */
+  /**
+   * Server time from which on a player may ask for bots, and at which they come anyway.
+   * They come before they are offered if nobody else is online.
+   */
   offerAt: number;
   fillAt: number;
 }

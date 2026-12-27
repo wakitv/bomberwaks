@@ -1,5 +1,6 @@
 import { CHARACTERS, cleanName, parseCharacter, type CharacterId, type GameMode, type Identity, type MatchResult, type PlayerSlot, type Profile, type RandomSource, type ResultLine } from '@bomberwaks/shared';
 import { deviceStorage, tabStorage, type SafeStorage } from './multiplayer/storage';
+import { suggestName } from './names';
 
 /** What someone did in all the matches of one mode that were played in this browser. */
 export interface Totals {
@@ -15,6 +16,8 @@ type Records = Readonly<Record<GameMode, Readonly<Totals>>>;
 /** A person who plays in this browser. */
 export interface Account extends Profile {
   readonly records: Records;
+  /** The game came up with the name, and this player has not chosen another one yet. */
+  readonly isNameSuggested: boolean;
   /**
    * Known to this browser and to the server only. Whoever has it can add matches to
    * this player's line on the shared leaderboard, so it is never shown to anyone.
@@ -91,7 +94,10 @@ function parsePlayer(value: Record<string, unknown>): (Profile & { records: Reco
 
 function parseAccount(value: Record<string, unknown>): Account | null {
   const player = parsePlayer(value);
-  return player && typeof value.id === 'string' && value.id ? { id: value.id, ...player } : null;
+  if (!player || typeof value.id !== 'string' || !value.id) return null;
+  // Suggested names used to look like this.
+  const isNameSuggested = value.isNameSuggested === true || /^Player \d{3}$/.test(player.name);
+  return { id: value.id, ...player, isNameSuggested };
 }
 
 function parseSaved(text: string | null): Saved {
@@ -149,9 +155,6 @@ function takeSeat(id: string, insist = false): Promise<boolean> {
 
 const sameName = (a: string, b: string): boolean => a.toLocaleLowerCase() === b.toLocaleLowerCase();
 
-/** The game made this name up, because nobody has typed one yet. */
-const isMadeUp = (name: string): boolean => /^Player \d{3}$/.test(name);
-
 /** Too long to guess: 144 random bits. */
 function newId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(18));
@@ -204,7 +207,8 @@ export class Accounts {
     }
     const isFirst = choices.length === 0;
     // Before there were accounts, the game only remembered a name.
-    store.current = store.create((isFirst && cleanName(device.get('name'))) || store.freeName());
+    const oldName = isFirst ? cleanName(device.get('name')) : '';
+    store.current = store.create(oldName || store.suggestName(), !oldName);
     void seat(store.current.id, true);
     // Further ones are only kept once they have been used, so that extra windows leave nothing behind.
     if (isFirst) store.keep({ asCurrent: true });
@@ -232,16 +236,17 @@ export class Accounts {
 
   /** Whether a new name could mean a new person, because there is a record under the old one. */
   get isEstablished(): boolean {
-    return matchesIn(this.current.records) > 0 && !isMadeUp(this.current.name);
+    return matchesIn(this.current.records) > 0 && !this.current.isNameSuggested;
   }
 
   find(name: string): Account | null {
-    return [this.current, ...this.load().accounts].find((account) => sameName(account.name, name)) ?? null;
+    // There is nobody yet when the first name is suggested.
+    return [this.current as Account | undefined, ...this.load().accounts].find((account) => account && sameName(account.name, name)) ?? null;
   }
 
   /** Same person, other name. The record stays. */
-  rename(name: string): void {
-    this.current = { ...this.current, name };
+  rename(name: string, isNameSuggested = false): void {
+    this.current = { ...this.current, name, isNameSuggested };
     this.keep({ asCurrent: true });
   }
 
@@ -250,9 +255,14 @@ export class Accounts {
     this.keep({});
   }
 
+  /** A name that nobody in this browser has. */
+  suggestName(): string {
+    return suggestName((name) => this.find(name) !== null, this.random);
+  }
+
   /** Someone new sits down in front of this browser. */
   add(name: string): void {
-    this.current = this.create(name);
+    this.current = this.create(name, false);
     void this.seat(this.current.id, true);
     this.keep({ asCurrent: true });
   }
@@ -310,7 +320,7 @@ export class Accounts {
   board(mode: GameMode): BoardLine[] {
     const { accounts, rivals } = this.load();
     const lines: BoardLine[] = [
-      ...accounts.map(({ records, ...account }): BoardLine => ({ ...account, ...records[mode], kind: account.id === this.current.id ? 'me' : 'account' })),
+      ...accounts.map(({ id, name, character, records }): BoardLine => ({ id, name, character, ...records[mode], kind: id === this.current.id ? 'me' : 'account' })),
       ...rivals.map(({ isBot, records, ...rival }): BoardLine => ({ ...rival, ...records[mode], id: null, kind: isBot ? 'bot' : 'rival' })),
     ];
     return lines
@@ -322,17 +332,9 @@ export class Accounts {
     return parseSaved(this.device.get('accounts'));
   }
 
-  private create(name: string): Account {
+  private create(name: string, isNameSuggested: boolean): Account {
     const pick = <T>(from: readonly T[]): T => from[Math.floor(this.random() * from.length)]!;
-    return { id: newId(), name, character: pick(CHARACTERS), records: nothing() };
-  }
-
-  private freeName(): string {
-    const { accounts } = this.load();
-    for (;;) {
-      const name = `Player ${100 + Math.floor(this.random() * 900)}`;
-      if (!accounts.some((account) => sameName(account.name, name))) return name;
-    }
+    return { id: newId(), name, character: pick(CHARACTERS), records: nothing(), isNameSuggested };
   }
 
   /** Remembers in this tab who is playing. */

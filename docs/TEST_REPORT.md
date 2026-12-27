@@ -90,9 +90,10 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 
 ## Quick match and bots
 
-These browser tests use a server that offers bots after 4 seconds and lets them join after 11. A unit test makes sure that the real values are 15 and 30.
+These browser tests use a server that brings bots after 3 seconds to someone who is all alone, and otherwise offers them after 4 and lets them join after 11. A unit test makes sure that the real values are 10, 15 and 30.
 
 - Whoever finds nobody is asked whether to play with a bot. With "Yes", the match begins at once. With "No", the search goes on, and a bot joins by itself when the time is up.
+- When nobody else has the game open, a bot joins without a question. When someone opens the game during the search, it goes on as usual, and when they leave again, the bot comes at once.
 - Two people who look for a 1 vs 3 match get into the same room, and two bots take the other places.
 - A bot has a name with four digits. It walks, places bombs, uses its ability and always wants a rematch.
 - Matches against bots count, and the bots are on the leaderboard as well.
@@ -121,7 +122,7 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
 
 ## Also tested
 
-- 370 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 68 checks ran in real browsers.
+- 373 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 70 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.

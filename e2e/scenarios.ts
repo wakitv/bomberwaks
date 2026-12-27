@@ -977,13 +977,13 @@ export const mobile: Scenario = async (env, check, players) => {
 
 /* --------------------------------------------------------- bots, and squads */
 
-/** How soon the server of these tests offers bots, and fills up with them. The real defaults are 15 and 30. */
-const [OFFER_SECONDS, FILL_SECONDS] = [4, 11];
+/** When the server of these tests brings bots to someone who is all alone, offers them, and fills up with them. The real defaults are 10, 15 and 30. */
+const [ALONE_SECONDS, OFFER_SECONDS, FILL_SECONDS] = [3, 4, 11];
 
 /** Gives these players a server of their own, where nobody else is searching. */
 async function moveAway(env: Environment, players: Player[]): Promise<void> {
   if (env.remote) return;
-  const port = await env.startServer({ BOT_OFFER_SECONDS: String(OFFER_SECONDS), BOT_FILL_SECONDS: String(FILL_SECONDS) });
+  const port = await env.startServer({ BOT_ALONE_SECONDS: String(ALONE_SECONDS), BOT_OFFER_SECONDS: String(OFFER_SECONDS), BOT_FILL_SECONDS: String(FILL_SECONDS) });
   await Promise.all(
     players.map(async (player) => {
       const { playerId } = player;
@@ -1039,9 +1039,25 @@ export const bots: Scenario = async (env, check, players) => {
   players.push(player);
   const { page } = player;
   const field = page.locator('.menu .field__input');
+
+  await check('+', 'The game suggests a name, and another one on request', async () => {
+    const names = new Set([await field.inputValue()]);
+    for (let i = 0; i < 3; i++) {
+      await page.locator('.menu .me__suggest').click();
+      names.add(await field.inputValue());
+    }
+    for (const name of names) assert(/^[a-z]+\d{4}$/.test(name), `It suggests "${name}"`);
+    assert(names.size === 4, `It suggests only ${names.size} names`);
+    await player.shot('suggested-name');
+    return `"${[...names].join('", "')}"`;
+  });
+
   await field.fill('Celia');
   await field.blur();
-  await moveAway(env, [player]);
+  // As long as someone else has the game open, there is a reason to wait.
+  const passerby = await env.player('Passerby');
+  players.push(passerby);
+  await moveAway(env, [player, passerby]);
   /** The first one that joins. */
   let known = '';
 
@@ -1121,6 +1137,26 @@ export const bots: Scenario = async (env, check, players) => {
     return `against ${known}, ${seconds.toFixed(1)} s later, countdown included`;
   });
 
+  if (!env.remote) {
+    await check('+', 'When nobody else is online, a bot joins sooner, without a question', async () => {
+      await passerby.page.close();
+      player.room = null;
+      const from = performance.now();
+      await searchFor(player, '1 vs 1');
+      await player.reads('.dialog[open] [role="status"]', /^Nobody else is online right now, so a bot joins in \d+ seconds?\.$/);
+      await player.shot('bots-alone');
+      await player.until('the bot', () => player.room, ALONE_SECONDS * 1000 + 1500);
+      const seconds = (performance.now() - from) / 1000;
+      assert(seconds >= ALONE_SECONDS - 0.2, `The bot is there after ${seconds.toFixed(1)} s`);
+      await begins(player);
+      await page.keyboard.press('Escape');
+      await player.click('Leave match', '.dialog[open]');
+      await player.click('Yes, leave', '.dialog[open]');
+      await player.sees('.menu', 'the menu');
+      return `after ${seconds.toFixed(0)} s here, and after 10 s by default`;
+    });
+  }
+
   await check('+', 'Scores and names stay in the browser', async () => {
     const before = await player.board('This browser');
     await page.reload();
@@ -1132,7 +1168,7 @@ export const bots: Scenario = async (env, check, players) => {
     await second.goto(env.pageUrl);
     await second.locator('.menu__status[data-state="online"]').waitFor();
     const name = await second.locator('.menu .field__input').inputValue();
-    assert(/^Player \d{3}$/.test(name), `The second window plays as "${name}"`);
+    assert(/^[a-z]+\d{4}$/.test(name), `The second window plays as "${name}"`);
     await second.close();
     noProblems([player]);
     return `"${before.join('", "')}"`;
@@ -1143,7 +1179,10 @@ export const squad: Scenario = async (env, check, players) => {
   const pair = await twoPages(env, players, { viewport: { width: 1366, height: 700 } });
   const [one, two] = pair;
   await enterNames(pair, ['Dora', 'Emil']);
-  await moveAway(env, pair);
+  // Someone who might still join, so that these two are asked about bots.
+  const passerby = await env.player('Passerby');
+  players.push(passerby);
+  await moveAway(env, [...pair, passerby]);
 
   await check('+', 'A private room for 1 vs 3 has four places', async () => {
     await one.page.locator('.menu .segments--mode').getByText('1 vs 3', { exact: true }).click();

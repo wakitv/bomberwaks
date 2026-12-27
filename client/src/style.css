@@ -365,6 +365,11 @@ body[data-screen="lobby"] :focus-visible {
 }
 
 .me__name {
+  position: relative;
+  min-width: 0;
+}
+
+.me__name label {
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 1px 10px;
@@ -385,6 +390,33 @@ body[data-screen="lobby"] :focus-visible {
 
 .me__name .field__input {
   grid-column: 1 / -1;
+  padding-right: 50px;
+}
+
+/* Inside the field, at its right end. */
+.me__suggest {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.me__suggest svg {
+  width: 24px;
+  height: 24px;
+}
+
+.me__suggest:hover {
+  background: var(--marigold);
 }
 
 /* --------------------------------------------------------------------- logo */
@@ -3127,6 +3159,10 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
 
   .field__input {
     min-height: 38px;
+  }
+
+  .me__suggest {
+    height: 32px;
   }
 
   .menu__actions .btn,

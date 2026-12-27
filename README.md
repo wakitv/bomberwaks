@@ -121,9 +121,18 @@ Sa **1 vs 3**, puwede mong panoorin ang natitirang manlalaro kapag natalo ka na.
 
 ### Kapag walang mahanap na kalaban
 
-1. Pagkalipas ng 15 segundo sa **Quick match**, itatanong ng laro kung gusto mong maglaro kasama ang bot.
+Pagkalipas ng 10 segundo sa **Quick match**, tinitingnan ng laro kung may iba pang nakabukas ang laro:
+
+- **Walang ibang online:** papasok agad ang bot at magsisimula ang match.
+- **May ibang online:** maghihintay pa ang laro, dahil baka sumali sila.
+
+Ito ang mangyayari kapag may ibang online:
+
+1. Pagdating ng 15 segundo, itatanong ng laro kung gusto mong maglaro kasama ang bot.
 2. Kapag **Yes**, magsisimula agad ang match. Sa **1 vs 3**, kasama rin ang ibang taong naghihintay, at bot ang pupuno sa kulang.
-3. Kapag **No, keep searching**, tuloy ang paghahanap. Kapag wala pa ring dumating pagdating ng 30 segundo, o kung wala kang pinili, kusang papasok ang bot at magsisimula ang match.
+3. Kapag **No, keep searching**, tuloy ang paghahanap. Kapag wala pa ring dumating pagdating ng 30 segundo, o kung wala kang pinili, kusang papasok ang bot at magsisimula ang match. Mas maaga itong papasok kung umalis na ang lahat ng ibang online.
+
+Binibilang na online ang lahat ng nakabukas ang laro, kahit nasa menu o nasa ibang match.
 
 - Random ang pangalan ng bot, na may apat na numero sa dulo, gaya ng `Kulas0321`. Walang nakasulat na "Bot" sa tabi nito sa match at sa leaderboard.
 - Naka-save sa database ang bawat bot: ang pangalan, character at mga score nito. Kapag naghanap ka ulit, ang bot na nakalaban mo na ang unang ibibigay sa iyo.
@@ -133,6 +142,8 @@ Sa **1 vs 3**, puwede mong panoorin ang natitirang manlalaro kapag natalo ka na.
 - Sa game server tumatakbo ang bawat match, kaya kailangan ng internet kahit bot ang kalaban.
 
 ## Account at leaderboard
+
+Sa unang bukas ng laro, may mungkahing pangalan na agad, gaya ng `james2027`. I-click ang dice sa tabi ng pangalan para sa ibang mungkahi, o mag-type ng sarili mong pangalan.
 
 Walang sign-up at walang password. Naka-save sa mismong browser ang pangalan mo, ang character mo at ang lahat ng nalaro mo.
 
@@ -282,7 +293,7 @@ Puwede ring sa GitHub Pages ilagay ang page. Dapat **Public** ang repository kun
 | Nakikita mo | Gawin |
 | --- | --- |
 | `npm.ps1 cannot be loaded because running scripts is disabled` | Gamitin ang `npm.cmd` sa halip na `npm`. |
-| Walang mahanap na kalaban sa **Quick match** | Dapat pareho ang mode na pinili ninyo. Kung wala talagang ibang naghahanap, may alok na bot pagkalipas ng 15 segundo. |
+| Walang mahanap na kalaban sa **Quick match** | Dapat pareho ang mode na pinili ninyo. Kung walang ibang online, papasok ang bot pagkalipas ng 10 segundo. Kung mayroon, may alok na bot pagdating ng 15 segundo. |
 | Ayaw tumakbo pagkatapos ilipat ang folder | Patakbuhin ulit ang `npm.cmd install`. |
 | `port 3001 is already in use` | May isa pang tumatakbong kopya ng laro. Isara ang terminal nito. |
 | "Waking up the server" sa menu | Ginigising pa ang libreng server. Maghintay ng mga isang minuto. |
@@ -317,7 +328,7 @@ $env:E2E_URL = "https://bomberwaks.vercel.app/"; npm.cmd run test:e2e
 | `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog at menu |
 | `e2e/` | Mga test sa totoong browser |
 
-Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan iaalok ang bot (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
+Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan papasok ang bot kapag walang ibang online (`BOT_ALONE_SECONDS`), kung kailan ito iaalok (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
 
 Basahin din ang [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para sa loob ng laro at ang [docs/TEST_REPORT.md](docs/TEST_REPORT.md) para sa resulta ng mga test.
 
