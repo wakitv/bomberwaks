@@ -194,8 +194,8 @@ export function crateTexture(): Texture {
   });
 }
 
-/** A round inlay for a player's starting tile. */
-export function spawnTexture(main: string, deep: string): Texture {
+/** A round inlay for a player's starting tile: the face of their character, or the game's emblem as long as there is none. */
+export function spawnTexture(main: string, deep: string, face: CanvasImageSource | null): Texture {
   return canvasTexture(256, (ctx, s) => {
     ctx.clearRect(0, 0, s, s);
     const m = s / 2;
@@ -207,6 +207,21 @@ export function spawnTexture(main: string, deep: string): Texture {
     ctx.beginPath();
     ctx.arc(m, m, s * 0.41, 0, Math.PI * 2);
     ctx.fill();
+    if (face) {
+      ctx.fillStyle = '#fff0cc';
+      ctx.beginPath();
+      ctx.arc(m, m, s * 0.37, 0, Math.PI * 2);
+      ctx.fill();
+      // The shoulders end at the ring, the ears may reach over it.
+      ctx.beginPath();
+      ctx.arc(m, m, s * 0.37, 0, Math.PI);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(s, 0);
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(face, s * 0.1, s * 0.05, s * 0.8, s * 0.8);
+      return;
+    }
     ctx.strokeStyle = '#fff0cc';
     ctx.lineWidth = s * 0.018;
     ctx.beginPath();

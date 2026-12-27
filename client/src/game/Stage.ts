@@ -1,6 +1,5 @@
 import {
   ACESFilmicToneMapping,
-  Color,
   DirectionalLight,
   Fog,
   HemisphereLight,
@@ -9,9 +8,12 @@ import {
   Scene,
   WebGLRenderer,
   type PerspectiveCamera,
+  type Texture,
 } from 'three';
+import { MODES, PLACES, type GridSize, type PlaceId } from '@bomberwaks/shared';
 import { glowTexture } from '../assets/textures';
 import { Backdrop } from './Backdrop';
+import { LOOKS } from './places';
 
 /** A rectangle on the page, in CSS pixels from the top-left corner. */
 export interface Viewport {
@@ -39,9 +41,15 @@ const QUALITY: Record<Quality, QualitySettings> = {
 export class Stage {
   readonly scene = new Scene();
   readonly renderer: WebGLRenderer;
-  readonly backdrop: Backdrop;
+  /** Where everything happens at the moment. */
+  place: PlaceId = PLACES[0];
   readonly glow = glowTexture();
-  readonly sun = new DirectionalLight(0xffe2bd, 3.1);
+  private readonly sun = new DirectionalLight();
+  private readonly rim = new DirectionalLight();
+  private readonly ambient = new HemisphereLight();
+  private readonly fog = new Fog(0);
+  /** Every place that has been shown, with what metal reflects there: a blurred copy of the island and sky. */
+  private readonly places = new Map<PlaceId, { backdrop: Backdrop; reflection: Texture }>();
   quality: Quality = 'high';
   private width = 1;
   private height = 1;
@@ -49,7 +57,6 @@ export class Stage {
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
     // The shadow map is drawn once per frame, also when the lobby shows two views.
@@ -58,30 +65,19 @@ export class Stage {
     // Transparent wherever nothing is drawn, so the page shows around the lobby's portraits.
     this.renderer.setClearColor(0x000000, 0);
 
-    this.scene.fog = new Fog(new Color(0xeda08c), 34, 125);
-    this.scene.add(new HemisphereLight(0xb9c8ff, 0xffbe98, 1.75));
     this.sun.position.set(-6.5, 13, 6.5);
     this.sun.castShadow = true;
     const { shadow } = this.sun;
-    shadow.camera.left = shadow.camera.bottom = -11;
-    shadow.camera.right = shadow.camera.top = 11;
     shadow.camera.near = 1;
     shadow.camera.far = 36;
     shadow.bias = -0.0006;
     shadow.normalBias = 0.03;
     shadow.radius = 2.5;
-    const rim = new DirectionalLight(0xff9a66, 1.25);
-    rim.position.set(-8, 5, -12);
-    this.scene.add(this.sun, rim);
-
-    this.backdrop = new Backdrop(this.glow);
-    this.scene.add(this.backdrop.group);
-
-    // Metal needs something to reflect: a blurred copy of the island and sky.
-    const pmrem = new PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(this.scene, 0.05, 0.5, 200).texture;
+    this.rim.position.set(-8, 5, -12);
+    this.scene.fog = this.fog;
+    this.scene.add(this.ambient, this.sun, this.rim);
     this.scene.environmentIntensity = 0.55;
-    pmrem.dispose();
+    this.setArena(MODES.duel, this.place);
 
     this.setQuality('high');
   }
@@ -101,6 +97,54 @@ export class Stage {
       shadow.map = null;
     }
     this.applySize(true);
+  }
+
+  get backdrop(): Backdrop {
+    return this.places.get(this.place)!.backdrop;
+  }
+
+  /** Goes to a place and makes room for an arena of this size: the island grows, and so does the area with shadows. */
+  setArena(size: GridSize, place: PlaceId): void {
+    this.goTo(place);
+    this.backdrop.setArena(size);
+    const { camera } = this.sun.shadow;
+    const reach = Math.hypot(size.cols, size.rows) / 2 + 2.5;
+    camera.left = camera.bottom = -reach;
+    camera.right = camera.top = reach;
+    camera.updateProjectionMatrix();
+  }
+
+  /** Changes the light and everything around the arena. A place is built when it is first needed. */
+  private goTo(place: PlaceId): void {
+    if (this.place === place && this.places.has(place)) return;
+    const { fog, light } = LOOKS[place];
+    this.fog.color.setHex(fog.color);
+    [this.fog.near, this.fog.far] = [fog.near, fog.far];
+    this.ambient.color.setHex(light.above);
+    this.ambient.groundColor.setHex(light.below);
+    this.ambient.intensity = light.ambient;
+    this.sun.color.setHex(light.sun);
+    this.sun.intensity = light.sunStrength;
+    this.rim.color.setHex(light.rim);
+    this.rim.intensity = light.rimStrength;
+    this.renderer.toneMappingExposure = light.exposure;
+    if (!this.places.has(place)) this.places.set(place, this.build(place));
+    this.place = place;
+    for (const [id, { backdrop }] of this.places) backdrop.group.visible = id === place;
+    this.scene.environment = this.places.get(place)!.reflection;
+  }
+
+  private build(place: PlaceId): { backdrop: Backdrop; reflection: Texture } {
+    const backdrop = new Backdrop(this.glow, LOOKS[place]);
+    // Nothing but the place itself may show in the reflection.
+    const empty = new Scene();
+    empty.fog = this.fog;
+    empty.add(backdrop.group, this.ambient, this.sun, this.rim);
+    const pmrem = new PMREMGenerator(this.renderer);
+    const reflection = pmrem.fromScene(empty, 0.05, 0.5, 200).texture;
+    pmrem.dispose();
+    this.scene.add(backdrop.group, this.ambient, this.sun, this.rim);
+    return { backdrop, reflection };
   }
 
   /** Call every frame. Does nothing unless the canvas changed size. */

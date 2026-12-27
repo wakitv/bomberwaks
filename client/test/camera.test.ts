@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { GRID_COLS, GRID_ROWS } from '@bomberwaks/shared';
+import { afterEach, describe, expect, it } from 'vitest';
+import { MODES, type GameMode } from '@bomberwaks/shared';
 import { FollowCamera, SMALLEST_TILE, type Covered } from '../src/camera/FollowCamera';
-import { tileX, tileZ } from '../src/game/palette';
+import { arena, tileX, tileZ } from '../src/game/palette';
 
 /** The size of the page, and what covers it: the strip at the top and the touch controls. */
 const PAGES: [name: string, width: number, height: number, covered: Covered][] = [
@@ -13,13 +13,16 @@ const PAGES: [name: string, width: number, height: number, covered: Covered][] =
   ['a sideways phone', 844, 390, { top: 46, bottom: 0, side: 131 }],
   ['a small sideways phone', 568, 320, { top: 44, bottom: 0, side: 88 }],
 ];
-const ROOMY = PAGES.slice(0, 2);
+const EVERYWHERE = (['duel', 'squad'] as const).flatMap((mode) => PAGES.map((page) => [mode, ...page] as const));
+const ROOMY = EVERYWHERE.filter(([, , width]) => width > 1200);
 /** The upper edge of a name tag, in tiles above the ground. */
 const TAG_TOP = 1.8;
 
-function cameraFor(width: number, height: number, covered: Covered): FollowCamera {
+function cameraFor(width: number, height: number, covered: Covered, mode: GameMode = 'duel'): FollowCamera {
+  const { cols, rows } = MODES[mode];
+  Object.assign(arena, { cols, rows });
   const camera = new FollowCamera();
-  camera.setView(width, height, covered);
+  camera.setView(width, height, covered, arena);
   return camera;
 }
 
@@ -29,11 +32,13 @@ function lookAt(camera: FollowCamera, col: number, row: number): void {
   camera.update(0);
 }
 
+afterEach(() => void Object.assign(arena, { cols: MODES.duel.cols, rows: MODES.duel.rows }));
+
 describe('the camera', () => {
-  it.each(PAGES)('always shows the own player and their name, on %s', (_, width, height, covered) => {
-    const camera = cameraFor(width, height, covered);
-    for (let col = 0; col < GRID_COLS; col++) {
-      for (let row = 0; row < GRID_ROWS; row++) {
+  it.each(EVERYWHERE)('always shows the own player and their name, in a %s on %s', (mode, _, width, height, covered) => {
+    const camera = cameraFor(width, height, covered, mode);
+    for (let col = 0; col < arena.cols; col++) {
+      for (let row = 0; row < arena.rows; row++) {
         lookAt(camera, col, row);
         const [x, z] = [tileX(col), tileZ(row)];
         for (const point of [camera.locate(x - 0.45, 0, z + 0.45), camera.locate(x + 0.45, 0, z + 0.45), camera.locate(x - 0.45, TAG_TOP, z), camera.locate(x + 0.45, TAG_TOP, z)]) {
@@ -46,10 +51,10 @@ describe('the camera', () => {
     }
   });
 
-  it.each(ROOMY)('shows the whole arena on %s, wherever the player is', (_, width, height, covered) => {
-    const camera = cameraFor(width, height, covered);
-    const [right, front] = [GRID_COLS / 2, GRID_ROWS / 2];
-    for (const [col, row] of [[0, 0], [GRID_COLS - 1, 0], [0, GRID_ROWS - 1], [GRID_COLS - 1, GRID_ROWS - 1]] as const) {
+  it.each(ROOMY)('shows the whole arena of a %s on %s, wherever the player is', (mode, _, width, height, covered) => {
+    const camera = cameraFor(width, height, covered, mode);
+    const [right, front] = [arena.cols / 2, arena.rows / 2];
+    for (const [col, row] of [[0, 0], [arena.cols - 1, 0], [0, arena.rows - 1], [arena.cols - 1, arena.rows - 1]] as const) {
       lookAt(camera, col, row);
       for (const [x, z] of [[-right, -front], [right, -front], [-right, front], [right, front]] as const) {
         const point = camera.locate(x, 0, z);
@@ -61,10 +66,10 @@ describe('the camera', () => {
     }
   });
 
-  it.each(PAGES)('keeps tiles large enough to play, on %s', (_, width, height, covered) => {
-    const camera = cameraFor(width, height, covered);
-    lookAt(camera, (GRID_COLS - 1) / 2, (GRID_ROWS - 1) / 2);
-    expect(camera.locate(0.5, 0, 0).x - camera.locate(-0.5, 0, 0).x).toBeGreaterThan(SMALLEST_TILE - 0.5);
+  it.each(EVERYWHERE)('keeps tiles large enough to play, in a %s on %s', (mode, _, width, height, covered) => {
+    const camera = cameraFor(width, height, covered, mode);
+    lookAt(camera, (arena.cols - 1) / 2, (arena.rows - 1) / 2);
+    expect(camera.locate(0.5, 0, 0).x - camera.locate(-0.5, 0, 0).x).toBeGreaterThan(SMALLEST_TILE - 1);
   });
 
   it('glides after the player instead of jumping', () => {

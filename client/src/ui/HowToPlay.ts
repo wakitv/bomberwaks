@@ -1,4 +1,5 @@
-import { CHARACTERS, DEFAULT_RULES } from '@bomberwaks/shared';
+import { CHARACTERS, DEFAULT_RULES, PLACES, rulesFor } from '@bomberwaks/shared';
+import { LOOKS } from '../game/places';
 import { CAST, cooldownText } from './cast';
 import { Dialog } from './Dialog';
 import { h } from './dom';
@@ -19,9 +20,9 @@ const POWER_UPS: [IconName, string, string][] = [
 export class HowToPlay extends Dialog {
   constructor() {
     super('How to play', 'dialog--wide');
-    const minutes = DEFAULT_RULES.matchMs / 60_000;
+    const minutes = (['duel', 'squad'] as const).map((mode) => rulesFor(mode, DEFAULT_RULES).matchMs / 60_000);
     this.body.append(
-      h('p', { class: 'lead' }, 'Trap your opponent in a blast before they trap you. The last player with a life left wins.'),
+      h('p', { class: 'lead' }, 'Trap the others in a blast before they trap you. The last player with a life left wins.'),
       h(
         'div',
         { class: 'guide' },
@@ -43,7 +44,7 @@ export class HowToPlay extends Dialog {
             h('dt', {}, 'Sound'),
             h('dd', {}, keys('M'), ' to mute, or use the loudspeaker button'),
             h('dt', {}, 'Menu'),
-            h('dd', {}, keys('Esc'), ' also pauses a match against a bot'),
+            h('dd', {}, keys('Esc')),
           ),
         ),
         h(
@@ -53,16 +54,31 @@ export class HowToPlay extends Dialog {
           h(
             'ul',
             { class: 'rules' },
+            h('li', {}, 'Play 1 vs 1, or 1 vs 3 on a larger map. There are no teams.'),
             h('li', {}, `Everyone starts with ${DEFAULT_RULES.startingLives} lives.`),
             h('li', {}, `A bomb goes off after ${DEFAULT_RULES.fuseMs / 1000} seconds and burns in four directions.`),
             h('li', {}, 'Stone stops a blast. Crates break, and some hide a power-up.'),
             h('li', {}, 'A blast sets off every other bomb it reaches.'),
             h('li', {}, 'Your own bombs hurt you too.'),
             h('li', {}, 'Every character has an ability of its own. Use it, then wait until it is ready again.'),
-            h('li', {}, `After ${minutes} minutes, whoever has more lives wins. Out at the same moment means a draw.`),
+            h('li', {}, 'If there is nobody to play with, bots take the open places in a quick match.'),
+            h('li', {}, `After ${minutes[0]} minutes, or ${minutes[1]} with four players, whoever has the most lives wins. Out at the same moment means a draw.`),
           ),
         ),
         h('section', { class: 'guide__wide' }, h('h3', {}, 'Power-ups'), h('ul', { class: 'tokens' }, ...POWER_UPS.map(([name, title, text]) => h('li', {}, h('span', { class: `token token--${name}` }, icon(name)), h('span', {}, h('b', {}, title), text))))),
+        h(
+          'section',
+          { class: 'guide__wide' },
+          h('h3', {}, 'Places'),
+          h(
+            'ul',
+            { class: 'tokens' },
+            ...PLACES.map((place) => {
+              const { name, special } = LOOKS[place];
+              return h('li', {}, h('span', { class: `token token--${special.icon}` }, icon(special.icon)), h('span', {}, h('b', {}, name), special.text));
+            }),
+          ),
+        ),
         h(
           'section',
           { class: 'guide__wide' },

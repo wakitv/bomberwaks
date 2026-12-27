@@ -1,6 +1,7 @@
 import type { SettingsStore } from '../settings';
 import { h } from './dom';
 import { icon, type IconName } from './icons';
+import { MODE_NAMES } from './messages';
 
 /** A big button that says what it leads to. */
 export function choice(title: string, text: string, tone: 'red' | 'blue' | 'gold', symbol: IconName, run: () => void): HTMLButtonElement {
@@ -26,6 +27,16 @@ function slider(store: SettingsStore, label: string, key: 'music' | 'effects', o
     input.style.setProperty('--value', `${input.value}%`);
   });
   return h('label', { class: 'setting setting--slider' }, h('span', {}, label), input);
+}
+
+/** One against one, or against three. Every switch shows the same. */
+export function modeSwitch(store: SettingsStore, name: string): HTMLElement {
+  const labels = (['duel', 'squad'] as const).map((mode) => {
+    const input = h('input', { type: 'radio', name, value: mode, onchange: () => store.set('mode', mode) });
+    store.watch((settings) => (input.checked = settings.mode === mode));
+    return h('label', {}, input, h('span', {}, MODE_NAMES[mode]));
+  });
+  return h('div', { class: 'segments segments--mode', attrs: { role: 'radiogroup', 'aria-label': 'Mode' } }, ...labels);
 }
 
 export function toggle(store: SettingsStore, label: string, key: 'muted' | 'shake'): HTMLElement {

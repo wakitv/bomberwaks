@@ -1,13 +1,18 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import {
   GameSimulation,
+  MODES,
   generateArena,
+  rulesFor,
   seededRandom,
+  slotsOf,
+  type GameMode,
   type InputCommand,
+  type MapData,
   type MatchResult,
   type MatchState,
   type MemberView,
-  type Pair,
+  type PerPlayer,
   type PlayerSlot,
   type Profile,
   type RandomSource,
@@ -16,11 +21,16 @@ import {
   type RoomView,
   type SeriesScore,
 } from '@bomberwaks/shared';
+import { Bot } from './bot/Bot';
+import { accountOfBot } from './bot/BotRoster';
+import { SKILLS } from './bot/skills';
 import type { ServerConfig } from './config';
 import { fail, ok, type Guest, type RoomChannel } from './types';
 
 interface Member extends Profile {
   readonly playerId: string;
+  /** The server plays for them. They are always there, and always ready. */
+  readonly isBot: boolean;
   account: string | null;
   ready: boolean;
   wantsRematch: boolean;
@@ -43,27 +53,31 @@ const FIRST_WORD_MS = 1000;
 export interface RoomOptions {
   code: string;
   kind: RoomView['kind'];
+  mode: GameMode;
   config: ServerConfig;
   channel: RoomChannel;
   now: number;
   /** `accounts` are those the players had when the match began. */
-  onMatchEnd?: (result: MatchResult, accounts: Pair<string | null>) => void;
+  onMatchEnd?: (result: MatchResult, accounts: readonly (string | null)[]) => void;
   /** Called when a player is dropped for being away too long. */
   onDropped?: (playerId: string) => void;
+  /** Finds a bot for an open place. `people` are the accounts of those who play against it. */
+  inviteBot: (table: readonly Profile[], people: readonly string[], random: RandomSource) => Profile;
   random?: RandomSource;
 }
 
 /**
- * One room with two places. It moves through these phases:
+ * One room, with as many places as its mode needs. It moves through these phases:
  *
  *   lobby -> countdown -> playing <-> paused -> results -> countdown or lobby
  *
- * A match starts by itself once both players are ready. The player in place 0 is
- * the host, who opened the room, and plays blue.
+ * A match starts by itself once every place is taken and everyone is ready. The
+ * first player is the host, who opened the room, and plays blue.
  */
 export class GameRoom {
   readonly code: string;
   readonly kind: RoomView['kind'];
+  readonly mode: GameMode;
   lastActivityAt: number;
   private readonly config: ServerConfig;
   private readonly channel: RoomChannel;
@@ -71,20 +85,26 @@ export class GameRoom {
   private readonly random: RandomSource;
 
   private phase: RoomPhase = 'lobby';
-  private members: Pair<Member | null> = [null, null];
-  private series: SeriesScore = { wins: [0, 0], draws: 0 };
+  /** During a match, everyone keeps their place, and those who have left leave a gap. */
+  private members: PerPlayer<Member | null>;
+  private series: SeriesScore;
   private sim: GameSimulation | null = null;
+  private bots: { slot: PlayerSlot; bot: Bot }[] = [];
   /** Whose record the current match belongs to. */
-  private accounts: Pair<string | null> = [null, null];
+  private accounts: (string | null)[] = [];
   private countdownEndsAt: number | null = null;
   private resumesAt: number | null = null;
-  private lastMapId: string | undefined;
+  /** What the match before this one was played on. */
+  private lastMap: MapData | undefined;
   private tickedAt: number;
 
   constructor(options: RoomOptions) {
     this.options = options;
     this.code = options.code;
     this.kind = options.kind;
+    this.mode = options.mode;
+    this.members = this.forEveryone(null);
+    this.series = this.newSeries();
     this.config = options.config;
     this.channel = options.channel;
     this.lastActivityAt = this.tickedAt = options.now;
@@ -93,8 +113,9 @@ export class GameRoom {
 
   /* -------------------------------------------------------------- questions */
 
+  /** Bots alone do not keep a room open. */
   get isEmpty(): boolean {
-    return !this.members[0] && !this.members[1];
+    return this.people.length === 0;
   }
 
   get inMatch(): boolean {
@@ -102,7 +123,12 @@ export class GameRoom {
   }
 
   get playerIds(): string[] {
-    return this.members.flatMap((member) => (member ? [member.playerId] : []));
+    return this.people.map(({ playerId }) => playerId);
+  }
+
+  /** The bots that play here. */
+  get botNames(): string[] {
+    return this.members.flatMap((member) => (member?.isBot ? [member.name] : []));
   }
 
   /** The match as it stands, for a player who has just reconnected. */
@@ -115,13 +141,15 @@ export class GameRoom {
   }
 
   view(): RoomView {
+    const host = this.people[0];
     const members = this.members.map((member, index): MemberView | null =>
       member && {
         playerId: member.playerId,
         slot: index as PlayerSlot,
+        isBot: member.isBot,
         name: member.name,
         character: member.character,
-        isHost: index === 0,
+        isHost: member === host,
         ready: member.ready,
         online: member.online,
         wantsRematch: member.wantsRematch,
@@ -132,6 +160,7 @@ export class GameRoom {
     return {
       code: this.code,
       kind: this.kind,
+      mode: this.mode,
       phase: this.phase,
       members,
       series: this.series,
@@ -139,7 +168,7 @@ export class GameRoom {
       pause:
         this.phase === 'paused'
           ? {
-              waitingFor: ([0, 1] as const).filter((slot) => this.isAwaited(this.members[slot])),
+              waitingFor: slotsOf(this.members).filter((slot) => this.isAwaited(slot)),
               forfeitAt: deadlines.length ? Math.min(...deadlines) : null,
               resumesAt: this.resumesAt,
             }
@@ -150,24 +179,51 @@ export class GameRoom {
   /* ------------------------------------------------------------------ lobby */
 
   add(playerId: string, { name, character, account = null }: Guest, now: number): Reply<RoomView> {
-    if (this.members[0] && this.members[1]) return fail('room-full');
+    if (this.isFull) return fail('room-full');
     if (this.phase !== 'lobby') return fail('match-in-progress');
-    const slot = this.members[0] ? 1 : 0;
-    this.members[slot] = {
-      playerId,
-      account,
-      name,
-      character,
-      ready: false,
-      wantsRematch: false,
+    this.seat({ playerId, isBot: false, account, name, character }, now);
+    this.touch(now);
+    return ok(this.view());
+  }
+
+  /**
+   * Bots take every place that is still open. Whoever is alone with them does not
+   * have to say that they are ready, and the match starts at once.
+   */
+  fillWithBots(now: number): void {
+    this.takeOpenPlaces(now);
+    // Pages have to know the room before a match begins in it.
+    this.publish();
+    const { people } = this;
+    if (people.length === 1) people[0]!.ready = true;
+    this.beginIfAll('ready', now);
+  }
+
+  private takeOpenPlaces(now: number): void {
+    while (!this.isFull) {
+      const people = this.people.flatMap(({ account }) => account ?? []);
+      const bot = this.options.inviteBot(this.members.filter((member) => member !== null), people, this.random);
+      this.seat({ playerId: randomUUID(), isBot: true, account: accountOfBot(bot.name), ...bot }, now);
+    }
+  }
+
+  private seat(who: Pick<Member, 'playerId' | 'isBot' | 'account' | 'name' | 'character'>, now: number): void {
+    this.members[this.members.indexOf(null)] = {
+      ...who,
+      ready: who.isBot,
+      wantsRematch: who.isBot,
       online: true,
       offlineSince: 0,
       deadline: null,
       patience: 0,
       lastHeardAt: now,
     };
-    this.touch(now);
-    return ok(this.view());
+  }
+
+  /** Starts a match if every place is taken, and everyone wants one. */
+  private beginIfAll(want: 'ready' | 'wantsRematch', now: number): void {
+    if (this.members.every((member) => member?.[want] && member.online)) this.beginMatch(now);
+    else this.touch(now);
   }
 
   /** A new name or character. A match that is already on keeps the old ones until it is over. */
@@ -181,47 +237,65 @@ export class GameRoom {
     this.publish();
   }
 
-  /** The second player to be ready starts the match. */
+  /** The last player to be ready starts the match. */
   setReady(playerId: string, ready: boolean, now: number): Reply<null> {
     const member = this.member(playerId);
     if (!member) return fail('not-in-room');
     if (this.phase !== 'lobby') return fail('wrong-phase');
     member.ready = ready;
-    if (this.members.every((other) => other?.ready && other.online)) this.beginMatch(now);
-    else this.touch(now);
+    this.beginIfAll('ready', now);
     return ok(null);
   }
 
-  /** Votes for (or takes back a vote for) another match. It starts once both agree. */
+  /** Votes for (or takes back a vote for) another match. It starts once everyone agrees. */
   rematch(playerId: string, want: boolean, now: number): Reply<null> {
     const member = this.member(playerId);
     if (!member) return fail('not-in-room');
     if (this.phase !== 'results') return fail('wrong-phase');
     member.wantsRematch = want;
-    if (this.members.every((other) => other?.wantsRematch && other.online)) this.beginMatch(now);
-    else this.touch(now);
+    this.beginIfAll('wantsRematch', now);
     return ok(null);
   }
 
   returnToLobby(playerId: string, now: number): Reply<null> {
     if (!this.member(playerId)) return fail('not-in-room');
     if (this.inMatch) return fail('wrong-phase');
-    if (this.phase === 'results') this.openLobby();
+    if (this.phase === 'results') this.openLobby(now);
     this.touch(now);
     return ok(null);
   }
 
-  /** Takes a player out of the room for good. During a match, this forfeits it. */
+  /**
+   * Takes a player out of the room for good. During a match, this forfeits it. If
+   * enough others are left, they play on.
+   */
   remove(playerId: string, now: number): void {
     const slot = this.slotOf(playerId);
     if (slot === null) return;
-    if (this.inMatch) this.forfeit([slot], now);
+    // Everyone else may move to another place as soon as the match is over.
     this.members[slot] = null;
-    // Whoever stays becomes the host. The score starts over with a new opponent.
-    if (slot === 0 && this.members[1]) this.members = [this.members[1], null];
-    this.series = { wins: [0, 0], draws: 0 };
-    this.openLobby();
+    if (this.inMatch) this.withdraw([slot], now);
+    this.series = this.newSeries();
+    if (this.inMatch) this.goOnIfPossible(now);
+    else if (this.phase === 'results' && this.keepsGoing) this.closeRanks(now);
+    else this.openLobby(now);
     this.touch(now);
+  }
+
+  /** Strangers who look for a squad do not have to look again because one of them leaves. */
+  private get keepsGoing(): boolean {
+    return this.kind === 'quick' && this.mode === 'squad' && !this.isEmpty;
+  }
+
+  /** Moves everyone up, so that there are no gaps, and people come before bots. */
+  private closeRanks(now: number): void {
+    if (this.isFull) return;
+    this.series = this.newSeries();
+    const { people } = this;
+    const bots = this.members.filter((member) => member?.isBot);
+    this.members = this.forEveryone(null);
+    [...people, ...bots].forEach((member, slot) => (this.members[slot as PlayerSlot] = member));
+    if (this.keepsGoing) this.takeOpenPlaces(now);
   }
 
   /* ------------------------------------------------------------- connection */
@@ -238,7 +312,7 @@ export class GameRoom {
       member.wantsRematch = false;
     } else {
       this.sim!.dropInputs(slot);
-      if (this.isAwaited(member)) {
+      if (this.isAwaited(slot)) {
         // The match stands still, exactly as it is, until the player is back.
         this.phase = 'paused';
         this.countdownEndsAt = null;
@@ -256,12 +330,12 @@ export class GameRoom {
     // Input numbers continue from the last one applied, so forget what is queued.
     this.sim?.dropInputs(slot);
     if (member.online) return;
-    const wasAwaited = this.phase === 'paused' && this.isAwaited(member);
+    const wasAwaited = this.phase === 'paused' && this.isAwaited(slot);
     member.online = true;
     member.deadline = null;
     // The countdown until play goes on is waiting time, too. Otherwise, many short gaps could hold up a match for ever.
     if (wasAwaited) member.patience = Math.max(0, member.patience - (now - member.offlineSince) - this.config.resumeMs);
-    if (wasAwaited && !this.members.some((other) => this.isAwaited(other))) this.resumesAt = now + this.config.resumeMs;
+    if (wasAwaited) this.goOnIfPossible(now);
     this.publish();
   }
 
@@ -271,9 +345,16 @@ export class GameRoom {
     return Math.min(this.config.reconnectGraceMs, Math.max(patience, LAST_GRACE_MS));
   }
 
-  /** Whether a match stands still for a player. Nobody has to wait for the same one for ever. */
-  private isAwaited(member: Member | null): boolean {
-    return member !== null && !member.online && member.patience > 0;
+  /** Whether a match stands still for a player. Nobody has to wait for the same one for ever, nor for someone who is out. */
+  private isAwaited(slot: PlayerSlot): boolean {
+    const member = this.members[slot];
+    return member !== null && !member.online && member.patience > 0 && this.sim!.isIn(slot);
+  }
+
+  /** Once nobody is awaited any more, a match that stands still goes on after a countdown. */
+  private goOnIfPossible(now: number): void {
+    if (this.phase !== 'paused' || this.resumesAt !== null || slotsOf(this.members).some((slot) => this.isAwaited(slot))) return;
+    this.resumesAt = now + this.config.resumeMs;
   }
 
   /** Applies a player's input. Also proves that their connection is alive. */
@@ -327,23 +408,29 @@ export class GameRoom {
   }
 
   private step(now: number): void {
-    const snapshot = this.sim!.step();
+    const sim = this.sim!;
+    if (this.bots.length > 0) {
+      // They see what everyone sees, and press the same buttons.
+      const view = sim.state();
+      for (const { slot, bot } of this.bots) sim.enqueueInput(slot, { seq: view.tick + 1, ...bot.act(view) });
+    }
+    const snapshot = sim.step();
     // Positions are replaced by the next snapshot, so a congested connection may
     // skip them. Events and stats are sent once and must arrive.
     if (snapshot.events || snapshot.stats) this.channel.broadcast('match:snapshot', snapshot);
     else this.channel.broadcastVolatile('match:snapshot', snapshot);
-    if (this.sim!.result) this.finish(now);
+    if (sim.result) this.finish(now);
   }
 
   /** Clients send input 30 times a second, so silence means the connection is broken. */
   private checkForStalls(now: number): void {
-    for (const member of this.members) {
-      if (member?.online && now - member.lastHeardAt > this.config.stallMs) this.connectionLost(member.playerId, now);
+    for (const member of this.people) {
+      if (member.online && now - member.lastHeardAt > this.config.stallMs) this.connectionLost(member.playerId, now);
     }
   }
 
   private overdue(now: number): PlayerSlot[] {
-    return ([0, 1] as const).filter((slot) => {
+    return slotsOf(this.members).filter((slot) => {
       const deadline = this.members[slot]?.deadline;
       return deadline != null && now >= deadline;
     });
@@ -352,26 +439,27 @@ export class GameRoom {
   /* ------------------------------------------------------------------ match */
 
   private beginMatch(now: number): void {
-    const arena = generateArena(this.random, this.lastMapId);
-    this.lastMapId = arena.map.id;
-    const [one, two] = this.members as Pair<Member>;
+    const { config, mode, random } = this;
+    const members = this.members as Member[];
+    const rules = rulesFor(mode, config.rules);
+    const arena = generateArena(mode, random, this.lastMap);
+    this.lastMap = arena.map;
     this.sim = new GameSimulation({
       matchId: randomUUID(),
-      players: [
-        { playerId: one.playerId, name: one.name, character: one.character },
-        { playerId: two.playerId, name: two.name, character: two.character },
-      ],
-      rules: this.config.rules,
+      players: members.map(({ playerId, name, character, isBot }) => ({ playerId, name, character, isBot })),
+      rules,
       arena,
-      random: this.random,
+      random,
     });
-    this.accounts = [one.account, two.account];
-    for (const member of [one, two]) {
-      member.wantsRematch = false;
-      member.patience = this.config.reconnectBudgetMs;
+    this.accounts = members.map(({ account }) => account);
+    this.bots = slotsOf(members).filter((slot) => members[slot]!.isBot).map((slot) => ({ slot, bot: new Bot(slot, SKILLS.normal, random) }));
+    for (const member of members) {
+      member.wantsRematch = member.isBot;
+      // However many play, a match never stands still for longer than a duel.
+      member.patience = (config.reconnectBudgetMs * 2) / MODES[mode].players;
     }
     this.phase = 'countdown';
-    this.countdownEndsAt = now + this.config.rules.countdownMs;
+    this.countdownEndsAt = now + rules.countdownMs;
     this.channel.broadcast('match:start', this.sim.state());
     this.touch(now);
   }
@@ -384,17 +472,18 @@ export class GameRoom {
     this.publish();
   }
 
-  /** Ends the match because players are gone. The configured rule decides who wins. */
-  private forfeit(gone: PlayerSlot[], now: number): void {
-    const stayed = ([0, 1] as const).find((slot) => !gone.includes(slot) && this.members[slot]?.online);
-    if (stayed === undefined) this.sim!.endEarly(null, 'abandoned');
-    else this.sim!.endEarly(this.config.forfeitRule === 'opponent-wins' ? stayed : null, 'forfeit');
-    this.finish(now);
+  /** Takes players out of the match. If that decides it, the configured rule says who wins. */
+  private withdraw(gone: PlayerSlot[], now: number): void {
+    const sim = this.sim!;
+    const others = slotsOf(this.members).filter((slot) => !gone.includes(slot) && sim.isIn(slot));
+    if (gone.some((slot) => sim.isIn(slot)) && !others.some((slot) => this.members[slot]?.online)) sim.abandon();
+    else sim.withdraw(gone, this.config.forfeitRule === 'draw');
+    if (sim.result) this.finish(now);
   }
 
   private dropForfeited(missing: PlayerSlot[], now: number): void {
-    this.forfeit(missing, now);
     const gone = missing.map((slot) => this.members[slot]!.playerId);
+    this.withdraw(missing, now);
     for (const playerId of gone) {
       this.remove(playerId, now);
       this.options.onDropped?.(playerId);
@@ -408,24 +497,43 @@ export class GameRoom {
     this.phase = 'results';
     this.countdownEndsAt = null;
     this.resumesAt = null;
-    for (const member of this.members) {
-      if (!member) continue;
+    for (const member of this.people) {
       member.ready = false;
       // A player who is away when the match ends still gets a while to come back.
       if (!member.online) member.deadline = now + this.config.lobbyGraceMs;
     }
     this.channel.broadcast('match:end', result);
     this.options.onMatchEnd?.(result, this.accounts);
+    if (this.keepsGoing) this.closeRanks(now);
     this.touch(now);
   }
 
-  private openLobby(): void {
+  private openLobby(now: number): void {
     this.phase = 'lobby';
     this.sim = null;
-    for (const member of this.members) if (member) member.ready = member.wantsRematch = false;
+    this.closeRanks(now);
+    for (const member of this.people) member.ready = member.wantsRematch = false;
   }
 
   /* ---------------------------------------------------------------- helpers */
+
+  private forEveryone<T>(value: T): PerPlayer<T> {
+    return new Array<T>(MODES[this.mode].players).fill(value) as PerPlayer<T>;
+  }
+
+  /** The score starts over with new opponents. */
+  private newSeries(): SeriesScore {
+    return { wins: this.forEveryone(0), draws: 0 };
+  }
+
+  /** Everyone who is not a bot, in the order of their places. */
+  private get people(): Member[] {
+    return this.members.filter((member) => member !== null && !member.isBot) as Member[];
+  }
+
+  private get isFull(): boolean {
+    return this.members.every((member) => member !== null);
+  }
 
   private slotOf(playerId: string): PlayerSlot | null {
     const index = this.members.findIndex((member) => member?.playerId === playerId);

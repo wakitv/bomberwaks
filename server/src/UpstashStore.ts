@@ -1,59 +1,85 @@
-import { cleanName, parseCharacter } from '@bomberwaks/shared';
+import { cleanName, parseCharacter, type GameMode } from '@bomberwaks/shared';
+import type { SavedBot } from './bot/BotRoster';
+import type { Store } from './Keeper';
 import type { RankingStore, Standing } from './Ranking';
 
-const KEY = 'bomberwaks:ranking';
+/** The one for two players was there first. */
+const RANKINGS: Readonly<Record<GameMode, string>> = { duel: 'bomberwaks:ranking', squad: 'bomberwaks:ranking:squad' };
+const BOTS = 'bomberwaks:bots';
 const TIMEOUT_MS = 8000;
 
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** Returns null for an entry that makes no sense, so that one of them never takes the others along. */
-function parseStanding(text: unknown): Standing | null {
-  try {
-    const value = (JSON.parse(String(text)) ?? {}) as Partial<Record<keyof Standing, unknown>>;
-    const { matches, wins, draws, best } = value;
-    const [name, character] = [cleanName(value.name), parseCharacter(value.character)];
-    if (!name || !character || !isCount(matches) || !isCount(wins) || !isCount(draws) || !isCount(best)) return null;
-    return { name, character, matches, wins, draws, best };
-  } catch {
-    return null;
-  }
+function parseStanding(value: Partial<Record<keyof Standing, unknown>>): Standing | null {
+  const { matches, wins, draws, best } = value;
+  const [name, character] = [cleanName(value.name), parseCharacter(value.character)];
+  if (!name || !character || !isCount(matches) || !isCount(wins) || !isCount(draws) || !isCount(best)) return null;
+  return { name, character, matches, wins, draws, best };
 }
 
+function parseBot(value: Partial<Record<keyof SavedBot, unknown>>): SavedBot | null {
+  const [name, character] = [cleanName(value.name), parseCharacter(value.character)];
+  if (!name || !character) return null;
+  return { name, character, met: Array.isArray(value.met) ? value.met.filter((account) => typeof account === 'string') : [] };
+}
+
+export interface Database {
+  url: string;
+  token: string;
+}
+
+/** The leaderboard of one mode, with a field for each account. */
+export const rankingStore = (database: Database, mode: GameMode): RankingStore => new UpstashStore(database, RANKINGS[mode], parseStanding);
+
+/** All bots there are, with a field for each name. */
+export const botStore = (database: Database): Store<SavedBot> => new UpstashStore(database, BOTS, parseBot);
+
 /**
- * Keeps the leaderboard in a Redis database at Upstash: one hash, with a field for
- * each account. It is reached through ordinary HTTPS requests, so it needs no driver.
+ * Keeps a list in a Redis database at Upstash, as a hash. It is reached through ordinary
+ * HTTPS requests, so it needs no driver.
  * https://upstash.com/docs/redis/features/restapi
  */
-export class UpstashStore implements RankingStore {
+class UpstashStore<T> implements Store<T> {
   constructor(
-    private readonly url: string,
-    private readonly token: string,
+    private readonly database: Database,
+    private readonly key: string,
+    /** Returns null for an entry that makes no sense. */
+    private readonly parse: (value: object) => T | null,
   ) {}
 
-  async load(): Promise<Map<string, Standing>> {
+  async load(): Promise<Map<string, T>> {
     // Names and values take turns.
-    const list = await this.send('HGETALL', KEY);
+    const list = await this.send('HGETALL', this.key);
     if (!Array.isArray(list)) throw new Error('the answer to HGETALL is not a list');
-    const standings = new Map<string, Standing>();
+    const entries = new Map<string, T>();
     for (let i = 0; i + 1 < list.length; i += 2) {
-      const standing = parseStanding(list[i + 1]);
-      if (standing) standings.set(String(list[i]), standing);
+      const entry = this.read(list[i + 1]);
+      if (entry) entries.set(String(list[i]), entry);
     }
-    return standings;
+    return entries;
   }
 
-  async save(standings: ReadonlyMap<string, Standing>): Promise<void> {
-    await this.send('HSET', KEY, ...[...standings].flatMap(([account, standing]) => [account, JSON.stringify(standing)]));
+  async save(entries: ReadonlyMap<string, T>): Promise<void> {
+    await this.send('HSET', this.key, ...[...entries].flatMap(([key, entry]) => [key, JSON.stringify(entry)]));
   }
 
-  async remove(accounts: string[]): Promise<void> {
-    await this.send('HDEL', KEY, ...accounts);
+  async remove(keys: string[]): Promise<void> {
+    await this.send('HDEL', this.key, ...keys);
+  }
+
+  /** One entry that makes no sense never takes the others along. */
+  private read(text: unknown): T | null {
+    try {
+      return this.parse((JSON.parse(String(text)) ?? {}) as object);
+    } catch {
+      return null;
+    }
   }
 
   private async send(...command: string[]): Promise<unknown> {
-    const response = await fetch(this.url, {
+    const response = await fetch(this.database.url, {
       method: 'POST',
-      headers: { authorization: `Bearer ${this.token}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${this.database.token}`, 'content-type': 'application/json' },
       body: JSON.stringify(command),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });

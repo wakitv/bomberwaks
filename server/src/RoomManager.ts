@@ -2,14 +2,15 @@ import { randomInt } from 'node:crypto';
 import {
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
+  type GameMode,
   type InputCommand,
   type MatchResult,
-  type Pair,
   type Reply,
   type RoomClosedReason,
   type RoomView,
 } from '@bomberwaks/shared';
 import { GameRoom } from './GameRoom';
+import type { BotRoster } from './bot/BotRoster';
 import type { ServerConfig } from './config';
 import { log } from './logger';
 import { fail, type Guest, type RoomChannel } from './types';
@@ -20,7 +21,7 @@ export interface RoomManagerHooks {
   /** A player is no longer in a room, whatever the reason. */
   onLeft(playerId: string, code: string): void;
   onClosed(playerIds: string[], code: string, reason: RoomClosedReason): void;
-  onMatchEnd(result: MatchResult, accounts: Pair<string | null>): void;
+  onMatchEnd(mode: GameMode, result: MatchResult, accounts: readonly (string | null)[]): void;
 }
 
 /** Creates and closes rooms, and knows which player is in which room. */
@@ -31,6 +32,7 @@ export class RoomManager {
   constructor(
     private readonly config: ServerConfig,
     private readonly hooks: RoomManagerHooks,
+    private readonly roster: BotRoster,
   ) {}
 
   get count(): number {
@@ -41,29 +43,36 @@ export class RoomManager {
     return this.rooms.size >= this.config.maxRooms;
   }
 
+  /** Nobody can play in two rooms at once, and that goes for bots as well. */
+  private get busyBots(): Set<string> {
+    return new Set([...this.rooms.values()].flatMap(({ botNames }) => botNames));
+  }
+
   roomOf(playerId: string): GameRoom | undefined {
     return this.roomByPlayer.get(playerId);
   }
 
-  create(playerId: string, guest: Guest, kind: RoomView['kind'], now = Date.now()): Reply<RoomView> {
+  create(playerId: string, guest: Guest, kind: RoomView['kind'], mode: GameMode, now = Date.now()): Reply<RoomView> {
     if (this.roomByPlayer.has(playerId)) return fail('already-in-room');
     if (this.isFull) return fail('server-full');
     const code = this.newCode();
     const room = new GameRoom({
       code,
       kind,
+      mode,
       config: this.config,
       channel: this.hooks.channel(code),
       now,
       onMatchEnd: (result, accounts) => {
-        log.info('match ended', { room: code, reason: result.reason, winner: result.winner, seconds: Math.round(result.durationMs / 1000) });
-        this.hooks.onMatchEnd(result, accounts);
+        log.info('match ended', { room: code, mode, reason: result.reason, winner: result.winner, seconds: Math.round(result.durationMs / 1000) });
+        this.hooks.onMatchEnd(mode, result, accounts);
       },
       onDropped: (id) => this.forget(id, room),
+      inviteBot: (table, people, random) => this.roster.invite({ table, people, busy: this.busyBots }, random),
     });
     this.rooms.set(code, room);
     this.roomByPlayer.set(playerId, room);
-    log.info('room opened', { room: code, kind });
+    log.info('room opened', { room: code, kind, mode });
     return room.add(playerId, guest, now);
   }
 

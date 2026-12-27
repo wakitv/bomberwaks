@@ -1,35 +1,109 @@
+import { MODES, type GameMode, type Reply, type SearchView } from '@bomberwaks/shared';
+import { fail, ok } from './types';
+
+/** Someone whose connection was lost, and who searches again this soon, has not lost their place in the line. */
+const REMEMBER_MS = 20_000;
+
+interface Search {
+  mode: GameMode;
+  since: number;
+}
+
+export interface MatchmakingOptions {
+  /** How long to look for people before bots are offered, and before they come anyway. */
+  offerMs: number;
+  fillMs: number;
+  /** These players belong together. If there are fewer than the mode needs, bots take the other places. */
+  onFound(mode: GameMode, playerIds: string[]): void;
+  /** Something has changed for someone who is still searching. */
+  onChange(playerId: string, search: SearchView): void;
+}
+
 /**
- * The quick-match queue. First come, first served. A player can only be in it
- * once, so nobody is ever matched with themselves.
+ * The quick-match queues, one for each mode. First come, first served. A player
+ * can only be in one of them, and only once, so nobody is ever matched with
+ * themselves.
  */
 export class Matchmaking {
-  private readonly queue = new Set<string>();
+  /** Whoever has waited longest comes first. */
+  private queue: (Search & { playerId: string })[] = [];
+  private readonly interrupted = new Map<string, Search & { until: number }>();
 
-  constructor(private readonly onPair: (first: string, second: string) => void) {}
+  constructor(private readonly options: MatchmakingOptions) {}
 
   get size(): number {
-    return this.queue.size;
+    return this.queue.length;
   }
 
   has(playerId: string): boolean {
-    return this.queue.has(playerId);
+    return this.queue.some((search) => search.playerId === playerId);
   }
 
-  join(playerId: string): void {
-    this.queue.add(playerId);
-    this.pairUp();
+  /** Nobody is matched before the next call of `tick`. */
+  join(playerId: string, mode: GameMode, now: number): SearchView {
+    const before = this.queue.find((search) => search.playerId === playerId) ?? this.interrupted.get(playerId);
+    this.leave(playerId);
+    this.queue.push({ playerId, mode, since: before?.mode === mode ? before.since : now });
+    this.queue.sort((a, b) => a.since - b.since);
+    this.tellOthers(mode, playerId);
+    return this.view(playerId)!;
   }
 
   leave(playerId: string): void {
-    this.queue.delete(playerId);
+    this.interrupted.delete(playerId);
+    const search = this.queue.find((each) => each.playerId === playerId);
+    if (!search) return;
+    this.queue = this.queue.filter((each) => each !== search);
+    this.tellOthers(search.mode);
   }
 
-  private pairUp(): void {
-    while (this.queue.size >= 2) {
-      const [first, second] = this.queue as Iterable<string> as [string, string];
-      this.queue.delete(first);
-      this.queue.delete(second);
-      this.onPair(first, second);
+  /** The connection is gone, but maybe not for long. */
+  interrupt(playerId: string, now: number): void {
+    const search = this.queue.find((each) => each.playerId === playerId);
+    if (!search) return;
+    this.leave(playerId);
+    this.interrupted.set(playerId, { mode: search.mode, since: search.since, until: now + REMEMBER_MS });
+  }
+
+  /** Does not wait for more people. Everyone else who waits for the same comes along. */
+  takeBots(playerId: string, now: number): Reply<null> {
+    const search = this.queue.find((each) => each.playerId === playerId);
+    if (!search || now < search.since + this.options.offerMs) return fail('wrong-phase');
+    this.start(search.mode, playerId);
+    return ok(null);
+  }
+
+  tick(now: number): void {
+    for (const [playerId, { until }] of this.interrupted) if (now >= until) this.interrupted.delete(playerId);
+    for (const mode of Object.keys(MODES) as GameMode[]) {
+      while (this.waitingFor(mode).length >= MODES[mode].players) this.start(mode);
+      const [first] = this.waitingFor(mode);
+      if (first && now >= first.since + this.options.fillMs) this.start(mode);
     }
+  }
+
+  private waitingFor(mode: GameMode) {
+    return this.queue.filter((search) => search.mode === mode);
+  }
+
+  private view(playerId: string): SearchView | null {
+    const search = this.queue.find((each) => each.playerId === playerId);
+    if (!search) return null;
+    const { mode, since } = search;
+    const needed = MODES[mode].players;
+    return { mode, waiting: Math.min(needed, this.waitingFor(mode).length), needed, since, offerAt: since + this.options.offerMs, fillAt: since + this.options.fillMs };
+  }
+
+  private tellOthers(mode: GameMode, except?: string): void {
+    for (const { playerId } of this.waitingFor(mode)) if (playerId !== except) this.options.onChange(playerId, this.view(playerId)!);
+  }
+
+  /** `always` is part of the match, even if others have waited longer. */
+  private start(mode: GameMode, always?: string): void {
+    const waiting = this.waitingFor(mode).sort((a, b) => Number(b.playerId === always) - Number(a.playerId === always));
+    const found = waiting.slice(0, MODES[mode].players);
+    this.queue = this.queue.filter((search) => !found.includes(search));
+    this.tellOthers(mode);
+    this.options.onFound(mode, found.map(({ playerId }) => playerId));
   }
 }

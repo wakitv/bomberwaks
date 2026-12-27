@@ -1,12 +1,18 @@
-import type { RoomClosedReason } from '@bomberwaks/shared';
+import type { GameMode, RoomClosedReason } from '@bomberwaks/shared';
 import type { Refusal, RequestError } from '../multiplayer/Connection';
+
+/** What the modes are called on every screen. */
+export const MODE_NAMES: Readonly<Record<GameMode, string>> = { duel: '1 vs 1', squad: '1 vs 3' };
+
+/** "Ana", "Ana and Ben", or "Ana, Ben and Cy". */
+export const listed = (names: readonly string[]): string => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 
 export const REQUEST_ERRORS: Record<RequestError, string> = {
   'bad-request': 'That did not work. Please try again.',
   'rate-limited': 'Too many tries. Wait a few seconds, then try again.',
   'server-full': 'All rooms are taken right now. Try again in a minute.',
   'room-not-found': 'No open room has this code. Check it and try again.',
-  'room-full': 'This room already has two players.',
+  'room-full': 'This room is full.',
   'match-in-progress': 'This room is in the middle of a match.',
   'already-in-room': 'You are already in a room.',
   'not-in-room': 'This room is no longer open.',

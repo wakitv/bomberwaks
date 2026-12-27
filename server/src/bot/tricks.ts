@@ -11,16 +11,20 @@ import {
   breathOf,
   cellIndex,
   inBounds,
+  opponentsInReach,
+  slotsOf,
   isOccupied,
   occupiedCell,
   planToss,
   speedOf,
   stepBody,
+  terrainOf,
   type AbilityScene,
   type Actor,
   type BlastWorld,
   type BombState,
   type GridPos,
+  type GridSize,
   type InputCommand,
   type MatchState,
   type MotionBody,
@@ -69,15 +73,15 @@ export function paceOf({ players, stats, rules, motion }: MatchState, slot: Play
 }
 
 /** Runs a charge to its end, which depends on where exactly it starts. Returns the crates it breaks. */
-function charge(body: MotionBody, dir: Dir, rhino: Omit<Actor, 'placeBomb' | 'endAbility'>): number[] {
+function charge(body: MotionBody, dir: Dir, rhino: Omit<Actor, 'placeBomb' | 'endAbility'>, size: GridSize): number[] {
   const { world } = rhino;
   const broken: number[] = [];
   const actor: Actor = {
     ...rhino,
-    world: { hasBomb: world.hasBomb, isSolid: (col, row) => world.isSolid(col, row) && !broken.includes(cellIndex(col, row)) },
+    world: { ...world, isSolid: (col, row) => world.isSolid(col, row) && !broken.includes(cellIndex(col, row, size)) },
     placeBomb: () => false,
     endAbility: () => undefined,
-    smash: (col, row) => rhino.smash(col, row) && broken.push(cellIndex(col, row)) > 0,
+    smash: (col, row) => rhino.smash(col, row) && broken.push(cellIndex(col, row, size)) > 0,
   };
   const start: InputCommand = { seq: 0, dir, alt: Dir.None, bomb: false, ability: true };
   stepBody(body, start, actor);
@@ -85,17 +89,18 @@ function charge(body: MotionBody, dir: Dir, rhino: Omit<Actor, 'placeBomb' | 'en
   return broken;
 }
 
-/** Everything a bot could do with its ability at the moment, as far as it knows the bombs. */
-export function tricksOf(view: MatchState, slot: PlayerSlot, bombs: readonly BombState[], now: number): Trick[] {
+/** Everything a bot could do with its ability at the moment, as far as it knows the bombs. `foe` is the opponent it cares about. */
+export function tricksOf(view: MatchState, slot: PlayerSlot, foe: PlayerSlot, bombs: readonly BombState[], now: number): Trick[] {
   const { players, stats, rules, map } = view;
   const { character } = players[slot];
   const { activeMs, reach } = rules.abilities[character];
-  const foe: PlayerSlot = slot === 0 ? 1 : 0;
+  const opponents = slotsOf(players).filter((other) => other !== slot && stats[other].alive).map((other) => bodyOf(view, other));
   const own = stats[slot];
   const world: BlastWorld & AbilityScene['world'] = {
-    isWall: (col, row) => !inBounds(col, row) || map.cells[cellIndex(col, row)] === Cell.Wall,
-    isCrate: (col, row) => inBounds(col, row) && map.cells[cellIndex(col, row)] === Cell.Crate,
-    isSolid: (col, row) => !inBounds(col, row) || map.cells[cellIndex(col, row)] !== Cell.Floor,
+    ...terrainOf(map),
+    isWall: (col, row) => !inBounds(col, row, map) || map.cells[cellIndex(col, row, map)] === Cell.Wall,
+    isCrate: (col, row) => inBounds(col, row, map) && map.cells[cellIndex(col, row, map)] === Cell.Crate,
+    isSolid: (col, row) => !inBounds(col, row, map) || map.cells[cellIndex(col, row, map)] !== Cell.Floor,
     hasBomb: (col, row) => bombs.some((bomb) => bomb.col === col && bomb.row === row),
   };
   const cratesHit = (charge: Parameters<typeof blastReach>[0]): number =>
@@ -109,7 +114,7 @@ export function tricksOf(view: MatchState, slot: PlayerSlot, bombs: readonly Bom
     const body = bodyOf(view, slot);
     // Whoever aims also takes a step that way first, which can end on the next tile.
     if (dir !== Dir.None) stepBody(body, { seq: 0, dir, alt: Dir.None, bomb: false, ability: false }, actor);
-    const scene: AbilityScene<BombState> = { slot, character, body, rules, clock: now, world, bombs, hasBombLeft: own.activeBombs < own.maxBombs, opponent: bodyOf(view, foe) };
+    const scene: AbilityScene<BombState> = { slot, character, body, rules, clock: now, world, bombs, hasBombLeft: own.activeBombs < own.maxBombs, opponents };
     const here = occupiedCell(body);
     if (!beginAbility(scene)) return [];
     const trick: Trick = { dir, delay: 0, gain: 0, bombs, broken: [], me: {}, foe: {} };
@@ -141,13 +146,13 @@ export function tricksOf(view: MatchState, slot: PlayerSlot, bombs: readonly Bom
           ...actor,
           useAbility: () => beginAbility({ ...scene, body: runner }),
           smash: (col, row) => world.isCrate(col, row),
-        });
+        }, map);
         return [{ ...trick, delay: activeMs, broken, gain: broken.length, me: { x: runner.x, y: runner.y, immuneUntil: now + activeMs } }];
       }
       case 'cat':
         return [{ ...trick, me: { immuneUntil: now + activeMs } }];
       case 'panda':
-        return [{ ...trick, foe: { pace: paceOf(view, foe, { slowed: 1 }) } }];
+        return [{ ...trick, foe: opponentsInReach([bodyOf(view, foe)], body, reach).length > 0 ? { pace: paceOf(view, foe, { slowed: 1 }) } : {} }];
       case 'gorilla': {
         const { target, bomb } = planToss(scene)!;
         const thrown: BombState = {
@@ -162,9 +167,11 @@ export function tricksOf(view: MatchState, slot: PlayerSlot, bombs: readonly Bom
   });
 }
 
-/** Where someone will be in a moment who keeps walking the same way, or stays. */
-export function tileSoon(view: MatchState, slot: PlayerSlot): GridPos {
-  const { x, y, facing, moving } = bodyOf(view, slot);
-  const { dx, dy } = DIR_DELTA[moving ? facing : Dir.None];
-  return { col: Math.round(x + dx * 0.5), row: Math.round(y + dy * 0.5) };
+/** Where someone will be after walking this far the same way, in tiles, if they are walking. */
+export function tileSoon(view: MatchState, slot: PlayerSlot, distance = 0.5): GridPos {
+  const body = bodyOf(view, slot);
+  const { dx, dy } = DIR_DELTA[body.moving ? body.facing : Dir.None];
+  const soon = occupiedCell({ x: body.x + dx * distance, y: body.y + dy * distance });
+  if (inBounds(soon.col, soon.row, view.map)) return soon;
+  return terrainOf(view.map).passage(soon.col, soon.row) ?? occupiedCell(body);
 }

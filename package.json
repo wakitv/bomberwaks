@@ -2,7 +2,7 @@
   "name": "bomberwaks",
   "version": "1.0.0",
   "private": true,
-  "description": "A two-player online bomb-arena game with a server-authoritative simulation.",
+  "description": "An online bomb-arena game for two or four players with a server-authoritative simulation.",
   "type": "module",
   "engines": {
     "node": ">=22.12 <25"
@@ -22,7 +22,7 @@
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck --workspaces && tsc -p e2e/tsconfig.json",
     "test": "vitest run",
-    "balance": "tsx client/test/balance.ts",
+    "balance": "tsx server/test/balance.ts",
     "test:e2e": "tsx e2e/run.ts"
   },
   "devDependencies": {

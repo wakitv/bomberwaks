@@ -1,8 +1,8 @@
-import { blastCells, cellIndex } from '../grid';
+import { blastCells, tileOfIndex } from '../grid';
 import { occupiedCell } from '../movement';
 import type { GameEvent } from '../protocol';
 import type { GameRules } from '../rules';
-import type { BlastState, GridPos, PowerUpKind, PowerUpState } from '../types';
+import type { BlastState, GridPos, GridSize, PowerUpKind, PowerUpState } from '../types';
 import type { CollisionSystem } from './CollisionSystem';
 import { pickWeighted } from './random';
 import type { PlayerEntity, RandomSource } from './types';
@@ -55,11 +55,11 @@ export class PowerUpSystem {
   }
 
   /** Queues whatever was hidden in a crate that just broke. */
-  crateDestroyed(index: number, cols: number): void {
+  crateDestroyed(index: number, size: Pick<GridSize, 'cols'>): void {
     const kind = this.drops.get(index);
     if (!kind) return;
     this.drops.delete(index);
-    this.pending.push({ col: index % cols, row: Math.floor(index / cols), kind });
+    this.pending.push({ ...tileOfIndex(index, size), kind });
   }
 
   digUp(cell: GridPos, events: GameEvent[]): void {
@@ -69,9 +69,9 @@ export class PowerUpSystem {
   /** Destroys power-ups lying in the path of a new blast. */
   burn(blasts: readonly BlastState[], clock: number, events: GameEvent[]): void {
     if (this.active.size === 0) return;
-    const hit = new Set(blasts.flatMap(blastCells).map(({ col, row }) => cellIndex(col, row)));
+    const hit = new Set(blasts.flatMap(blastCells).map(({ col, row }) => this.collision.indexOf(col, row)));
     for (const powerUp of this.activePowerUps) {
-      if (!hit.has(cellIndex(powerUp.col, powerUp.row))) continue;
+      if (!hit.has(this.collision.indexOf(powerUp.col, powerUp.row))) continue;
       this.remove(powerUp, clock);
       events.push({ type: 'power-up-burned', id: powerUp.id });
     }
@@ -106,10 +106,9 @@ export class PowerUpSystem {
 
   private closest(players: PlayerEntity[], { col, row }: GridPos): PlayerEntity {
     const distance = ({ body }: PlayerEntity) => Math.abs(body.x - col) + Math.abs(body.y - row);
-    const [a, b] = players as [PlayerEntity, PlayerEntity];
-    const gap = distance(a) - distance(b);
-    if (gap === 0) return this.random() < 0.5 ? a : b;
-    return gap < 0 ? a : b;
+    const nearest = Math.min(...players.map(distance));
+    const first = players.filter((player) => distance(player) === nearest);
+    return first.length === 1 ? first[0]! : first[Math.floor(this.random() * first.length)]!;
   }
 
   private isClear({ col, row }: GridPos, players: readonly PlayerEntity[]): boolean {

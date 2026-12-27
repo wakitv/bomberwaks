@@ -1,24 +1,28 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { MatchResult, PlayerSlot, PlayerStats } from '@bomberwaks/shared';
+import type { MatchResult, PerPlayer, PlayerSlot, PlayerStats, ResultLine } from '@bomberwaks/shared';
+import { accountOfBot } from '../src/bot/BotRoster';
+import { Leaderboards } from '../src/Leaderboards';
 import { Ranking, type RankingStore, type Standing } from '../src/Ranking';
-import { UpstashStore } from '../src/UpstashStore';
-import { FakeDatabase } from './FakeDatabase';
-import { until } from './network';
+import { rankingStore } from '../src/UpstashStore';
+import { openDatabase, until } from './network';
 
 type Side = [account: string | null, score: number];
 
 const NAMES: Record<string, string> = { ana: 'Ana', ben: 'Ben', cy: 'Cy' };
 
 function play(ranking: Ranking, winner: PlayerSlot | null, one: Side, two: Side, more: Partial<MatchResult> = {}): void {
-  const player = ([account, score]: Side, slot: PlayerSlot) => ({
+  const player = ([account, score]: Side, slot: PlayerSlot): ResultLine => ({
+    isBot: false,
+    hasLeft: false,
+    place: winner === null || winner === slot ? 1 : 2,
     playerId: `p${slot}`,
     name: NAMES[account ?? ''] ?? account ?? 'Nobody',
-    character: 'cat' as const,
+    character: 'cat',
     stats: { score } as PlayerStats,
   });
-  const result: MatchResult = { matchId: 'm', winner, reason: 'elimination', durationMs: 60_000, players: [player(one, 0), player(two, 1)], ...more };
+  const result: MatchResult = { matchId: 'm', winner, reason: 'elimination', durationMs: 60_000, players: [player(one, 0), player(two, 1)] as PerPlayer<ResultLine>, ...more };
   ranking.record(result, [one[0], two[0]]);
 }
 
@@ -32,11 +36,11 @@ describe('the shared leaderboard', () => {
     play(ranking, null, ['cy', 700], ['ana', 100]);
     expect(ranking.view('ana')).toEqual({
       top: [
-        { rank: 1, name: 'Ben', character: 'cat', best: 1200, wins: 1, matches: 2 },
-        { rank: 2, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
-        { rank: 3, name: 'Cy', character: 'cat', best: 700, wins: 0, matches: 1 },
+        { rank: 1, isBot: false, name: 'Ben', character: 'cat', best: 1200, wins: 1, matches: 2 },
+        { rank: 2, isBot: false, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
+        { rank: 3, isBot: false, name: 'Cy', character: 'cat', best: 700, wins: 0, matches: 1 },
       ],
-      me: { rank: 2, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
+      me: { rank: 2, isBot: false, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
       total: 3,
       isKept: false,
       isComplete: true,
@@ -55,8 +59,8 @@ describe('the shared leaderboard', () => {
   it('shows the latest name and character', () => {
     const ranking = new Ranking();
     play(ranking, 0, ['ana', 900], ['ben', 300]);
-    const [, two] = [0, 1].map((slot) => ({ playerId: `p${slot}`, name: slot ? 'Ben' : 'Ana Maria', character: 'dragon' as const, stats: { score: 5 } as PlayerStats }));
-    play(ranking, 1, ['ana', 5], ['ben', 5], { players: [{ ...two!, name: 'Ana Maria' }, two!] });
+    const players = ['Ana Maria', 'Ben'].map((name, slot): ResultLine => ({ playerId: `p${slot}`, name, character: 'dragon', isBot: false, hasLeft: false, place: 2 - slot, stats: { score: 5 } as PlayerStats }));
+    play(ranking, 1, ['ana', 5], ['ben', 5], { players: players as PerPlayer<ResultLine> });
     expect(ranking.view('ana').me).toMatchObject({ name: 'Ana Maria', character: 'dragon', best: 900, matches: 2 });
   });
 
@@ -91,8 +95,25 @@ describe('the shared leaderboard', () => {
     expect(view.top).toHaveLength(50);
     expect(view.me).toMatchObject({ rank: 58, best: 943 });
     expect(view.total).toBe(60);
-    expect(Object.keys(view.me!).sort()).toEqual(['best', 'character', 'matches', 'name', 'rank', 'wins']);
+    expect(Object.keys(view.me!).sort()).toEqual(['best', 'character', 'isBot', 'matches', 'name', 'rank', 'wins']);
     expect(ranking.view('somebody else').me).toBeNull();
+  });
+
+  it('has a place for bots too, and says that they are bots', () => {
+    const ranking = new Ranking();
+    play(ranking, 1, ['ana', 200], [accountOfBot('Mochi'), 700]);
+    expect(ranking.view('ana').top.map(({ name, isBot, best }) => [name, isBot, best])).toEqual([[accountOfBot('Mochi'), true, 700], ['Ana', false, 200]]);
+    // Whatever someone calls themselves, that does not make them a bot.
+    ranking.rename('ana', 'bot:Mochi');
+    expect(ranking.view('ana').me).toMatchObject({ isBot: false });
+  });
+
+  it('counts a draw in a squad only for those who share the first place', () => {
+    const store = new FakeStore();
+    const ranking = new Ranking(store);
+    const line = (name: string, place: number): ResultLine => ({ playerId: name, name, character: 'cat', isBot: false, hasLeft: false, place, stats: { score: 10 } as PlayerStats });
+    ranking.record({ matchId: 'm', winner: null, reason: 'elimination', durationMs: 60_000, players: [line('A', 1), line('B', 4), line('C', 1), line('D', 3)] as PerPlayer<ResultLine> }, ['a', 'b', 'c', 'd']);
+    return ranking.close().then(() => expect(['a', 'b', 'c', 'd'].map((account) => store.saved.get(account)!.draws)).toEqual([1, 0, 1, 0]));
   });
 
   it('keeps the best 5,000 players', async () => {
@@ -220,8 +241,8 @@ describe('a leaderboard with a database', () => {
       ranking.rename('ana', `Ana ${i}`);
       await vi.advanceTimersByTimeAsync(250);
     }
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(store.calls).toBeLessThanOrEqual(2 + 7);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(store.calls).toBeLessThanOrEqual(2 + 4);
     expect(store.saved.get('ana')).toMatchObject({ name: 'Ana 239', best: 500 });
     // Afterwards, there is nothing left to do.
     const { calls } = store;
@@ -261,13 +282,6 @@ describe('a leaderboard with a database', () => {
   });
 });
 
-async function openDatabase(): Promise<FakeDatabase> {
-  const database = new FakeDatabase();
-  await database.open();
-  onTestFinished(() => database.close());
-  return database;
-}
-
 describe('the database at Upstash', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockReturnValue();
@@ -277,7 +291,7 @@ describe('the database at Upstash', () => {
 
   it('gives back what it was given', async () => {
     const { url, token, commands } = await openDatabase();
-    const store = new UpstashStore(url, token);
+    const store = rankingStore({ url, token }, 'duel');
     expect(await store.load()).toEqual(new Map());
     const standings = new Map([['ana', standing('Ana "Bo" Ñ 🎆', 800, 4, 3)], ['ben', standing('Ben', 0)]]);
     await store.save(standings);
@@ -294,27 +308,43 @@ describe('the database at Upstash', () => {
     for (const [i, bad] of ['', 'null', '5', '[]', '{', '{}', JSON.stringify({ ...good, name: ' ' }), JSON.stringify({ ...good, character: 'wolf' }), JSON.stringify({ ...good, best: '9' }), JSON.stringify({ ...good, wins: -1 }), JSON.stringify({ ...good, matches: 1.5 })].entries()) {
       hash.set(`bad-${i}`, bad);
     }
-    expect(await new UpstashStore(url, token).load()).toEqual(new Map([['good', good]]));
+    expect(await rankingStore({ url, token }, 'duel').load()).toEqual(new Map([['good', good]]));
   });
 
   it('says what is wrong, but not the password', async () => {
     const { url, token } = await openDatabase();
-    const failure = await new UpstashStore(url, 'the-wrong-token').load().catch((error: Error) => error.message);
+    const failure = await rankingStore({ url: url, token: 'the-wrong-token' }, 'duel').load().catch((error: Error) => error.message);
     expect(failure).toBe('HGETALL failed: WRONGPASS invalid or missing auth token');
     const nobody = createServer((_request, response) => void response.writeHead(502).end('<html>Bad gateway</html>'));
     await new Promise<void>((done) => nobody.listen(0, done));
     onTestFinished(() => void nobody.close());
-    const other = new UpstashStore(`http://localhost:${(nobody.address() as AddressInfo).port}`, token);
+    const other = rankingStore({ url: `http://localhost:${(nobody.address() as AddressInfo).port}`, token: token }, 'duel');
     await expect(other.save(new Map([['ana', standing('Ana', 1)]]))).rejects.toThrow('HSET failed: status 502');
+  });
+
+  it('keeps the two leaderboards apart', async () => {
+    const { url, token, hashes } = await openDatabase();
+    const boards = (): Leaderboards => new Leaderboards((mode) => rankingStore({ url, token }, mode));
+    const first = boards();
+    const line = (name: string, place: number): ResultLine => ({ playerId: name, name, character: 'cat', isBot: false, hasLeft: false, place, stats: { score: 10 } as PlayerStats });
+    const result: MatchResult = { matchId: 'm', winner: 0, reason: 'elimination', durationMs: 60_000, players: [line('Ana', 1), line('Ben', 2)] as PerPlayer<ResultLine> };
+    first.record('squad', result, ['ana', 'ben']);
+    first.record('duel', result, ['cy', null]);
+    await first.close();
+    expect([...hashes].map(([key, hash]) => [key, [...hash.keys()]])).toEqual([['bomberwaks:ranking', ['cy']], ['bomberwaks:ranking:squad', ['ana', 'ben']], ['bomberwaks:bots', []]]);
+    const second = boards();
+    await until('both leaderboards', () => second.state === 'kept');
+    expect([second.view('duel', 'ana').total, second.view('squad', 'ana').me?.rank]).toEqual([1, 1]);
+    await second.close();
   });
 
   it('works together with the leaderboard', async () => {
     const { url, token, hash } = await openDatabase();
-    const first = new Ranking(new UpstashStore(url, token));
+    const first = new Ranking(rankingStore({ url, token }, 'duel'));
     play(first, 0, ['ana', 500], ['ben', 950]);
     await first.close();
     expect(hash.size).toBe(2);
-    const second = new Ranking(new UpstashStore(url, token));
+    const second = new Ranking(rankingStore({ url, token }, 'duel'));
     await until('the leaderboard', () => second.state === 'kept');
     expect(second.view('ana')).toEqual(first.view('ana'));
   });

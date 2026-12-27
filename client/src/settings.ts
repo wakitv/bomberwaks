@@ -1,3 +1,4 @@
+import type { GameMode } from '@bomberwaks/shared';
 import type { Quality } from './game/Stage';
 import { deviceStorage } from './multiplayer/storage';
 
@@ -11,6 +12,8 @@ export interface Settings {
   quality: 'auto' | Quality;
   shake: boolean;
   keys: KeySet;
+  /** What to play next: one against one, or a squad. */
+  mode: GameMode;
 }
 
 const DEFAULTS: Settings = {
@@ -20,11 +23,13 @@ const DEFAULTS: Settings = {
   quality: 'auto',
   shake: true,
   keys: 'both',
+  mode: 'duel',
 };
 
 const CHOICES = {
   quality: ['auto', 'low', 'medium', 'high'],
   keys: ['both', 'wasd', 'arrows'],
+  mode: ['duel', 'squad'],
 } as const;
 
 function load(): Settings {
@@ -39,7 +44,7 @@ function load(): Settings {
       const value = saved[key];
       if (typeof value === 'boolean') settings[key] = value;
     }
-    for (const key of ['quality', 'keys'] as const) {
+    for (const key of ['quality', 'keys', 'mode'] as const) {
       if ((CHOICES[key] as readonly unknown[]).includes(saved[key])) Object.assign(settings, { [key]: saved[key] });
     }
   } catch {

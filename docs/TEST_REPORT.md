@@ -20,7 +20,7 @@ Two of them have changed since then, because the owner of the game chose somethi
 | 2 | Player 2 joins with the code | Passed | A wrong code is refused first |
 | 3 | Both players appear in the lobby | Passed | Names and places on both screens |
 | 4 | Both players can ready up | Passed | Nothing starts while only one is ready, and ready can be taken back |
-| 5 | The match starts when both are ready | Passed | By itself. Both begin within a few milliseconds, in the same arena |
+| 5 | The match starts when both are ready | Passed | By itself. Both begin within a few milliseconds, in the same arena and at the same place |
 | 6 | The camera works for both players | Passed | One undistorted view over the whole page in each browser. It shows the whole arena on a computer. On a small screen it follows its own player and ignores the other |
 | 7 | Both players can move independently | Passed | Separately and at the same time |
 | 8 | Both players can place bombs | Passed | At the same time |
@@ -32,7 +32,7 @@ Two of them have changed since then, because the owner of the game chose somethi
 | 14 | Simultaneous elimination is a draw | Passed | Both see "Draw!" |
 | 15 | Disconnection is handled | Passed | The match pauses after 1.2 s of silence. A player who stays away forfeits |
 | 16 | Reconnection works | Passed | After a lost signal, a broken connection and a page reload |
-| 17 | Rematch works | Passed | Starts once both agree |
+| 17 | Rematch works | Passed | Starts once both agree, at another place |
 | 18 | The page works at its public address | Passed on this computer only | Built files at the root of an address, as on Vercel, and in a sub-folder, as on GitHub Pages. A clean copy was installed and built with exactly the commands from `vercel.json`. **Not yet tested on vercel.app** |
 | 19 | The server works at its production address | Passed on this computer only | Clean install, build and start with the commands from `render.yaml`. **Not yet tested on Render** |
 | 20 | The game works on phones | Passed in simulated phones | 390 × 760 and 760 × 360, played by touch. The controls never cover the arena. **Not yet tested on a real phone** |
@@ -43,22 +43,22 @@ Two of them have changed since then, because the owner of the game chose somethi
 - An ability that would do nothing at the moment, such as a jump into a wall, is not used up.
 - Every bot uses the ability of its character, and what it expects from it is what happens.
 
-For the balance, equally good bots played 3,600 matches, 80 for each pair of characters, half with normal and half with hard bots. This is how many of its matches each character won:
+For the balance, equally good bots played 3,600 matches for two, 80 for each pair of characters, half with normal and half with hard bots. This is how many of its matches each character won:
 
 | Character | Together | Normal bots | Hard bots |
 | --- | --- | --- | --- |
-| Panda | 54 % | 54 % | 55 % |
-| Lion | 54 % | 58 % | 50 % |
-| Cat | 53 % | 50 % | 55 % |
-| Alien | 52 % | 54 % | 50 % |
-| Gorilla | 52 % | 52 % | 52 % |
-| Robot | 50 % | 45 % | 55 % |
-| Dog | 48 % | 52 % | 44 % |
-| Tiger | 47 % | 49 % | 46 % |
-| Rhino | 45 % | 44 % | 47 % |
-| Dragon | 44 % | 42 % | 46 % |
+| Panda | 56 % | 57 % | 54 % |
+| Cat | 55 % | 55 % | 55 % |
+| Lion | 55 % | 55 % | 55 % |
+| Alien | 52 % | 58 % | 47 % |
+| Tiger | 50 % | 47 % | 53 % |
+| Robot | 49 % | 45 % | 54 % |
+| Gorilla | 49 % | 51 % | 47 % |
+| Dragon | 45 % | 44 % | 45 % |
+| Rhino | 45 % | 41 % | 48 % |
+| Dog | 44 % | 47 % | 42 % |
 
-With this many matches, plus or minus 4 points is chance. All ten are between 44 and 54 %. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. `npm.cmd run balance` repeats it.
+With this many matches, plus or minus 4 points is chance. All ten are between 44 and 56 %. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. The balance of 1 vs 3 was not measured. `npm.cmd run balance` repeats the test.
 
 ## Bad connections
 
@@ -78,25 +78,49 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 - Nobody can send in a score, take over the account of someone else with their name, or find out the account of someone else.
 - Matches of a browser against itself and against someone who leaves in the first 15 seconds do not count.
 - Names appear as text, whatever they contain.
-- The records of the browser itself stay after a reload, and solo matches count only there.
+- The records of the browser itself stay after a reload.
+- Matches for two and for four have separate lists, in the browser as well as for everyone.
 
-## Matches against a bot
+## Quick match and bots
 
-- A match starts, pauses, ends and can be played again while the line to the server is cut. When the line is back, online play works again.
-- The match also pauses when the player looks at another tab. After a pause there are two seconds to get ready.
-- Every bot won all 10 matches against someone who stands still, and hardly ever burned itself. In matches between bots, the normal one beat the easy one at least 8 times out of 10, and the hard one won clearly more often than the normal one.
-- The bot's forecast of all fires matched the simulation on every tile and at every step of 15 busy arenas.
-- The bot does not know what is hidden in crates: in two arenas that differ only in that, it pressed the same keys until the first power-up appeared.
+These browser tests use a server that offers bots after 4 seconds and lets them join after 11. A unit test makes sure that the real values are 15 and 30.
+
+- Whoever finds nobody is asked whether to play with a bot. With "Yes", the match begins at once. With "No", the search goes on, and a bot joins by itself when the time is up.
+- Two people who look for a 1 vs 3 match get into the same room, and two bots take the other places.
+- A bot has a name with four digits. It walks, places bombs, uses its ability and always wants a rematch.
+- Matches against bots count, and the bots are on the leaderboard as well.
+- Bots are saved. After a new search, and after the server was started again with the same database, a player meets the bot they know. If it is playing somewhere else, another free one comes, and a new one is made only when none is free. No bot is ever in two rooms.
+- A bot does not know what is hidden in crates: in two arenas that differ only in that, it pressed the same keys until the first power-up appeared.
+- The forecast of all fires that bots use matched the simulation on every tile and at every step of many busy arenas.
+
+## 1 vs 3
+
+- A private room has four places, and nothing starts before all four people are there and ready.
+- Everyone starts in a corner of their own, and all browsers show the same match.
+- Whoever is out watches the others. When only bots are left, the match ends, and everyone has a place from first to fourth.
+- On the test computer, a match with four players runs at 60 frames per second at 1920 × 970, as a match for two does.
+
+## The three places
+
+- Lantern Island, Sunny Beach and Frosty Peak all came up in matches of both modes, and were looked at in pictures.
+- In 50 matches in a row, every place came up, and never the same one twice in a row.
+- Every place has its special in both modes. In 60 arenas of each layout and place, it was the same for everyone, never close to a start, and no tunnel was blocked by a wall or a crate.
+- Tunnels work in all four directions, also for a charging rhino. They let no fire through, and a bomb at the other end closes them.
+- Ice makes everyone 1.5 times as fast, and water 0.7 times. Fire stops at the first water, but hurts whoever stands in it.
+- After minutes of random walking over a slow and uneven line, the page and the server agreed on every position at all three places. Nobody was ever seen gliding across the arena instead of passing through a tunnel.
+- Bots know how long the way takes on ice, in water and through a tunnel, and get out of a trap through a tunnel.
+- The first match at a new place stops the picture for up to 0.7 seconds at the beginning of the countdown, while the place is built. This was measured with two games running at once.
 
 ## Also tested
 
-- 266 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera and the bot. 61 checks ran in real browsers.
+- 271 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 62 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.
-- Graphics become simpler on a slow computer.
+- Graphics become simpler on a slow computer, however slow it is.
+- The buttons to X and Telegram open a new tab, and the game stays where it is. A button without an address does not appear. These tests use made-up addresses. The two in `client/src/links.ts` were opened by hand, and both lead to the right page.
 - The volume can be changed on every screen. At 0 and when muted there is no sound at all, and the page remembers the choice.
-- All screens and windows were measured at 30 page sizes from 320 × 568 to 2560 × 1300, with the longest names and texts. Nothing overlaps or leaves the page. On the two smallest phones, the numbers of a result scroll while its buttons stay in sight.
+- All screens and windows were measured at 30 page sizes from 320 × 568 to 2560 × 1300, with the longest names and texts. Nothing overlaps or leaves the page. On the smallest phones, the numbers of a result scroll while its buttons stay in sight. At 320 × 568, the note on an empty place in a room for four fills almost its whole field.
 
 ## Not tested
 

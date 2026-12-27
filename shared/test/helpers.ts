@@ -3,64 +3,87 @@ import {
   DEFAULT_RULES,
   Dir,
   GameSimulation,
-  GRID_COLS,
-  GRID_ROWS,
+  Ground,
+  MODES,
   POSITION_SCALE,
   TICK_RATE,
+  cellAt,
   cellIndex,
   seededRandom,
+  slotsOf,
   type Arena,
   type CharacterId,
   type GameEvent,
+  type GameMode,
   type GameRules,
   type GridPos,
-  type MotionWire,
-  type Pair,
   type PlayerSlot,
   type PowerUpKind,
   type Snapshot,
 } from '../src';
 
-/** Draws an arena from text: # wall, o crate, anything else floor. Missing tiles are floor. */
+/** The size of an arena for two. */
+export const { cols: GRID_COLS, rows: GRID_ROWS } = MODES.duel;
+
+/** The corners, by slot. */
+const cornersOf = (mode: GameMode): GridPos[] => {
+  const { cols, rows, players } = MODES[mode];
+  const [right, bottom] = [cols - 1, rows - 1];
+  return [{ col: 0, row: bottom }, { col: right, row: 0 }, { col: 0, row: 0 }, { col: right, row: bottom }].slice(0, players);
+};
+
+/** Draws an arena from text: # wall, o crate, ~ water, = ice, anything else floor. Missing tiles are floor. */
 export function arenaFrom(
   picture: string[] = [],
-  options: { spawns?: [GridPos, GridPos]; drops?: [GridPos, PowerUpKind][]; pads?: GridPos[] } = {},
+  options: { mode?: GameMode; spawns?: GridPos[]; drops?: [GridPos, PowerUpKind][]; pads?: GridPos[]; tunnels?: { rows?: number[]; cols?: number[] } } = {},
 ): Arena {
-  const cells: Cell[] = new Array(GRID_COLS * GRID_ROWS).fill(Cell.Floor);
+  const { mode = 'duel' } = options;
+  const { cols, rows } = MODES[mode];
+  const cells: Cell[] = new Array(cols * rows).fill(Cell.Floor);
+  const ground: Ground[] = cells.map(() => Ground.Plain);
   picture.forEach((line, row) =>
     [...line].forEach((symbol, col) => {
-      if (symbol === '#') cells[cellIndex(col, row)] = Cell.Wall;
-      if (symbol === 'o') cells[cellIndex(col, row)] = Cell.Crate;
+      if (symbol === '#') cells[cellIndex(col, row, { cols })] = Cell.Wall;
+      if (symbol === 'o') cells[cellIndex(col, row, { cols })] = Cell.Crate;
+      if (symbol === '~') ground[cellIndex(col, row, { cols })] = Ground.Water;
+      if (symbol === '=') ground[cellIndex(col, row, { cols })] = Ground.Ice;
     }),
   );
   return {
     map: {
       id: 'test',
       name: 'Test',
-      cols: GRID_COLS,
-      rows: GRID_ROWS,
+      place: 'lanterns',
+      cols,
+      rows,
       cells,
-      spawns: options.spawns ?? [{ col: 0, row: 10 }, { col: 12, row: 0 }],
+      ground,
+      tunnels: { rows: [], cols: [], ...options.tunnels },
+      spawns: options.spawns ?? cornersOf(mode),
       pads: options.pads ?? [],
     },
-    drops: new Map((options.drops ?? []).map(([pos, kind]) => [cellIndex(pos.col, pos.row), kind])),
+    drops: new Map((options.drops ?? []).map(([pos, kind]) => [cellIndex(pos.col, pos.row, { cols }), kind])),
   };
 }
 
-/** Drives a simulation the way two connected clients would. */
+/** Drives a simulation the way connected clients would. */
 export class TestMatch {
   readonly sim: GameSimulation;
   readonly events: GameEvent[] = [];
   last!: Snapshot;
-  private readonly held: [Dir, Dir] = [Dir.None, Dir.None];
-  private readonly pressed: [boolean, boolean] = [false, false];
-  private readonly wanted: [boolean, boolean] = [false, false];
-  private readonly seq: [number, number] = [0, 0];
+  private readonly held: Dir[];
+  private readonly pressed: boolean[];
+  private readonly wanted: boolean[];
+  private readonly seq: number[];
 
-  constructor(arena: Arena, rules: Partial<GameRules> = {}, [one, two]: Pair<CharacterId> = ['tiger', 'panda']) {
+  constructor(arena: Arena, rules: Partial<GameRules> = {}, characters: CharacterId[] = ['tiger', 'panda'], bots: PlayerSlot[] = []) {
+    this.held = characters.map(() => Dir.None);
+    this.pressed = characters.map(() => false);
+    this.wanted = characters.map(() => false);
+    this.seq = characters.map(() => 0);
     this.sim = new GameSimulation({
       matchId: 'test',
-      players: [{ playerId: 'p1', name: 'One', character: one }, { playerId: 'p2', name: 'Two', character: two }],
+      players: characters.map((character, i) => ({ playerId: `p${i + 1}`, name: ['One', 'Two', 'Three', 'Four'][i]!, character, isBot: bots.includes(i as PlayerSlot) })),
       rules: { ...DEFAULT_RULES, ...rules },
       arena,
       random: seededRandom(1),
@@ -84,13 +107,13 @@ export class TestMatch {
 
   tick(count = 1): this {
     for (let i = 0; i < count; i++) {
-      for (const slot of [0, 1] as const) {
+      for (const slot of slotsOf(this.held)) {
         this.sim.enqueueInput(slot, {
-          seq: ++this.seq[slot],
-          dir: this.held[slot],
+          seq: ++this.seq[slot]!,
+          dir: this.held[slot]!,
           alt: Dir.None,
-          bomb: this.pressed[slot],
-          ability: this.wanted[slot],
+          bomb: this.pressed[slot]!,
+          ability: this.wanted[slot]!,
         });
         this.pressed[slot] = this.wanted[slot] = false;
       }
@@ -117,7 +140,7 @@ export class TestMatch {
   }
 
   position(slot: PlayerSlot): { x: number; y: number } {
-    const [x, y] = this.sim.state().motion[slot] as MotionWire;
+    const [x, y] = this.sim.state().motion[slot];
     return { x: x / POSITION_SCALE, y: y / POSITION_SCALE };
   }
 
@@ -130,6 +153,6 @@ export class TestMatch {
   }
 
   crateAt(col: number, row: number): boolean {
-    return this.sim.state().map.cells[cellIndex(col, row)] === Cell.Crate;
+    return cellAt(this.sim.state().map, col, row) === Cell.Crate;
   }
 }

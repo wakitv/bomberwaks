@@ -6,18 +6,23 @@ import {
   Dir,
   PROTOCOL_VERSION,
   type GameEvent,
+  type GameMode,
   type MatchResult,
   type MatchState,
   type Reply,
   type RoomView,
   type CharacterId,
   type RankingView,
+  type SearchView,
   type SessionReady,
   type Snapshot,
 } from '@bomberwaks/shared';
+import { BotRoster } from '../src/bot/BotRoster';
 import { loadConfig, type ServerConfig } from '../src/config';
-import { Ranking, type RankingStore } from '../src/Ranking';
+import { Leaderboards } from '../src/Leaderboards';
+import type { RankingStore } from '../src/Ranking';
 import { SocketServer } from '../src/SocketServer';
+import { FakeDatabase } from './FakeDatabase';
 
 /** Short timers, so a whole match takes a few seconds. */
 export const FAST = { countdownMs: 200, fuseMs: 400, blastMs: 300, hurtProtectionMs: 300 };
@@ -26,11 +31,20 @@ export const FAST = { countdownMs: 200, fuseMs: 400, blastMs: 300, hurtProtectio
 export async function startServer(overrides: Partial<ServerConfig> = {}, rules: Partial<ServerConfig['rules']> = FAST, store: RankingStore | null = null) {
   const config = loadConfig({});
   const http: HttpServer = createServer();
-  const ranking = new Ranking(store);
-  const server = new SocketServer(http, { ...config, resumeMs: 200, ...overrides, rules: { ...config.rules, ...rules } }, ranking);
+  const leaderboards = new Leaderboards((mode) => (mode === 'duel' ? store : null));
+  const roster = new BotRoster();
+  const server = new SocketServer(http, { ...config, resumeMs: 200, ...overrides, rules: { ...config.rules, ...rules } }, leaderboards, roster);
   await new Promise<void>((done) => http.listen(0, done));
   onTestFinished(() => server.close());
-  return { server, ranking, url: `http://localhost:${(http.address() as AddressInfo).port}` };
+  return { server, leaderboards, roster, url: `http://localhost:${(http.address() as AddressInfo).port}` };
+}
+
+/** One that closes by itself when the test ends. */
+export async function openDatabase(): Promise<FakeDatabase> {
+  const database = new FakeDatabase();
+  await database.open();
+  onTestFinished(() => database.close());
+  return database;
 }
 
 export async function until(what: string, check: () => unknown, ms = 5000): Promise<void> {
@@ -64,6 +78,7 @@ export class TestClient {
   refused: string | null = null;
   replaced = false;
   closed: string | null = null;
+  search: SearchView | null = null;
   readonly snapshots: Snapshot[] = [];
   readonly events: GameEvent[] = [];
   readonly received: string[] = [];
@@ -89,9 +104,12 @@ export class TestClient {
       if (ready.match) this.seq = Math.max(...ready.match.motion.map((motion) => motion[4]));
     });
     this.socket.on('session:replaced', () => (this.replaced = true));
+    this.socket.on('queue:state', (search: SearchView) => (this.search = search));
     this.socket.on('room:state', (room: RoomView) => (this.room = room));
     this.socket.on('room:closed', ({ reason }: { reason: string }) => (this.closed = reason));
     this.socket.on('match:start', (match: MatchState) => {
+      // A page cannot show a match in a room that it does not know.
+      if (!this.room) throw new Error('A match begins before the room is known');
       this.match = match;
       this.result = null;
       this.seq = 0;
@@ -130,14 +148,21 @@ export class TestClient {
     return reply;
   }
 
-  async ranking(): Promise<RankingView> {
-    const reply = await this.ask<RankingView>('ranking:get');
+  async ranking(mode: GameMode = 'duel'): Promise<RankingView> {
+    const reply = await this.ask<RankingView>('ranking:get', { mode });
     if (!reply.ok) throw new Error(reply.error);
     return reply.data;
   }
 
-  get slot(): 0 | 1 {
-    return this.room!.members[0]?.playerId === this.session!.playerId ? 0 : 1;
+  /** Looks for a quick match. */
+  async find(mode: GameMode = 'duel'): Promise<Reply<SearchView>> {
+    const reply = await this.ask<SearchView>('queue:join', { mode });
+    if (reply.ok) this.search = reply.data;
+    return reply;
+  }
+
+  get slot(): number {
+    return this.room!.members.findIndex((member) => member?.playerId === this.session!.playerId);
   }
 
   of<T extends GameEvent['type']>(type: T): Extract<GameEvent, { type: T }>[] {
@@ -145,10 +170,20 @@ export class TestClient {
   }
 }
 
+/** Four players in a private room for a squad. */
+export async function openSquad(url: string, accounts: unknown[] = []): Promise<TestClient[]> {
+  const clients = await Promise.all(['Ana', 'Ben', 'Cy', 'Dee'].map((name, i) => TestClient.connect(url, { name, account: accounts[i] })));
+  const created = await clients[0]!.ask<RoomView>('room:create', { mode: 'squad' });
+  if (!created.ok) throw new Error(created.error);
+  for (const client of clients.slice(1)) expect((await client.ask('room:join', { code: created.data.code })).ok).toBe(true);
+  await until('all four', () => clients.every(({ room }) => room?.members.every(Boolean)));
+  return clients;
+}
+
 export async function openRoom(url: string, accounts: [unknown?, unknown?] = []): Promise<[TestClient, TestClient, string]> {
   const host = await TestClient.connect(url, { name: 'Ana', character: 'tiger', account: accounts[0] });
   const guest = await TestClient.connect(url, { name: 'Ben', character: 'panda', account: accounts[1] });
-  const created = await host.ask<RoomView>('room:create');
+  const created = await host.ask<RoomView>('room:create', { mode: 'duel' });
   if (!created.ok) throw new Error(created.error);
   const joined = await guest.ask<RoomView>('room:join', { code: created.data.code });
   if (!joined.ok) throw new Error(joined.error);
@@ -156,7 +191,7 @@ export async function openRoom(url: string, accounts: [unknown?, unknown?] = [])
   return [host, guest, created.data.code];
 }
 
-export async function startMatch(host: TestClient, guest: TestClient): Promise<void> {
-  for (const player of [host, guest]) expect(await player.ask('room:ready', { ready: true })).toEqual({ ok: true, data: null });
-  await until('play to begin', () => host.snapshots.length > 0 && guest.snapshots.length > 0);
+export async function startMatch(...players: TestClient[]): Promise<void> {
+  for (const player of players) expect(await player.ask('room:ready', { ready: true })).toEqual({ ok: true, data: null });
+  await until('play to begin', () => players.every(({ snapshots }) => snapshots.length > 0));
 }

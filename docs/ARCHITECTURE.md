@@ -7,11 +7,11 @@ How Bomberwaks works inside, for whoever changes it next. To run or deploy it, s
 | Folder | Job |
 | --- | --- |
 | `shared/` | Rules, grid, message types and the simulation of a match. Server and page import the same source, so they cannot disagree. |
-| `server/` | Decides everything that happens in an online match. |
-| `client/` | Sends key presses and draws what the server reports. It also runs matches against a bot. |
+| `server/` | Decides everything that happens in a match, brings players together, and plays the bots. |
+| `client/` | Sends key presses and draws what the server reports. |
 | `e2e/` | Plays the finished game in real browsers. |
 
-In an online match, the page never sends a position, a hit or a result. It sends which keys are down, and the server works out the rest.
+The page never sends a position, a hit or a result. It sends which keys are down, and the server works out the rest.
 
 ## One step of a match
 
@@ -23,9 +23,17 @@ The server plays 30 steps per second (`TickLoop.ts`). `GameSimulation.step()` in
 4. Bombs that are due explode. A blast sets off every bomb it reaches in the same step, and each bomb explodes once.
 5. Crates that broke reveal their power-ups.
 6. Players inside a blast lose a life.
-7. The match ends if someone has no lives left. If the other player goes out within 200 ms, it is a draw.
+7. The match ends when only one player has lives left. If the last ones go out within 200 ms of each other, it is a draw. A match in which only bots are left ends at once.
 
 The simulation knows nothing about sockets or real time. Its clock counts steps, so a match can stand still during a pause and can be tested without waiting.
+
+## Two modes
+
+`MODES` in `shared/src/modes.ts` says how many people play, how large the arena is and how long a match lasts. In the code they are called `duel` and `squad`. Players read "1 vs 1" and "1 vs 3" (`MODE_NAMES` in `messages.ts`).
+
+Nothing else depends on the mode. A match has as many players as it was given, and everything that belongs to a player is found by their slot, 0 to 3. In a squad, everyone is on their own.
+
+After a match in a quick squad, places may change: people move up and bots fill the gaps. Whoever looks for a player in a room therefore uses the player ID and not the slot.
 
 ## Characters and abilities
 
@@ -40,30 +48,30 @@ Four rules keep the abilities fair:
 
 `npm run balance` lets bots play every character against every other one and shows who wins how often. The cooldowns were chosen that way. After changing a number, run it again. The [test report](TEST_REPORT.md) has the latest table.
 
-To add a character, add its ID to `CHARACTERS`, its ability to `AbilitySystem.ts` and `rules.ts`, its body to `client/src/game/characters`, its texts to `cast.ts`, and what bots do with it to `client/src/solo/tricks.ts`. The compiler points out what is missing.
+To add a character, add its ID to `CHARACTERS`, its ability to `AbilitySystem.ts` and `rules.ts`, its body to `client/src/game/characters`, its texts to `cast.ts`, and what bots do with it to `server/src/bot/tricks.ts`. The compiler points out what is missing.
 
 ## Over the network
 
 - **Page to server:** one numbered input per step, with the direction keys, the bomb button and the ability button.
-- **Server to page:** one snapshot per step, with both positions and the number of the last input used. What happened (a bomb, an explosion, a hit) travels as events, which always arrive. Snapshots without events may be skipped on a slow connection.
+- **Server to page:** one snapshot per step, with all positions and the number of the last input used. What happened (a bomb, an explosion, a hit) travels as events, which always arrive. Snapshots without events may be skipped on a slow connection.
 - **Your own player** moves at once. The page runs the same movement code as the server. When a snapshot arrives, it starts from there and replays the inputs the server has not used yet (`MatchClient.ts`).
-- **The opponent** is drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`).
+- **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`).
 - **Cheating by speed** does not work: the server uses one input per step on average, however many arrive (`PlayerSystem.ts`).
 
 ## Rooms and lost connections
 
-A room moves from `lobby` to `countdown` as soon as both players are ready, and then to `playing`. It may switch between `playing` and `paused`, and ends in `results`. From there it goes to a rematch or back to the lobby (`GameRoom.ts`).
+A room moves from `lobby` to `countdown` as soon as every place is taken and everyone is ready, and then to `playing`. It may switch between `playing` and `paused`, and ends in `results`. From there it goes to a rematch or back to the lobby (`GameRoom.ts`).
 
 | What happens | What the server does |
 | --- | --- |
 | Inputs arrive late or in bursts | Makes up for the last half second. The player catches up instead of being pulled back |
 | Nothing heard from a player for up to 1.2 s in a match | Goes on. The player stands still |
-| Nothing heard for longer, or the connection breaks | Pauses the match and tells the opponent |
+| Nothing heard for longer, or the connection breaks | Pauses the match and tells the others. Nobody waits for a player who is out already |
 | The player returns within 20 s | Counts down 3 s, then continues exactly where it stopped, in the middle of an ability if need be |
-| The player stays away | The opponent wins (`FORFEIT_RULE` can make it a draw) |
+| The player stays away | They are out. In a duel the opponent wins (`FORFEIT_RULE` can make it a draw). Otherwise the match goes on |
 | Someone was waited for during 60 s of one match | From then on, waits only 5 s each time |
 | A player disconnects in the lobby | Keeps the place for 20 s |
-| A player disconnects while searching | Leaves the queue at once |
+| A player disconnects while searching | Leaves the queue at once. Back within 20 s, they go on waiting from where they were |
 | The same player opens a second tab from the first | The newest one plays, the older one is told |
 
 The page does its part (`Connection.ts`, `Signal.ts`):
@@ -88,22 +96,47 @@ A returning player proves who they are with a random 256-bit token that only the
 
 All settings come from environment variables (`config.ts`). The page contains no secrets. `VITE_SERVER_URL` is public by nature. The password of the database is only known to the server.
 
-## Matches against a bot
+## Finding opponents, and bots
 
-`solo/SoloGame.ts` runs the same `GameSimulation` inside the page. Every input of the player plays one step, and the bot gives its input for the same step. `MatchClient` receives the snapshots as if they came from a server, so everything on screen works as it does online. The server is not involved. That is why these matches need no connection and can be paused.
+`Matchmaking.ts` has a queue for each mode. As soon as enough people wait, they get a room together. The page is told how many are waiting and at which times bots are offered (`BOT_OFFER_SECONDS`) and join by themselves (`BOT_FILL_SECONDS`). If one person says yes, everyone who waits for the same mode comes along.
 
-The bot (`solo/Bot.ts`) is shown the same state a player sees and answers with key presses. It never learns what is hidden in a crate. A few times per second it makes a plan:
+`GameRoom.fillWithBots` gives the open places to bots. A bot is a member of the room like any other, with `isBot`. The search window says when bots join, but no label marks them in the lobby, the match or the leaderboard. Bots are always ready and always want a rematch. Private rooms have no bots.
 
-1. `Forecast.ts` works out when every tile will burn if nobody places another bomb.
-2. `routes.ts` finds every tile the bot can reach unharmed, including those that first need a wait.
+`bot/BotRoster.ts` knows all bots there are. Each one keeps its name (a word and four digits), its character and its record, and remembers the accounts of the last 20 people it played against. For an open place, the roster takes, in this order:
+
+1. a free bot that someone in the room has met before,
+2. any other free bot,
+3. a new one, if all bots are in a room at the moment.
+
+Within a step, it prefers a character that nobody in the room has. So there are never more bots than were once needed at the same time.
+
+A bot (`server/src/bot/Bot.ts`) is shown the same state a player sees and answers with key presses. It never learns what is hidden in a crate. A few times per second it makes a plan:
+
+1. `Forecast.ts` works out when every tile will burn if nobody places another bomb, and where water stops the fire.
+2. `routes.ts` finds every tile the bot can reach unharmed, including those that first need a wait. It knows the tunnels, and how long ice and water take.
 3. Everything worth doing there gets a score: a power-up, crates to break, an attack, or just getting closer.
 4. The best idea that leaves a way out is carried out. Right before it places a bomb, the bot checks the way out again.
 
-`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes the three levels: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. All of them walk as fast as the player. To check a change, let bots play each other: `client/test/bot-matches.ts`.
+`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes how well a bot plays: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. Matches use the normal level. The hard one is there to compare characters. All bots walk as fast as people. To check a change, let bots play each other: `server/test/bot-matches.ts`.
+
+Four bots take about 13 ms of computing time for each second of a match.
+
+## Arenas and places
+
+`MapGenerator.ts` has four layouts for each mode. The server picks one at random, fills it with crates, and picks one of the three places in `shared/src/places.ts`. A room never gets the same layout or place twice in a row. It is sent along with the map, so everyone sees the same one.
+
+Each place has a special (`SPECIALS`). `MapGenerator.ts` turns it into two parts of the map, and the rules only ask for those, never for the place:
+
+- `tunnels` lists the rows and columns that go all the way round. A player walks 0.45 tiles past the edge, and is then the same distance outside of the other end. So they always stand on a tile of the arena, and nothing else has to know about tunnels. Fire and jumps do not pass through, and a bomb at the other end closes the tunnel.
+- `ground` says what the floor of each tile is. On ice everyone walks 1.5 times as fast, in water 0.7 times. Fire reaches the first tile of water and stops there, whatever it comes from. The numbers are in `rules.ts`.
+
+`terrainOf` in `grid.ts` answers all questions about both. The server, the prediction on the page and the bots use it with the same movement code. Specials lie the same way for everyone, and ice and water keep three tiles away from every start.
+
+`client/src/game/places.ts` describes each place: sky, light, ground, colours of walls and floor, and what stands and floats around. `scenery.ts` builds the trees and other things. To add a place, add its ID to `PLACES`, its special to `SPECIALS` and its look to `LOOKS`. `Specials.ts` draws gates, water and ice. The page builds a place when it is first needed, during the countdown.
 
 ## Drawing
 
-One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. An arrow at the edge then points to an opponent outside the picture (`Hud.pointAt`).
+One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. Arrows at the edge then point to opponents outside the picture (`Hud.pointAt`). Whoever is out watches the closest player who is still in (`App.whomToWatch`).
 
 Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help.
 
@@ -111,24 +144,26 @@ Crates, walls and particles share geometry and materials. When frames take too l
 
 There is no sign-in. The page creates an account by itself and keeps it in the storage of the browser, together with everything that was played there (`accounts.ts`). Its ID is 144 random bits, and it works like a password: whoever has it can add matches to that player's line. The page sends it to the server only. The server turns it into a hash and never shows it to anyone.
 
-There are two lists:
+There are two lists for each mode:
 
-- **This browser** is made by the page itself. It includes matches against bots, and only this browser can see it.
-- **Everyone** is made by the server (`Ranking.ts`). After an online match, the room hands over the result together with the accounts that began it. A page cannot send in a score.
+- **This browser** is made by the page itself, and only this browser can see it.
+- **Everyone** is made by the server (`Leaderboards.ts`, with one `Ranking` for each mode). After a match, the room hands over the result together with the accounts that began it. A page cannot send in a score.
 
-These matches do not count: both players gone, both sides with the same account, and someone leaving within the first 15 seconds. Nothing stops a person from playing against themselves with two browsers. Real accounts with a sign-in would make that harder.
+Matches against bots count like all others. Every bot has an account of its own, so bots appear on the list as well.
 
-The server keeps the whole list in memory (`Ranking.ts`) and reads the database only when it starts (`UpstashStore.ts`). It writes what has changed at most every 10 seconds, because the free plan allows 500,000 commands a month, and once more before it stops. If the database does not answer, the matches still count and are written later. `/health` says how it is going: `kept`, `loading`, `unreachable`, or `memory` if no database is set.
+These matches do not count: everyone gone, two sides with the same account, and someone leaving a duel within the first 15 seconds. Nothing stops a person from playing against themselves with two browsers. Real accounts with a sign-in would make that harder.
 
-The database is a single Redis hash named `bomberwaks:ranking`, with one JSON entry per account. To remove a player, for example because of their name, delete the entry in the console of Upstash and restart the server. The server remembers the best 5,000 players.
+The server keeps the lists and the bots in memory. `Keeper.ts` copies them to the database (`UpstashStore.ts`), which it reads only when the server starts. It writes what has changed at most every 20 seconds, because the free plan allows 500,000 commands a month, and once more before it stops. If the database does not answer, the matches still count and are written later. `/health` says how it is going: `kept`, `loading`, `unreachable`, or `memory` if no database is set. Without one, the leaderboards and the bots start over whenever the server does.
+
+The database has three Redis hashes: `bomberwaks:ranking` for duels and `bomberwaks:ranking:squad` for squads, with one JSON entry per account, and `bomberwaks:bots`, with one per bot. To remove a player, for example because of their name, delete the entry in the console of Upstash and restart the server. The server remembers the best 5,000 players of each mode.
 
 To use another database, write a class with the three functions of `RankingStore` and pass it to `Ranking` in `index.ts`.
 
 ## One server only
 
-All rooms live in the memory of a single process, so a restart ends the running matches. The leaderboard also expects to be the only one that writes to its database. Running several servers would need a way to send both players of a room to the same one.
+All rooms live in the memory of a single process, so a restart ends the running matches. The leaderboard also expects to be the only one that writes to its database. Running several servers would need a way to send all players of a room to the same one.
 
-This is also why the server runs on Render and not on Vercel, where the page is. Vercel Functions accept WebSockets, but two players of a room may reach different instances, and on the free plan every connection ends after five minutes ([Vercel's documentation](https://vercel.com/docs/functions/websockets)).
+This is also why the server runs on Render and not on Vercel, where the page is. Vercel Functions accept WebSockets, but the players of a room may reach different instances, and on the free plan every connection ends after five minutes ([Vercel's documentation](https://vercel.com/docs/functions/websockets)).
 
 ## Hosting
 

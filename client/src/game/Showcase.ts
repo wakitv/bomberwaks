@@ -4,12 +4,13 @@ import {
   Cell,
   DEFAULT_RULES,
   Dir,
-  GRID_COLS,
-  GRID_ROWS,
-  POSITION_SCALE,
+  Ground,
+  MODES,
+  PLACES,
+  slotsOf,
   type CharacterId,
   type MatchState,
-  type Pair,
+  type PerPlayer,
   type PlayerSlot,
   type PlayerStats,
 } from '@bomberwaks/shared';
@@ -23,25 +24,27 @@ const HALF = Math.tan(MathUtils.degToRad(FOV) / 2);
 
 /** An arena made to be looked at: an open stage in front, a skyline of blocks behind. */
 function displayArena(): MatchState['map'] {
+  const { cols, rows } = MODES.duel;
   const cells: Cell[] = [];
-  for (let row = 0; row < GRID_ROWS; row++) {
-    for (let col = 0; col < GRID_COLS; col++) {
-      const edge = Math.min(col, GRID_COLS - 1 - col);
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const edge = Math.min(col, cols - 1 - col);
       if (row >= 8 || (row >= 5 && edge > 2)) cells.push(Cell.Floor);
       else if (row % 2 === 1 && col % 2 === 1) cells.push(Cell.Wall);
       else cells.push((col * 7 + row * 5) % 4 === 0 ? Cell.Floor : Cell.Crate);
     }
   }
-  return { id: 'display', name: '', cols: GRID_COLS, rows: GRID_ROWS, cells, spawns: [{ col: 0, row: 10 }, { col: 12, row: 0 }], pads: [{ col: 6, row: 5 }] };
+  const ground = cells.map(() => Ground.Plain);
+  return { id: 'display', name: '', place: PLACES[0], cols, rows, cells, ground, tunnels: { rows: [], cols: [] }, spawns: [{ col: 0, row: 10 }, { col: 12, row: 0 }], pads: [{ col: 6, row: 5 }] };
 }
 
 const stats = { alive: true } as PlayerStats;
 const DISPLAY: Parameters<MatchView['load']>[0] = {
   rules: DEFAULT_RULES,
   map: displayArena(),
-  players: [{ playerId: '', name: '', character: 'tiger' }, { playerId: '', name: '', character: 'panda' }],
-  motion: [[0, 0, Dir.Down, 0, 0, 0, 0, 0, 0, 0], [POSITION_SCALE, 0, Dir.Down, 0, 0, 0, 0, 0, 0, 0]],
-  stats: [stats, stats],
+  players: Array.from({ length: 4 }, () => ({ playerId: '', name: '', character: 'tiger', isBot: false })) as unknown as MatchState['players'],
+  motion: Array.from({ length: 4 }, () => [0, 0, Dir.Down, 0, 0, 0, 0, 0, 0, 0]) as unknown as MatchState['motion'],
+  stats: Array.from({ length: 4 }, () => stats) as MatchState['stats'],
 };
 
 export type Scene =
@@ -50,8 +53,26 @@ export type Scene =
   /** One character to look at, in the colours of the player's place. */
   | { kind: 'choose'; character: CharacterId; slot: PlayerSlot }
   /** A place without a character is still empty. */
-  | { kind: 'lobby'; characters: Pair<CharacterId | null> }
-  | { kind: 'results'; characters: Pair<CharacterId>; winner: PlayerSlot | null };
+  | { kind: 'lobby'; characters: readonly (CharacterId | null)[] }
+  /** `winner` is null after a draw between those in the first place. */
+  | { kind: 'results'; players: readonly { character: CharacterId; place: number }[]; winner: PlayerSlot | null };
+
+interface Spot {
+  x: number;
+  z: number;
+  yaw: number;
+}
+
+const HIDDEN: Spot = { x: 0, z: -4, yaw: 0 };
+/** In the lobby, everyone stands far enough away from the others to have the picture for themselves. */
+const LOBBY: Readonly<Record<number, readonly Spot[]>> = {
+  2: [{ x: -3, z: 3.6, yaw: 0.22 }, { x: 3, z: 3.6, yaw: -0.22 }],
+  4: [{ x: -4.8, z: 3.6, yaw: 0.22 }, { x: -1.6, z: 3.6, yaw: 0.1 }, { x: 1.6, z: 3.6, yaw: -0.1 }, { x: 4.8, z: 3.6, yaw: -0.22 }],
+};
+/** Around the winner, the best one first. */
+const LOSERS: readonly Spot[] = [{ x: 1.75, z: 3.1, yaw: -0.45 }, { x: -1.75, z: 3.1, yaw: 0.45 }, { x: 0.95, z: 2, yaw: -0.2 }];
+/** The four of a squad with a single winner, in the order of their places. Nobody stands behind someone else. */
+const FOUR: readonly Spot[] = [{ x: -0.4, z: 4.1, yaw: 0 }, { x: 1.05, z: 3.2, yaw: -0.3 }, { x: -1.9, z: 3, yaw: 0.45 }, { x: 2.3, z: 2.4, yaw: -0.5 }];
 
 /** Seconds until the next guest shows up in the menu, and for how long a new face jumps for joy. */
 const GUEST_SECONDS = 5;
@@ -61,14 +82,15 @@ const between = (min: number, max: number): number => min + Math.random() * (max
 
 /** The 3D scenes behind the menus, the lobby and the results. They reuse the match's world. */
 export class Showcase {
-  private readonly cameras: Pair<PerspectiveCamera> = [new PerspectiveCamera(FOV, 1, 0.5, 260), new PerspectiveCamera(FOV, 1, 0.5, 260)];
+  private readonly camera = new PerspectiveCamera(FOV, 1, 0.5, 260);
   private scene: Scene | null = null;
   /** Who the menu shows next to the player, one after the other. */
   private readonly guests = [...CHARACTERS].sort(() => Math.random() - 0.5);
   private nextGuest = 0;
   /** Seconds left to jump, per place. */
-  private readonly hello: Pair<number> = [0, 0];
-  private spots: Pair<{ x: number; z: number; yaw: number }> = [{ x: 0, z: 0, yaw: 0 }, { x: 0, z: 0, yaw: 0 }];
+  private readonly hello = [0, 0, 0, 0] as PerPlayer<number>;
+  /** Where everyone stands. Whoever has no place is out of sight. */
+  private spots: readonly (Spot | undefined)[] = [];
   private time = 0;
   private nextFirework = 1;
 
@@ -87,7 +109,11 @@ export class Showcase {
     const { view } = this;
     const before = this.scene;
     const isNew = before?.kind !== scene.kind;
-    if (!before) view.load(DISPLAY, null);
+    // After a match, everyone stays where it took place.
+    if (!before) {
+      view.load({ ...DISPLAY, map: { ...DISPLAY.map, place: this.stage.place } }, null);
+      view.showFaces([]);
+    }
     if (isNew) {
       this.nextFirework = 0.6;
       this.hello.fill(0);
@@ -98,45 +124,56 @@ export class Showcase {
       }
     }
     this.scene = scene;
-    const [one, two] = view.players;
     switch (scene.kind) {
       case 'menu':
-        this.spots = [{ x: -1.05, z: 3.9, yaw: 0.3 }, { x: 1.05, z: 3.9, yaw: -0.3 }];
+        this.place([{ x: -1.05, z: 3.9, yaw: 0.3 }, { x: 1.05, z: 3.9, yaw: -0.3 }]);
         this.show(0, scene.character, !isNew);
         if (isNew || this.guests[0] === scene.character) this.inviteGuest(!isNew);
         break;
       case 'choose': {
-        const { slot } = scene;
-        const spot = { x: 0, z: 4.1, yaw: 0 };
-        const outOfSight = { x: 0, z: -4, yaw: 0 };
-        this.spots = slot === 0 ? [spot, outOfSight] : [outOfSight, spot];
-        one.group.visible = slot === 0;
-        two.group.visible = slot === 1;
-        this.show(slot, scene.character, !isNew);
+        const spots: Spot[] = [];
+        spots[scene.slot] = { x: 0, z: 4.1, yaw: 0 };
+        this.place(spots);
+        this.show(scene.slot, scene.character, !isNew);
         break;
       }
-      case 'lobby':
-        this.spots = [{ x: -3, z: 3.6, yaw: 0.22 }, { x: 3, z: 3.6, yaw: -0.22 }];
+      case 'lobby': {
+        const wasThere = view.players.map(({ group }) => group.visible);
+        this.place(LOBBY[scene.characters.length]!.map((spot, slot) => (scene.characters[slot] ? spot : undefined)));
         scene.characters.forEach((character, slot) => {
-          const { group } = view.players[slot as PlayerSlot];
-          if (character) this.show(slot as PlayerSlot, character, !isNew && group.visible);
-          group.visible = character !== null;
+          if (character) this.show(slot as PlayerSlot, character, !isNew && wasThere[slot]);
         });
         break;
+      }
       case 'results': {
-        scene.characters.forEach((character, slot) => this.show(slot as PlayerSlot, character));
-        const { winner } = scene;
-        const first = { x: winner === null ? -0.85 : 0, z: 4.1, yaw: 0 };
-        const second = { x: winner === null ? 0.85 : winner === 0 ? 1.75 : -1.75, z: winner === null ? 4.1 : 3.1, yaw: winner === 0 ? -0.45 : 0.45 };
-        this.spots = winner === 1 ? [second, first] : [first, second];
-        one.character.mood = winner === 0 ? 'victory' : 'defeat';
-        two.character.mood = winner === 1 ? 'victory' : 'defeat';
+        const { players, winner } = scene;
+        const first = players.filter(({ place }) => place === 1).length;
+        const order = [...players.keys()].sort((a, b) => players[a]!.place - players[b]!.place);
+        const spots: Spot[] = [];
+        order.forEach((slot, i) => {
+          // After a draw, everyone in the first place stands in front.
+          const row = i - first;
+          if (first === 1 && players.length === 4) spots[slot] = { ...FOUR[i]! };
+          else spots[slot] = row < 0 ? { x: (i - (first - 1) / 2) * 1.7, z: 4.1, yaw: 0 } : { ...LOSERS[row]! };
+        });
+        // In a duel, the loser stands where their side of the arena is.
+        if (winner === 1 && players.length === 2) spots[0] = { x: -1.75, z: 3.1, yaw: 0.45 };
+        this.place(spots);
+        players.forEach(({ character }, slot) => {
+          this.show(slot as PlayerSlot, character);
+          view.players[slot as PlayerSlot].character.mood = winner === slot ? 'victory' : 'defeat';
+        });
         break;
       }
     }
   }
 
-  /** Puts a character in one of the two places. A new face says hello. */
+  private place(spots: readonly (Spot | undefined)[]): void {
+    this.spots = spots.map((spot) => spot && { ...spot });
+    this.view.players.forEach(({ group }, slot) => (group.visible = !!spots[slot]));
+  }
+
+  /** Puts a character in one of the places. A new face says hello. */
   private show(slot: PlayerSlot, id: CharacterId, sayHello = false): void {
     const { character } = this.view.players[slot];
     if (!character.become(id) || !sayHello) return;
@@ -155,17 +192,18 @@ export class Showcase {
 
   update(dt: number): void {
     this.time += dt;
-    for (const slot of [0, 1] as const) {
+    for (const slot of slotsOf(this.hello)) {
       if (this.hello[slot] <= 0) continue;
       this.hello[slot] -= dt;
       if (this.hello[slot] <= 0) this.view.players[slot].character.mood = 'play';
     }
     if (this.scene?.kind === 'menu' && (this.nextGuest -= dt) <= 0) this.inviteGuest(true);
-    if (this.scene?.kind === 'choose') this.spots[this.scene.slot].yaw = Math.sin(this.time * 0.9) * 0.6;
-    const players = this.spots.map(
+    if (this.scene?.kind === 'choose') this.spots[this.scene.slot]!.yaw = Math.sin(this.time * 0.9) * 0.6;
+    const spots = this.view.players.map((_, slot) => this.spots[slot] ?? HIDDEN);
+    const players = spots.map(
       ({ x, z }): PlayerFrame => ({ x, z, facing: Dir.None, speed: 0, shielded: false, shieldLeft: 0, protected: false, busy: 0, slowed: false }),
-    ) as Pair<PlayerFrame>;
-    for (const slot of [0, 1] as const) this.view.players[slot].character.turnTo(this.spots[slot].yaw);
+    ) as PerPlayer<PlayerFrame>;
+    this.view.players.forEach(({ character }, slot) => character.turnTo(spots[slot]!.yaw));
     this.view.update(dt, { clock: 0, players, bombs: [], powerUps: [], danger: [], fires: [] });
 
     this.nextFirework -= dt;
@@ -191,11 +229,11 @@ export class Showcase {
     this.shoot(focus, { width: 4.6, height: 3.9, y: 0.95, z: 3.8, turn: Math.sin(this.time * 0.35) * 0.32, lift: 0.14 });
   }
 
-  /** Two portraits, each in its own window on the page. */
-  drawLobby(windows: Pair<Viewport>): void {
+  /** Everyone's portrait, each in its own window on the page. */
+  drawLobby(windows: readonly Viewport[]): void {
+    const { camera } = this;
     windows.forEach((window, slot) => {
-      const camera = this.cameras[slot as PlayerSlot];
-      const { x, z } = this.spots[slot as PlayerSlot];
+      const { x, z } = LOBBY[windows.length]![slot]!;
       const aspect = window.width / Math.max(1, window.height);
       const distance = Math.max(2.15, 2.0 / aspect) / (2 * HALF);
       camera.aspect = aspect;
@@ -208,7 +246,7 @@ export class Showcase {
   }
 
   private shoot(focus: Viewport, shot: { width: number; height: number; y: number; z: number; turn: number; lift: number }): void {
-    const [camera] = this.cameras;
+    const { camera } = this;
     const { width, height } = this.stage.size;
     // Far enough away for the subject to fit into the free area, not just the page.
     const distance = Math.max((shot.height * height) / focus.height, (shot.width * height) / focus.width) / (2 * HALF);

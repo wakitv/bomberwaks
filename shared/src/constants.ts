@@ -1,13 +1,10 @@
 /** Bump whenever client and server can no longer understand each other. */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** Server simulation rate. Clients sample input at the same rate. */
 export const TICK_RATE = 30;
 export const TICK_MS = 1000 / TICK_RATE;
 export const ticksIn = (ms: number): number => Math.round(ms / TICK_MS);
-
-export const GRID_COLS = 13;
-export const GRID_ROWS = 11;
 
 export const ROOM_CODE_LENGTH = 6;
 /** No I, L, O, 0 or 1, so a code can be read out loud without mistakes. */

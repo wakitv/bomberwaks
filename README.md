@@ -1,13 +1,13 @@
 # Bomberwaks
 
-Isang 3D na bomb-arena game sa browser. Dalawang manlalaro ang naglalaban online, at sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, at isang leaderboard na nakikita ng lahat. Kapag wala kang kalaban, puwede kang maglaro nang solo laban sa bot.
+Isang 3D na bomb-arena game sa browser. May dalawang mode: **1 vs 1**, at **1 vs 3** na may apat na manlalaro sa mas malaking arena. Sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, tatlong lugar na random na pinaglalaruan, at leaderboard na nakikita ng lahat. Kapag walang mahanap na kalaban, puwedeng bot ang pumalit.
 
 ![Isang match habang sumasabog ang mga bomba](docs/screenshot.jpg)
 
 1. [Laruin sa sarili mong computer](#laruin-sa-sarili-mong-computer)
 2. [Mga character at ability](#mga-character-at-ability)
 3. [Controls at tunog](#controls-at-tunog)
-4. [Solo laban sa bot](#solo-laban-sa-bot)
+4. [Mga mode at bot](#mga-mode-at-bot)
 5. [Account at leaderboard](#account-at-leaderboard)
 6. [Kapag mahina ang internet](#kapag-mahina-ang-internet)
 7. [Ilagay online](#ilagay-online)
@@ -31,8 +31,8 @@ Kailangan mo ng [Node.js](https://nodejs.org) na version 22 o 24.
    npm.cmd run dev
    ```
 
-4. Buksan ang <http://localhost:5173> sa dalawang magkatabing window ng browser. Isang manlalaro ang bawat window. Kung mag-isa ka lang, isang window ang buksan mo at i-click ang **Solo vs bot**.
-5. Sa unang window, i-click ang **Create private room**. Lalabas ang code na may anim na character.
+4. Buksan ang <http://localhost:5173> sa dalawang magkatabing window ng browser. Isang manlalaro ang bawat window. Kung mag-isa ka lang, isang window ang buksan mo, i-click ang **Quick match**, at hintayin ang alok na bot.
+5. Sa unang window, piliin ang **1 vs 1** at i-click ang **Create room**. Lalabas ang code na may anim na character.
 6. Sa ikalawang window, i-click ang **Join room** at ilagay ang code.
 7. I-click ang **Ready** sa parehong window. Kusang magsisimula ang match kapag ready na ang dalawa.
 
@@ -81,30 +81,52 @@ Sa phone, imumungkahi ng laro na i-landscape ang screen dahil mas malaki ang are
 
 May button na loudspeaker sa bawat screen, pati habang naglalaro. I-click ito para lakasan o hinaan ang music at sound effects. Pindutin ang M para i-mute ang lahat, at pindutin ulit para ibalik. Natatandaan ng browser ang huling pinili mo.
 
-## Solo laban sa bot
+## Mga mode at bot
 
-Sa main menu, i-click ang **Solo vs bot** at pumili ng kalaban:
+Piliin ang mode sa main menu bago maghanap ng kalaban o gumawa ng room.
 
-| Bot | Paano maglaro |
+| | 1 vs 1 | 1 vs 3 |
+| --- | --- | --- |
+| Manlalaro | 2 | 4, kanya-kanya at walang teams |
+| Arena | 13 × 11 tile | 19 × 15 tile |
+| Haba ng match | 3 minuto | 4 minuto |
+| Panalo | Huling matira, o may pinakamaraming lives kapag naubos ang oras | Pareho |
+
+May tatlong lugar na puwedeng paglaruan: **Lantern Island**, **Sunny Beach** at **Frosty Peak**. Random itong pinipili ng server sa bawat match, kaya pareho ang nakikita ng lahat ng manlalaro. Sa rematch, laging ibang lugar ang kasunod. May sariling special ang bawat isa:
+
+| Lugar | Special |
 | --- | --- |
-| **Easy** | Mabagal mag-isip at nagkakamali. Bagay sa unang laro. |
-| **Normal** | Hinahabol ka at sinusubukang harangan ang daan mo. |
-| **Hard** | Mabilis at maingat. Bihirang mahuli sa bitag. |
+| Lantern Island | **Tunnel** sa gitna ng mga gilid. Pumasok sa isang dulo at lalabas ka sa kabila. Hindi nakakalusot ang apoy, at sarado ang tunnel kapag may bomba sa kabilang dulo. |
+| Sunny Beach | **Tubig.** Mas mabagal ang lakad dito, pero hanggang sa tubig lang ang apoy. Tinatamaan pa rin ang nakatayo mismo sa tubig. |
+| Frosty Peak | **Yelo.** Mas mabilis ang lakad ng lahat dito. |
 
-- Pareho ang rules, arena at bilis sa online match. Gumagamit din ng ability ang bot, at alam lang nito ang nakikita rin sa screen.
-- Pindutin ang Esc para mag-pause. Kusa ring naka-pause ang laro kapag lumipat ka ng tab.
-- Hindi nito kailangan ang game server, kaya makakapaglaro ka kahit tulog pa ang server.
+Pareho ang layo ng lahat ng manlalaro sa mga special, at marunong ding gumamit nito ang mga bot. Nasa panimulang tile ng bawat isa ang logo ng animal niya.
 
-Tao laban sa tao pa rin ang lahat ng online match.
+![Lantern Island, Sunny Beach at Frosty Peak](docs/places.jpg)
+
+Sa **1 vs 3**, puwede mong panoorin ang natitirang manlalaro kapag natalo ka na. Natatapos agad ang match kapag puro bot na lang ang natira.
+
+### Kapag walang mahanap na kalaban
+
+1. Pagkalipas ng 15 segundo sa **Quick match**, itatanong ng laro kung gusto mong maglaro kasama ang bot.
+2. Kapag **Yes**, magsisimula agad ang match. Sa **1 vs 3**, kasama rin ang ibang taong naghihintay, at bot ang pupuno sa kulang.
+3. Kapag **No, keep searching**, tuloy ang paghahanap. Kapag wala pa ring dumating pagdating ng 30 segundo, o kung wala kang pinili, kusang papasok ang bot at magsisimula ang match.
+
+- Random ang pangalan ng bot, na may apat na numero sa dulo, gaya ng `Kulas0321`. Walang nakasulat na "Bot" sa tabi nito sa match at sa leaderboard.
+- Naka-save sa database ang bawat bot: ang pangalan, character at mga score nito. Kapag naghanap ka ulit, ang bot na nakalaban mo na ang unang ibibigay sa iyo.
+- Kapag may kalaro nang iba ang bot na iyon, ibang bakanteng bot ang papasok. Gagawa lang ng bagong bot kapag naglalaro na ang lahat ng naka-save.
+- Normal ang galing ng lahat ng bot. Pareho ang rules at bilis nila sa tao, at alam lang nila ang nakikita rin sa screen.
+- Walang bot sa room na may code. Kailangang kumpleto ang 2 o 4 na tao bago magsimula ang match.
+- Sa game server tumatakbo ang bawat match, kaya kailangan ng internet kahit bot ang kalaban.
 
 ## Account at leaderboard
 
 Walang sign-up at walang password. Naka-save sa mismong browser ang pangalan mo, ang character mo at ang lahat ng nalaro mo.
 
-May dalawang listahan ang **Leaderboard** sa menu:
+Magkahiwalay ang leaderboard ng **2 players** at **4 players**. May dalawang listahan ang bawat isa:
 
-- **Everyone:** iisang listahan ng top players na nakikita ng lahat ng naglalaro. Ang game server ang nagtatala nito, kaya walang makakapagdagdag ng sariling score. Online match lang laban sa ibang tao ang binibilang.
-- **This browser:** lahat ng match sa browser na ito, pati ang laban sa bot. Ikaw lang ang nakakakita nito.
+- **Everyone:** iisang listahan ng top players na nakikita ng lahat ng naglalaro. Ang game server ang nagtatala nito, kaya walang makakapagdagdag ng sariling score. Binibilang din ang match laban sa bot, at may sariling puwesto rito ang mga bot.
+- **This browser:** ang mga match na nilaro sa browser na ito. Ikaw lang ang nakakakita nito.
 
 Nauuna ang may pinakamataas na score sa isang match. Kapag pareho ang score, mauuna ang mas maraming panalo.
 
@@ -121,7 +143,7 @@ Mga dapat tandaan:
 - Kapag nagpalit ka ng pangalan, tatanungin ka ng laro kung ikaw pa rin iyon o ibang tao na. May sariling account ang bawat isa, at puwedeng magpalitan sa **This browser** > **Play as**.
 - Dalawang manlalaro ang dalawang magkatabing window ng iisang browser, kaya magkaiba ang account nila.
 - Bagong account na ang magagamit mo kapag binura mo ang data ng browser o lumipat ka ng device.
-- Hindi binibilang ang match kung umalis ang isa sa unang 15 segundo.
+- Sa **1 vs 1**, hindi binibilang ang match kung umalis ang isa sa unang 15 segundo.
 
 ## Kapag mahina ang internet
 
@@ -129,10 +151,10 @@ Mga dapat tandaan:
 | --- | --- |
 | Mabagal ang koneksyon | Agad pa ring gumagalaw ang sarili mong character. Lumalabas ang babalang **Your signal is weak**. |
 | Saglit na nawala ang signal | Tuloy ang match. Nakatayo lang ang character mo hanggang makabalik ang signal. |
-| Naputol ang internet nang mahigit isang segundo | Humihinto ang match para sa dalawang manlalaro, at kusang kumokonekta ulit ang laro. Hanggang 20 segundo ang hihintayin, at makikita ng dalawa kung ilan na lang ang natitira. |
+| Naputol ang internet nang mahigit isang segundo | Humihinto ang match para sa lahat, at kusang kumokonekta ulit ang laro. Hanggang 20 segundo ang hihintayin, at makikita ng lahat kung ilan na lang ang natitira. |
 | Nakabalik ka | May bilang na 3 segundo, saka itutuloy ang match sa mismong pinaghintuan, pati ang ability na ginagamit mo. |
-| Hindi ka nakabalik | Panalo ang kalaban. |
-| Walang internet ang device mo | Sasabihin iyon ng laro. Puwede ka munang maglaro sa **Solo vs bot**. |
+| Hindi ka nakabalik | Talo ka. Sa **1 vs 1**, panalo ang kalaban. Sa **1 vs 3**, itutuloy ng iba ang match. |
+| Walang internet ang device mo | Sasabihin iyon ng laro, at kusa itong kokonekta kapag may internet na. |
 
 Kapag umabot na sa 60 segundo ang kabuuang paghihintay sa iisang manlalaro, tig-5 segundo na lang ang hihintayin sa bawat putol. Dahil dito, hindi ito magagamit na pampatagal.
 
@@ -143,10 +165,10 @@ Layo sa server ang isa sa pinakamalaking sanhi ng lag. Nasa Singapore ang server
 May tatlong bahagi ang laro, at may libreng plan ang lahat:
 
 - **Page**, sa Vercel. Ito ang binubuksan ng mga manlalaro.
-- **Game server**, sa Render. Ito ang nagpapares sa mga manlalaro at nagpapasya sa lahat ng nangyayari sa online match.
+- **Game server**, sa Render. Ito ang nagpapares sa mga manlalaro at nagpapasya sa lahat ng nangyayari sa match. Dito rin tumatakbo ang mga bot.
 - **Database**, sa Upstash. Dito naka-save ang leaderboard ng lahat, dahil nabubura ang laman ng libreng server tuwing natutulog o nagre-restart ito.
 
-Hindi bagay sa Vercel ang game server. Pinuputol ng libreng plan nito ang bawat koneksyon pagkalipas ng limang minuto, at puwedeng mapunta sa magkaibang kopya ng server ang dalawang magkalaban.
+Hindi bagay sa Vercel ang game server. Pinuputol ng libreng plan nito ang bawat koneksyon pagkalipas ng limang minuto, at puwedeng mapunta sa magkaibang kopya ng server ang mga magkalaban.
 
 Sundin ang mga hakbang ayon sa pagkakasunod.
 
@@ -163,7 +185,7 @@ Sundin ang mga hakbang ayon sa pagkakasunod.
 3. Huwag baguhin ang mga setting. Nasa `vercel.json` na ang mga ito. I-click ang **Deploy** at hintaying matapos.
 4. Buksan ang dashboard ng project at kopyahin ang address sa ilalim ng **Domains**, halimbawa `bomberwaks.vercel.app`.
 
-Puwede nang laruin sa address na iyon ang **Solo vs bot**. Para sa online play, ituloy ang susunod na tatlong hakbang.
+Bubukas na sa address na iyon ang menu, pero hindi pa puwedeng maglaro. Ituloy ang susunod na tatlong hakbang para magkaroon ng game server.
 
 ### Hakbang 3: Gawin ang database sa Upstash
 
@@ -199,17 +221,23 @@ Kung ayaw mo munang gumawa ng database, `none` ang ilagay sa dalawang huling val
 3. Buksan ang **Deployments**. Sa pinakabagong deployment, i-click ang **⋯** > **Redeploy**, saka ang **Redeploy** sa bumukas na window.
 4. Kapag tapos na, buksan ulit ang address sa ilalim ng **Domains**. Dapat "Connected" na ang nakasulat sa menu.
 
-Para makipaglaro sa kaibigan, i-click ang **Create private room**, saka ang **Copy invite link**, at ipadala ang link. Sa **Quick match** naman, ipapares ka sa susunod na taong naghahanap din ng kalaban.
+Para makipaglaro sa kaibigan, i-click ang **Create room**, saka ang **Copy invite link**, at ipadala ang link. Sa **Quick match** naman, ipapares ka sa mga taong naghahanap din ng kalaban sa parehong mode.
 
 May sariling address ang bawat deployment sa Vercel. Ang nasa ilalim ng **Domains** lang ang ibigay sa iba. Humihingi ng Vercel login ang ibang address, at hindi rin sila tinatanggap ng game server.
 
 ### Kapag may binago ka sa laro
 
-Ulitin lang ang Hakbang 1. Kusang ina-update ng Vercel ang page, at ng Render ang server kapag may nagbago rito. Hindi hinihintay ng dalawa ang mga test na pinapatakbo ng GitHub, kaya tingnan din ang resulta sa **Actions** ng repository.
+Ulitin lang ang Hakbang 1. Kusang ina-update ng Vercel ang page, at ng Render ang server kapag may nagbago rito. Kapag "There is a newer version of the game" ang lumabas, hintaying matapos ang dalawa, saka i-reload ang page. Hindi hinihintay ng dalawa ang mga test na pinapatakbo ng GitHub, kaya tingnan din ang resulta sa **Actions** ng repository.
+
+### Mga link sa X at Telegram
+
+May button ang main menu para sa X at Telegram mo. Nasa [client/src/links.ts](client/src/links.ts) ang dalawang address. Para palitan ang isa, baguhin ang nasa loob ng mga quote, i-save ang file, at ulitin ang Hakbang 1. Kapag walang laman ang address, hindi lalabas ang button nito.
+
+Invite link ng group ang nasa Telegram. Kapag ni-revoke mo ito, hindi na makakasali ang mga manlalaro hanggang mailagay mo ang bagong link.
 
 ### Mga limitasyon ng libreng server
 
-- Natutulog ang server pagkalipas ng 15 minutong walang gumagamit. Mga isang minuto bago ito magising. Sinasabi iyon ng menu, at kusang kumokonekta ang laro. Habang naghihintay, puwede nang maglaro sa **Solo vs bot**.
+- Natutulog ang server pagkalipas ng 15 minutong walang gumagamit. Mga isang minuto bago ito magising. Sinasabi iyon ng menu, at kusang kumokonekta ang laro. Hindi pa puwedeng maglaro habang naghihintay, kahit laban sa bot.
 - Puwedeng i-restart ng Render ang libreng server anumang oras. Mapuputol ang match na maaabutan nito. Hindi mabubura ang leaderboard dahil nasa database ito.
 - Binubura ng Upstash ang libreng database na mga 30 araw nang walang gumagamit. Dalawang beses muna itong mag-e-email, at may backup na puwedeng ibalik. Nagagamit ang database tuwing magigising ang server, kaya sapat na ang may maglaro paminsan-minsan.
 - Nasa Singapore ang server. Kung mas malapit ang mga manlalaro sa ibang region, palitan ang `region` sa `render.yaml` bago ang Hakbang 4. Hindi na ito mababago pagkatapos.
@@ -231,6 +259,7 @@ Puwede ring sa GitHub Pages ilagay ang page. Dapat **Public** ang repository kun
 | Nakikita mo | Gawin |
 | --- | --- |
 | `npm.ps1 cannot be loaded because running scripts is disabled` | Gamitin ang `npm.cmd` sa halip na `npm`. |
+| Walang mahanap na kalaban sa **Quick match** | Dapat pareho ang mode na pinili ninyo. Kung wala talagang ibang naghahanap, may alok na bot pagkalipas ng 15 segundo. |
 | Ayaw tumakbo pagkatapos ilipat ang folder | Patakbuhin ulit ang `npm.cmd install`. |
 | `port 3001 is already in use` | May isa pang tumatakbong kopya ng laro. Isara ang terminal nito. |
 | "Waking up the server" sa menu | Ginigising pa ang libreng server. Maghintay ng mga isang minuto. |
@@ -261,11 +290,11 @@ $env:E2E_URL = "https://bomberwaks.vercel.app/"; npm.cmd run test:e2e
 | Folder | Laman |
 | --- | --- |
 | `shared/` | Mga rule, mensahe at ang simulation ng match, na pareho sa server at page |
-| `server/` | Node.js, Express at Socket.IO |
-| `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog, menu at ang bot |
+| `server/` | Node.js, Express at Socket.IO: mga room, paghahanap ng kalaban, leaderboard at ang bot |
+| `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog at menu |
 | `e2e/` | Mga test sa totoong browser |
 
-Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
+Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan iaalok ang bot (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
 
 Basahin din ang [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para sa loob ng laro at ang [docs/TEST_REPORT.md](docs/TEST_REPORT.md) para sa resulta ng mga test.
 

@@ -1,5 +1,5 @@
 import { MathUtils, PerspectiveCamera, Vector3 } from 'three';
-import { GRID_COLS, GRID_ROWS } from '@bomberwaks/shared';
+import { MODES, type GridSize } from '@bomberwaks/shared';
 import { damp } from '../game/Character';
 
 const PITCH = MathUtils.degToRad(57);
@@ -9,8 +9,6 @@ const MARGIN_SIDE = 1;
 const MARGIN_BOTTOM = 1.3;
 /** More at the top, so a player in the last row fits in with their name tag. */
 const MARGIN_TOP = 2;
-/** The outer edge of the front wall. No other part of the arena looks this wide. */
-const FRONT = GRID_ROWS / 2 + 0.85;
 /** Tiles never get narrower than this, in pixels, even if that hides a part of the arena. */
 export const SMALLEST_TILE = 30;
 /** Up to this width, seeing every column matters less than larger tiles. Every row still has to fit. */
@@ -38,6 +36,7 @@ export class FollowCamera {
   private readonly target = new Vector3();
   private readonly point = new Vector3();
   private readonly page = { width: 1, height: 1 };
+  private arena: GridSize = MODES.duel;
   private distance = 20;
   /** Where to look while the player is in the middle, and how far to go with them. */
   private middle = 0;
@@ -45,8 +44,9 @@ export class FollowCamera {
   private trauma = 0;
   private time = Math.random() * 100;
 
-  setView(width: number, height: number, covered: Covered): void {
+  setView(width: number, height: number, covered: Covered, arena: GridSize): void {
     const { camera } = this;
+    this.arena = arena;
     Object.assign(this.page, { width, height });
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
@@ -60,10 +60,10 @@ export class FollowCamera {
     const centre = (top + bottom) / 2;
     const side = half * camera.aspect * (1 - (2 * covered.side) / width);
 
-    const deep = GRID_ROWS + MARGIN_TOP + MARGIN_BOTTOM;
-    const wide = GRID_COLS / 2 + MARGIN_SIDE;
-    // The front wall is closer than the point in the middle of the view.
-    const closer = tilt * (FRONT + (MARGIN_TOP - MARGIN_BOTTOM) / 2);
+    const deep = arena.rows + MARGIN_TOP + MARGIN_BOTTOM;
+    const wide = arena.cols / 2 + MARGIN_SIDE;
+    // The outer edge of the front wall is closer than the point in the middle of the view. No other part of the arena looks this wide.
+    const closer = tilt * (arena.rows / 2 + 0.85 + (MARGIN_TOP - MARGIN_BOTTOM) / 2);
     const forRows = deep / (bottom - top);
     const forColumns = (wide / side + closer) / (1 - tilt * centre);
     const forTile = (pixels: number): number => height / (2 * half * pixels);
@@ -79,8 +79,9 @@ export class FollowCamera {
 
   /** Sets which player position to follow. The camera glides there. */
   follow(x: number, z: number): void {
+    const { cols, rows } = this.arena;
     // A player at a wall sees up to the edge of the picture's surroundings, but not beyond.
-    this.target.set((x / (GRID_COLS / 2 - 0.5)) * this.range.x, 0, this.middle + (z / (GRID_ROWS / 2 - 0.5)) * this.range.z);
+    this.target.set((x / (cols / 2 - 0.5)) * this.range.x, 0, this.middle + (z / (rows / 2 - 0.5)) * this.range.z);
   }
 
   /** Where a point in the world appears on the page, in pixels. It may be outside. */

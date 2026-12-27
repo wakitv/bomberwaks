@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { CHARACTERS, cleanName, parseCharacter, parseInput, parseProfile, parseRoomCode } from '@bomberwaks/shared';
+import { CHARACTERS, cleanName, parseCharacter, parseInput, parseProfile, parseRoomCode, type GameMode } from '@bomberwaks/shared';
 import { loadConfig } from '../src/config';
 import { Matchmaking } from '../src/Matchmaking';
 import { KeyedRateLimiter, RateLimiter } from '../src/RateLimiter';
 import { SessionStore, accountKey } from '../src/SessionStore';
 
 describe('configuration', () => {
+  it('offers bots after 15 seconds, and lets them in after 30', () => {
+    expect(loadConfig({})).toMatchObject({ botOfferMs: 15_000, botFillMs: 30_000 });
+    // They never come before they were offered.
+    expect(loadConfig({ BOT_OFFER_SECONDS: '40' })).toMatchObject({ botOfferMs: 40_000, botFillMs: 40_000 });
+  });
+
   it('refuses to start in production without an allowed origin', () => {
     expect(() => loadConfig({ NODE_ENV: 'production' })).toThrow(/CLIENT_ORIGIN is missing/);
     expect(loadConfig({}).origins).toBe('*');
@@ -103,19 +109,73 @@ describe('sessions', () => {
 });
 
 describe('matchmaking', () => {
+  const line = () => {
+    const found: [GameMode, string[]][] = [];
+    const told: string[] = [];
+    const queue = new Matchmaking({
+      offerMs: 30_000,
+      fillMs: 55_000,
+      onFound: (mode, playerIds) => found.push([mode, playerIds]),
+      onChange: (playerId, { waiting }) => told.push(`${playerId}: ${waiting}`),
+    });
+    return { queue, found, told };
+  };
+
   it('pairs in order and never matches a player with themselves', () => {
-    const pairs: string[][] = [];
-    const queue = new Matchmaking((first, second) => pairs.push([first, second]));
-    queue.join('a');
-    queue.join('a');
-    expect(pairs).toEqual([]);
-    queue.join('b');
-    queue.join('c');
+    const { queue, found } = line();
+    queue.join('a', 'duel', 0);
+    queue.join('a', 'duel', 1);
+    queue.tick(1);
+    expect(found).toEqual([]);
+    queue.join('b', 'duel', 2);
+    queue.join('c', 'duel', 3);
     queue.leave('c');
-    queue.join('d');
-    queue.join('e');
-    expect(pairs).toEqual([['a', 'b'], ['d', 'e']]);
+    queue.join('d', 'duel', 4);
+    queue.join('e', 'duel', 5);
+    queue.tick(5);
+    expect(found).toEqual([['duel', ['a', 'b']], ['duel', ['d', 'e']]]);
     expect(queue.size).toBe(0);
+  });
+
+  it('keeps everyone in the line of their own mode', () => {
+    const { queue, found, told } = line();
+    for (const id of ['a', 'b', 'c']) queue.join(id, 'squad', 0);
+    queue.join('x', 'duel', 0);
+    // Changing over means starting again at the end of the other line.
+    expect(queue.join('c', 'duel', 1000)).toEqual({ mode: 'duel', waiting: 2, needed: 2, since: 1000, offerAt: 31_000, fillAt: 56_000 });
+    queue.tick(1000);
+    expect(found).toEqual([['duel', ['x', 'c']]]);
+    expect(told).toEqual(['a: 2', 'a: 3', 'b: 3', 'a: 2', 'b: 2', 'x: 2']);
+  });
+
+  it('offers bots after a while, and brings them after another', () => {
+    const { queue, found } = line();
+    queue.join('a', 'duel', 0);
+    expect(queue.takeBots('a', 29_999)).toEqual({ ok: false, error: 'wrong-phase' });
+    expect(queue.takeBots('b', 40_000)).toEqual({ ok: false, error: 'wrong-phase' });
+    queue.tick(54_999);
+    expect(found).toEqual([]);
+    queue.tick(55_000);
+    expect(found).toEqual([['duel', ['a']]]);
+    // Everyone who waits for a squad comes along with the one who does not want to wait.
+    for (const [i, id] of ['one', 'two', 'three'].entries()) queue.join(id, 'squad', 60_000 + i * 20_000);
+    expect(queue.takeBots('two', 111_000)).toEqual({ ok: true, data: null });
+    expect(found.at(-1)).toEqual(['squad', ['two', 'one', 'three']]);
+    expect(queue.size).toBe(0);
+  });
+
+  it('remembers how long someone has waited whose connection was lost for a moment', () => {
+    const { queue } = line();
+    queue.join('a', 'duel', 0);
+    queue.interrupt('a', 20_000);
+    expect(queue.has('a')).toBe(false);
+    expect(queue.join('a', 'duel', 25_000)).toMatchObject({ offerAt: 30_000 });
+    // Not after a long time, and not after they have stopped the search themselves.
+    queue.interrupt('a', 26_000);
+    queue.tick(50_000);
+    expect(queue.join('a', 'duel', 50_000)).toMatchObject({ offerAt: 80_000 });
+    queue.leave('a');
+    expect(queue.join('a', 'duel', 51_000)).toMatchObject({ offerAt: 81_000 });
   });
 });
 

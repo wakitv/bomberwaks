@@ -1,7 +1,7 @@
-import { CHARACTERS, cleanName, parseCharacter, type CharacterId, type Identity, type MatchResult, type PlayerSlot, type Profile, type RandomSource } from '@bomberwaks/shared';
+import { CHARACTERS, cleanName, parseCharacter, type CharacterId, type GameMode, type Identity, type MatchResult, type PlayerSlot, type Profile, type RandomSource, type ResultLine } from '@bomberwaks/shared';
 import { deviceStorage, tabStorage, type SafeStorage } from './multiplayer/storage';
 
-/** What someone did in all the matches that were played in this browser. */
+/** What someone did in all the matches of one mode that were played in this browser. */
 export interface Totals {
   matches: number;
   wins: number;
@@ -10,8 +10,11 @@ export interface Totals {
   best: number;
 }
 
+type Records = Readonly<Record<GameMode, Readonly<Totals>>>;
+
 /** A person who plays in this browser. */
-export interface Account extends Profile, Totals {
+export interface Account extends Profile {
+  readonly records: Records;
   /**
    * Known to this browser and to the server only. Whoever has it can add matches to
    * this player's line on the shared leaderboard, so it is never shown to anyone.
@@ -20,7 +23,8 @@ export interface Account extends Profile, Totals {
 }
 
 /** Someone they played against. */
-export interface Rival extends Profile, Totals {
+interface Rival extends Profile {
+  readonly records: Records;
   readonly isBot: boolean;
 }
 
@@ -33,7 +37,10 @@ export interface BoardLine extends Profile, Totals {
 }
 
 /** What the leaderboard needs to know about a match. */
-export type FinishedMatch = Pick<MatchResult, 'matchId' | 'winner' | 'players'>;
+export interface FinishedMatch extends Pick<MatchResult, 'matchId' | 'winner'> {
+  /** The place is null if nobody here will ever know it, because the match goes on without us. */
+  players: readonly (Pick<ResultLine, 'name' | 'character' | 'isBot'> & { stats: Pick<ResultLine['stats'], 'score'>; place: number | null })[];
+}
 
 interface Saved {
   /** The account a new tab starts with. */
@@ -65,17 +72,20 @@ function parseJson(text: string | null): unknown {
   }
 }
 
-function parsePlayer(value: Record<string, unknown>): (Profile & Totals) | null {
+function parseTotals(value: Record<string, unknown>): Totals {
+  const [wins, draws] = [count(value.wins), count(value.draws)];
+  return { matches: Math.max(count(value.matches), wins + draws), wins, draws, best: count(value.best) };
+}
+
+function parsePlayer(value: Record<string, unknown>): (Profile & { records: Records }) | null {
   const name = cleanName(value.name);
   if (!name) return null;
-  const [wins, draws] = [count(value.wins), count(value.draws)];
+  const records = record(value.records);
   return {
     name,
     character: parseCharacter(value.character) ?? CHARACTERS[0],
-    matches: Math.max(count(value.matches), wins + draws),
-    wins,
-    draws,
-    best: count(value.best),
+    // Before there were squads, all matches were duels, and their numbers were not in a group of their own.
+    records: { duel: parseTotals(value.records ? record(records.duel) : value), squad: parseTotals(record(records.squad)) },
   };
 }
 
@@ -148,17 +158,20 @@ function newId(): string {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_');
 }
 
-function addMatch(totals: Totals, outcome: 'win' | 'draw' | 'loss', score: number): void {
-  totals.matches++;
-  if (outcome === 'win') totals.wins++;
-  if (outcome === 'draw') totals.draws++;
-  totals.best = Math.max(totals.best, score);
+const nothing = (): Records => ({ duel: { matches: 0, wins: 0, draws: 0, best: 0 }, squad: { matches: 0, wins: 0, draws: 0, best: 0 } });
+
+const matchesIn = (records: Records): number => Object.values(records).reduce((sum, { matches }) => sum + matches, 0);
+
+function withMatch<T extends { records: Records }>(player: T, mode: GameMode, outcome: 'win' | 'draw' | 'loss', score: number): T {
+  const { matches, wins, draws, best } = player.records[mode];
+  const totals: Totals = { matches: matches + 1, wins: wins + Number(outcome === 'win'), draws: draws + Number(outcome === 'draw'), best: Math.max(best, score) };
+  return { ...player, records: { ...player.records, [mode]: totals } };
 }
 
 /**
  * The players of this browser, and everything they have played here, also against
  * bots. All of it stays in the browser's own storage. The server learns who is
- * playing, and keeps the leaderboard that everyone shares by itself.
+ * playing, and keeps the leaderboards that everyone shares by itself.
  */
 export class Accounts {
   /** Who is playing in this tab. */
@@ -219,7 +232,7 @@ export class Accounts {
 
   /** Whether a new name could mean a new person, because there is a record under the old one. */
   get isEstablished(): boolean {
-    return this.current.matches > 0 && !isMadeUp(this.current.name);
+    return matchesIn(this.current.records) > 0 && !isMadeUp(this.current.name);
   }
 
   find(name: string): Account | null {
@@ -258,43 +271,47 @@ export class Accounts {
   }
 
   /**
-   * Adds a match to the records of both players. Returns whether whoever plays
+   * Adds a match to the records of everyone in it. Returns whether whoever plays
    * here has beaten their best score, also when asked again about the same match.
    */
-  record({ matchId, winner, players }: FinishedMatch, slot: PlayerSlot, againstBot: boolean): boolean {
+  record(mode: GameMode, { matchId, winner, players }: FinishedMatch, slot: PlayerSlot): boolean {
     const saved = this.load();
     const match = `${matchId}/${slot}`;
-    const before = saved.counted.find((each) => each.match === match);
-    if (before) return before.isBest;
+    const counted = saved.counted.find((each) => each.match === match);
+    if (counted) return counted.isBest;
 
-    const outcome = (who: PlayerSlot): 'win' | 'draw' | 'loss' => (winner === null ? 'draw' : winner === who ? 'win' : 'loss');
-    const { score } = players[slot].stats;
+    const outcome = (who: number): 'win' | 'draw' | 'loss' => (winner === who ? 'win' : winner === null && players[who]!.place === 1 ? 'draw' : 'loss');
+    const { score } = players[slot]!.stats;
     // Another tab may have added something since.
-    const me = { ...(saved.accounts.find(({ id }) => id === this.current.id) ?? this.current) };
-    const isBest = me.best > 0 && score > me.best;
-    addMatch(me, outcome(slot), score);
-    this.current = me;
+    const before = saved.accounts.find(({ id }) => id === this.current.id) ?? this.current;
+    const { best } = before.records[mode];
+    const isBest = best > 0 && score > best;
+    this.current = withMatch(before, mode, outcome(slot), score);
 
-    const other: PlayerSlot = slot === 0 ? 1 : 0;
-    const { name, character, stats } = players[other];
-    // Two windows of this browser against each other: the other window keeps its own record.
-    if (!sameName(name, me.name) && !saved.accounts.some((account) => sameName(account.name, name))) {
-      const known = saved.rivals.find((each) => each.isBot === againstBot && sameName(each.name, name));
-      const rival = { matches: 0, wins: 0, draws: 0, best: 0, ...known, name, character, isBot: againstBot };
-      addMatch(rival, outcome(other), stats.score);
-      saved.rivals = [...saved.rivals.filter((each) => each !== known), rival].slice(-MAX_RIVALS);
-    }
+    players.forEach(({ name, character, isBot, stats, place }, who) => {
+      if (who === slot || place === null) return;
+      // Two windows of this browser against each other: the other window keeps its own record.
+      if (!isBot && [this.current, ...saved.accounts].some((account) => sameName(account.name, name))) return;
+      const known = saved.rivals.find((each) => each.isBot === isBot && sameName(each.name, name));
+      const rival: Rival = { records: known?.records ?? nothing(), name, character, isBot };
+      saved.rivals = [...saved.rivals.filter((each) => each !== known), withMatch(rival, mode, outcome(who), stats.score)].slice(-MAX_RIVALS);
+    });
     saved.counted = [...saved.counted, { match, isBest }].slice(-MAX_COUNTED);
     this.save(saved, {});
     return isBest;
   }
 
-  /** Everyone who has finished a match, the best score first. */
-  get board(): BoardLine[] {
+  /** The highest score of whoever is playing, in any mode. */
+  get best(): number {
+    return Math.max(...Object.values(this.current.records).map(({ best }) => best));
+  }
+
+  /** Everyone who has finished a match in this mode, the best score first. */
+  board(mode: GameMode): BoardLine[] {
     const { accounts, rivals } = this.load();
     const lines: BoardLine[] = [
-      ...accounts.map((account): BoardLine => ({ ...account, kind: account.id === this.current.id ? 'me' : 'account' })),
-      ...rivals.map(({ isBot, ...rival }): BoardLine => ({ ...rival, id: null, kind: isBot ? 'bot' : 'rival' })),
+      ...accounts.map(({ records, ...account }): BoardLine => ({ ...account, ...records[mode], kind: account.id === this.current.id ? 'me' : 'account' })),
+      ...rivals.map(({ isBot, records, ...rival }): BoardLine => ({ ...rival, ...records[mode], id: null, kind: isBot ? 'bot' : 'rival' })),
     ];
     return lines
       .filter(({ matches }) => matches > 0)
@@ -307,7 +324,7 @@ export class Accounts {
 
   private create(name: string): Account {
     const pick = <T>(from: readonly T[]): T => from[Math.floor(this.random() * from.length)]!;
-    return { id: newId(), name, character: pick(CHARACTERS), matches: 0, wins: 0, draws: 0, best: 0 };
+    return { id: newId(), name, character: pick(CHARACTERS), records: nothing() };
   }
 
   private freeName(): string {

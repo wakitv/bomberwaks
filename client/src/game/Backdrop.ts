@@ -1,6 +1,7 @@
 import {
   BackSide,
   BufferGeometry,
+  CircleGeometry,
   Color,
   CustomBlending,
   CylinderGeometry,
@@ -22,19 +23,14 @@ import {
   Sprite,
   SpriteMaterial,
   Vector3,
+  Vector2,
   type Texture,
 } from 'three';
 import { block, chamferBox, merge, paint, place, solid } from './kit';
+import { MODES, type GridSize, type PlayerSlot } from '@bomberwaks/shared';
 import { LAYER, TEAM, WORLD } from './palette';
-
-export const SKY = {
-  zenith: 0x18235c,
-  high: 0x3f4aa6,
-  low: 0xc96f8c,
-  horizon: 0xffb67a,
-  below: 0xf7a98a,
-  sunlight: 0xffe3b4,
-};
+import type { Look } from './places';
+import { floaters, furniture, tree, type Floaters } from './scenery';
 
 function randomFrom(seed: number): () => number {
   let state = seed;
@@ -44,29 +40,69 @@ function randomFrom(seed: number): () => number {
   };
 }
 
-/** The floating island the arena stands on, and the dusk sky around it. */
+/** How much larger an arena is than that of a duel, to each side. Everything around it moves outwards by that much. */
+interface Growth {
+  x: number;
+  z: number;
+}
+
+const { duel } = MODES;
+/** Moves a place next to the smallest arena to where it belongs next to a larger one. */
+const outwards = (x: number, z: number, grow: Growth): [x: number, z: number] => [
+  x + Math.max(-1, Math.min(1, x / (duel.cols / 2))) * grow.x,
+  z + Math.max(-1, Math.min(1, z / (duel.rows / 2))) * grow.z,
+];
+
+/** How high the water stands around an island in the sea. The ground is at -0.3. */
+const SEA_LEVEL = -1.2;
+
+/** The island the arena stands on, and the sky around it. */
 export class Backdrop {
   readonly group = new Group();
   private readonly flags: { mesh: Mesh; base: Float32Array; phase: number }[] = [];
-  private readonly lanterns: InstancedMesh;
-  private readonly lanternPaths: { x: number; y: number; z: number; speed: number; phase: number; size: number }[] = [];
+  private readonly time = { value: 0 };
+  private readonly floaters: Floaters;
+  private readonly floating: InstancedMesh;
+  private readonly floatingPaths: { x: number; y: number; z: number; speed: number; phase: number; size: number }[] = [];
   private readonly clouds: InstancedMesh;
   private readonly cloudPaths: { position: Vector3; scale: Vector3; turn: number; speed: number }[] = [];
 
-  constructor(glow: Texture) {
+  /** The island and what stands on it, for each size of arena that has been shown. */
+  private readonly islands = new Map<string, Group>();
+
+  constructor(
+    private readonly glow: Texture,
+    private readonly look: Look,
+  ) {
     this.group.add(this.sky());
-    this.group.add(this.island());
-    this.group.add(this.garden());
-    this.addLanternLines(glow);
-    this.addFlags();
+    this.setArena(duel);
     this.clouds = this.makeClouds();
-    this.lanterns = this.makeSkyLanterns();
+    this.floaters = floaters(look);
+    this.floating = this.makeFloaters();
     this.addDistantIslands();
     this.update(0);
   }
 
+  /** A larger arena needs a larger island. */
+  setArena({ cols, rows }: GridSize): void {
+    const size = `${cols}x${rows}`;
+    if (!this.islands.has(size)) {
+      const grow: Growth = { x: (cols - duel.cols) / 2, z: (rows - duel.rows) / 2 };
+      const island = new Group();
+      island.add(this.island(grow), this.garden(grow));
+      this.addLanternLines(island, grow);
+      this.addFlags(island, grow);
+      if (this.look.sea) island.add(...this.sea(this.look.sea, grow));
+      this.islands.set(size, island);
+      this.group.add(island);
+    }
+    for (const [key, island] of this.islands) island.visible = key === size;
+  }
+
   update(time: number): void {
+    this.time.value = time;
     for (const { mesh, base, phase } of this.flags) {
+      if (!mesh.parent!.visible) continue;
       const position = mesh.geometry.getAttribute('position');
       for (let i = 0; i < position.count; i++) {
         const x = base[i * 3]!;
@@ -83,14 +119,15 @@ export class Backdrop {
     const rotation = new Quaternion();
     const scale = new Vector3();
     const up = new Vector3(0, 1, 0);
-    this.lanternPaths.forEach((path, i) => {
-      const height = ((path.y + time * path.speed) % 44) - 14;
-      const fade = Math.min(1, (height + 14) / 6, (30 - height) / 8);
+    const { bottom, range } = this.floaters;
+    this.floatingPaths.forEach((path, i) => {
+      const height = bottom + ((((path.y + time * path.speed) % range) + range) % range);
+      const fade = Math.min(1, (height - bottom) / 6, (bottom + range - height) / 8);
       position.set(path.x + Math.sin(time * 0.3 + path.phase) * 1.2, height, path.z);
       rotation.setFromAxisAngle(up, path.phase + time * 0.2);
-      this.lanterns.setMatrixAt(i, matrix.compose(position, rotation, scale.setScalar(path.size * Math.max(0, fade))));
+      this.floating.setMatrixAt(i, matrix.compose(position, rotation, scale.setScalar(path.size * Math.max(0, fade))));
     });
-    this.lanterns.instanceMatrix.needsUpdate = true;
+    this.floating.instanceMatrix.needsUpdate = true;
 
     this.cloudPaths.forEach((path, i) => {
       position.copy(path.position);
@@ -103,18 +140,22 @@ export class Backdrop {
   }
 
   private sky(): Mesh {
+    const { sky, stars, aurora } = this.look;
     const material = new ShaderMaterial({
       side: BackSide,
       depthWrite: false,
       fog: false,
       uniforms: {
-        zenith: { value: new Color(SKY.zenith) },
-        high: { value: new Color(SKY.high) },
-        low: { value: new Color(SKY.low) },
-        horizon: { value: new Color(SKY.horizon) },
-        below: { value: new Color(SKY.below) },
+        zenith: { value: new Color(sky.zenith) },
+        high: { value: new Color(sky.high) },
+        low: { value: new Color(sky.low) },
+        horizon: { value: new Color(sky.horizon) },
+        below: { value: new Color(sky.below) },
         sun: { value: new Vector3(-0.55, 0.1, -0.83).normalize() },
-        sunlight: { value: new Color(SKY.sunlight) },
+        sunlight: { value: new Color(sky.sunlight) },
+        stars: { value: stars },
+        aurora: { value: aurora },
+        time: this.time,
       },
       vertexShader: /* glsl */ `
         varying vec3 vDirection;
@@ -125,6 +166,7 @@ export class Backdrop {
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 zenith, high, low, horizon, below, sun, sunlight;
+        uniform float stars, aurora, time;
         varying vec3 vDirection;
         float hash(vec3 p) { return fract(sin(dot(p, vec3(12.99, 78.23, 37.72))) * 43758.55); }
         void main() {
@@ -139,7 +181,13 @@ export class Backdrop {
           color = mix(color, sunlight, pow(glow, 6.0) * 0.3 + pow(glow, 60.0) * 0.6);
           vec3 cell = floor(d * 130.0);
           float star = step(0.9965, hash(cell)) * smoothstep(0.25, 0.6, h);
-          color += star * (0.35 + 0.65 * hash(cell + 7.0)) * smoothstep(0.75, 0.1, length(fract(d * 130.0) - 0.5) * 1.6);
+          color += stars * star * (0.35 + 0.65 * hash(cell + 7.0)) * smoothstep(0.75, 0.1, length(fract(d * 130.0) - 0.5) * 1.6);
+          // Curtains of light that sway slowly.
+          float around = atan(d.x, d.z);
+          float curtain = pow(0.5 + 0.5 * sin(around * 5.0 + sin(around * 3.0 + time * 0.07) * 1.8 + h * 3.0 + time * 0.05), 3.0);
+          float rays = 0.75 + 0.25 * sin(around * 90.0 + sin(around * 17.0) * 4.0);
+          float reach = smoothstep(0.06, 0.2, h) * smoothstep(0.62, 0.22, h);
+          color += aurora * curtain * rays * reach * mix(vec3(0.1, 0.75, 0.42), vec3(0.38, 0.2, 0.75), smoothstep(0.18, 0.5, h));
           gl_FragColor = vec4(color, 1.0);
           #include <colorspace_fragment>
         }`,
@@ -150,23 +198,73 @@ export class Backdrop {
     return dome;
   }
 
-  /** Grass on top, layered rock underneath, tapering to a point. */
+  /** The water around an island, with a flat beach where it begins. */
+  private sea({ shallow, deep, sand }: NonNullable<Look['sea']>, grow: Growth): Mesh[] {
+    const shore = { x: (12.6 + grow.x * 1.15) * 1.1, z: (10.8 + grow.z * 1.15) * 1.1 };
+    const beach = new Mesh(new CircleGeometry(1, 48).rotateX(-Math.PI / 2).scale(shore.x, 1, shore.z), new MeshLambertMaterial({ color: sand }));
+    beach.position.y = SEA_LEVEL + 0.1;
+    const material = new ShaderMaterial({
+      fog: false,
+      uniforms: {
+        shallow: { value: new Color(shallow) },
+        deep: { value: new Color(deep) },
+        haze: { value: new Color(this.look.sky.horizon) },
+        shore: { value: new Vector2(shore.x, shore.z) },
+        time: this.time,
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vPlace;
+        void main() {
+          vec4 place = modelMatrix * vec4(position, 1.0);
+          vPlace = place.xyz;
+          gl_Position = projectionMatrix * viewMatrix * place;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 shallow, deep, haze;
+        uniform vec2 shore;
+        uniform float time;
+        varying vec3 vPlace;
+        void main() {
+          vec2 p = vPlace.xz;
+          float around = atan(p.y, p.x);
+          // 0 where the beach ends, in tiles.
+          float away = (length(p / shore) - 1.0) * shore.y + sin(around * 7.0 + time * 0.4) * 0.12 + sin(around * 17.0 - time * 0.3) * 0.06;
+          vec3 color = mix(shallow, deep, smoothstep(0.0, 14.0, away));
+          float ripple = sin(p.x * 1.1 + time * 0.8 + sin(p.y * 0.8 + time * 0.5) * 1.7) * sin(p.y * 1.4 - time * 0.6 + sin(p.x * 0.7) * 1.3);
+          float far = distance(cameraPosition, vPlace);
+          color += smoothstep(0.8, 0.95, ripple) * 0.13 * smoothstep(70.0, 25.0, far);
+          float wave = 0.55 + 0.3 * sin(time * 0.7);
+          float foam = smoothstep(wave, wave - 0.12, away) + 0.45 * smoothstep(0.1, 0.0, abs(away - wave - 0.75));
+          color = mix(color, vec3(1.0), clamp(foam, 0.0, 1.0) * 0.8);
+          color = mix(color, haze, smoothstep(45.0, 150.0, far));
+          gl_FragColor = vec4(color, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const water = new Mesh(new CircleGeometry(190, 64).rotateX(-Math.PI / 2), material);
+    water.position.y = SEA_LEVEL;
+    beach.renderOrder = water.renderOrder = LAYER.distant;
+    return [beach, water];
+  }
+
+  /** Whatever grows on top, layered rock underneath, tapering to a point. */
   private rockGeometry(radiusX: number, radiusZ: number, depth: number, seed: number): BufferGeometry {
+    const { top, edge, soil, rock, layer: band, layerLow, deep } = this.look.ground;
     const random = randomFrom(seed);
     const sides = 30;
     const wobble = Array.from({ length: sides }, () => 0.9 + random() * 0.2);
     const layers: [height: number, width: number, color: number][] = [
-      [0, 0.0, WORLD.grass],
-      [0, 0.94, WORLD.grass],
-      [-0.12, 1, WORLD.grass],
-      [-0.55, 1.01, WORLD.grassDark],
-      [-0.6, 0.93, 0x9c7b78],
-      [-0.16 * depth, 0.88, WORLD.rock],
-      [-0.2 * depth, 0.78, 0x94809e],
-      [-0.42 * depth, 0.6, WORLD.rock],
-      [-0.47 * depth, 0.49, 0x8b7898],
-      [-0.72 * depth, 0.28, WORLD.rockDark],
-      [-depth, 0.02, WORLD.rockDark],
+      [0, 0.0, top],
+      [0, 0.94, top],
+      [-0.12, 1, top],
+      [-0.55, 1.01, edge],
+      [-0.6, 0.93, soil],
+      [-0.16 * depth, 0.88, rock],
+      [-0.2 * depth, 0.78, band],
+      [-0.42 * depth, 0.6, rock],
+      [-0.47 * depth, 0.49, layerLow],
+      [-0.72 * depth, 0.28, deep],
+      [-depth, 0.02, deep],
     ];
     const ring = layers.map(([y, width, color], layer) =>
       wobble.map((w, i) => {
@@ -205,9 +303,9 @@ export class Backdrop {
     return geometry;
   }
 
-  private island(): Mesh {
+  private island(grow: Growth): Mesh {
     const mesh = new Mesh(
-      this.rockGeometry(12.6, 10.8, 15, 11),
+      this.rockGeometry(12.6 + grow.x * 1.15, 10.8 + grow.z * 1.15, 15, 11),
       new MeshLambertMaterial({ vertexColors: true, flatShading: true }),
     );
     mesh.position.y = -0.3;
@@ -216,34 +314,22 @@ export class Backdrop {
     return mesh;
   }
 
-  private tree(x: number, z: number, size: number, tone: number, light: number): BufferGeometry[] {
-    const s = size;
-    const leaf = (w: number, h: number, d: number, at: [number, number, number], color: number, turn: number) =>
-      block({ size: [w * s, h * s, d * s], color, bevel: 0.13 * s, shade: 0.28, at: [x + at[0] * s, at[1] * s - 0.3, z + at[2] * s], rotate: [0, turn, 0] });
-    return [
-      solid(new CylinderGeometry(0.11 * s, 0.17 * s, 1.1 * s, 6), 0x7d5445, { at: [x, 0.5 * s - 0.3, z], shade: 0.3 }),
-      leaf(1.35, 0.72, 1.25, [0, 1.25, 0], tone, 0.3),
-      leaf(0.95, 0.6, 0.9, [0.28, 1.78, -0.1], light, 0.9),
-      leaf(0.7, 0.5, 0.7, [-0.48, 1.62, 0.28], tone, 0.1),
-      leaf(0.52, 0.42, 0.52, [0.08, 2.2, 0], light, 0.5),
-    ];
-  }
-
   /** Everything that grows or stands around the arena, merged into one mesh. */
-  private garden(): Mesh {
+  private garden(grow: Growth): Mesh {
+    const { look } = this;
+    const { bushes } = look;
     const parts: BufferGeometry[] = [];
-    const { blossom, blossomLight, grassDark, wood, woodDark, brass } = WORLD;
-    const teal = 0x3f9c86;
-    const tealLight = 0x68c39c;
+    const treeAt = (x: number, z: number, size: number, second = false) => tree(look, ...outwards(x, z, grow), size, second);
+    const { wood, woodDark } = WORLD;
     parts.push(
-      ...this.tree(-9.6, -5.6, 1.25, blossom, blossomLight),
-      ...this.tree(-7.4, -7.9, 0.95, teal, tealLight),
-      ...this.tree(9.5, -6.1, 1.1, teal, tealLight),
-      ...this.tree(6.4, -8.2, 1.2, blossom, blossomLight),
-      ...this.tree(-10.4, 2.4, 0.95, teal, tealLight),
-      ...this.tree(10.5, 1.6, 1.15, blossom, blossomLight),
-      ...this.tree(-8.8, 7.3, 0.8, blossom, blossomLight),
-      ...this.tree(9.1, 7, 0.75, teal, tealLight),
+      ...treeAt(-9.6, -5.6, 1.25),
+      ...treeAt(-7.4, -7.9, 0.95, true),
+      ...treeAt(9.5, -6.1, 1.1, true),
+      ...treeAt(6.4, -8.2, 1.2),
+      ...treeAt(-10.4, 2.4, 0.95, true),
+      ...treeAt(10.5, 1.6, 1.15),
+      ...treeAt(-8.8, 7.3, 0.8),
+      ...treeAt(9.1, 7, 0.75, true),
     );
 
     const random = randomFrom(5);
@@ -257,31 +343,33 @@ export class Backdrop {
       [-9.6, -5.6, 0.8], [-7.4, -7.9, 0.8], [9.5, -6.1, 0.8], [6.4, -8.2, 0.8],
     ];
     for (let i = 0; i < 64; i++) {
-      const [x, z] = rim(random() * Math.PI * 2, random() * 1.6);
-      if (Math.abs(x) < 7.9 && Math.abs(z) < 6.9) continue;
-      if (occupied.some(([ox, oz, r]) => Math.hypot(x - ox, z - oz) < r)) continue;
+      const [nearX, nearZ] = rim(random() * Math.PI * 2, random() * 1.6);
+      if (Math.abs(nearX) < 7.9 && Math.abs(nearZ) < 6.9) continue;
+      if (occupied.some(([ox, oz, r]) => Math.hypot(nearX - ox, nearZ - oz) < r)) continue;
+      const [x, z] = outwards(nearX, nearZ, grow);
       const size = 0.25 + random() * 0.4;
       const turn = random() * 3;
       const kind = random();
       if (kind < 0.45) {
-        const tone = random() > 0.5 ? grassDark : teal;
+        const tone = random() > 0.5 ? bushes.dark : bushes.other;
         parts.push(
           block({ size: [size * 1.5, size, size * 1.4], color: tone, bevel: size * 0.25, shade: 0.35, at: [x, size * 0.4 - 0.3, z], rotate: [0, turn, 0] }),
-          block({ size: [size, size * 0.8, size], color: tealLight, bevel: size * 0.2, shade: 0.3, at: [x + size * 0.4, size * 0.75 - 0.3, z], rotate: [0, turn, 0] }),
+          block({ size: [size, size * 0.8, size], color: bushes.tip, bevel: size * 0.2, shade: 0.3, at: [x + size * 0.4, size * 0.75 - 0.3, z], rotate: [0, turn, 0] }),
         );
       } else if (kind < 0.72) {
-        parts.push(block({ size: [size * 1.3, size, size], color: 0x8f86a8, bevel: size * 0.2, shade: 0.4, at: [x, size * 0.3 - 0.3, z], rotate: [0.15, turn, 0.1] }));
+        parts.push(block({ size: [size * 1.3, size, size], color: look.stones, bevel: size * 0.2, shade: 0.4, at: [x, size * 0.3 - 0.3, z], rotate: [0.15, turn, 0.1] }));
       } else {
         for (let k = 0; k < 4; k++) {
           const [fx, fz] = [x + (random() - 0.5) * 0.7, z + (random() - 0.5) * 0.7];
-          parts.push(block({ size: [0.1, 0.1, 0.1], color: random() > 0.5 ? 0xffd45e : 0xffffff, bevel: 0.03, at: [fx, -0.12, fz] }));
+          parts.push(block({ size: [0.1, 0.1, 0.1], color: look.specks[random() > 0.5 ? 0 : 1], bevel: 0.03, at: [fx, -0.12, fz] }));
         }
       }
     }
 
     // Firework mortars, ready for the end of the match.
     const papers = [TEAM[0].main, WORLD.cream, TEAM[1].main, 0xffc23d, 0x25a597];
-    const rack = (x: number, z: number, turn: number, first: number) => {
+    const rack = (nearX: number, nearZ: number, turn: number, first: number) => {
+      const [x, z] = outwards(nearX, nearZ, grow);
       const group: BufferGeometry[] = [];
       for (let i = 0; i < 4; i++) {
         const at: [number, number, number] = [(i - 1.5) * 0.36, 0.42, 0];
@@ -304,16 +392,12 @@ export class Backdrop {
     rack(8.9, -2.4, -1.45, 3);
     rack(-9, -1.6, 1.5, 1);
 
-    const barrel = (x: number, z: number, size: number) =>
-      parts.push(
-        solid(new CylinderGeometry(0.3 * size, 0.3 * size, 0.72 * size, 10), 0xb9703a, { at: [x, 0.36 * size - 0.3, z], shade: 0.3 }),
-        solid(new CylinderGeometry(0.33 * size, 0.33 * size, 0.1 * size, 10), brass, { at: [x, 0.2 * size - 0.3, z] }),
-        solid(new CylinderGeometry(0.33 * size, 0.33 * size, 0.1 * size, 10), brass, { at: [x, 0.54 * size - 0.3, z] }),
-      );
-    barrel(8.5, 4.2, 1.1);
-    barrel(9.2, 4.7, 0.9);
-    barrel(-8.5, -3.7, 1.05);
-    barrel(-8.4, 4.6, 0.95);
+    const places: [number, number, number][] = [[8.5, 4.2, -0.35], [9.2, 5.1, 0], [-8.5, -3.7, 0.25], [-8.4, 4.6, 0.35]];
+    furniture(look).forEach((piece, i) => {
+      const [nearX, nearZ, turn] = places[i]!;
+      const [x, z] = outwards(nearX, nearZ, grow);
+      parts.push(...piece.map((part) => place(part, { at: [x, -0.3, z], rotate: [0, turn, 0] })));
+    });
 
     const mesh = new Mesh(merge(parts), new MeshLambertMaterial({ vertexColors: true }));
     mesh.castShadow = mesh.receiveShadow = true;
@@ -322,8 +406,8 @@ export class Backdrop {
   }
 
   /** Posts and strings of paper lanterns along the back and sides, never in front of the action. */
-  private addLanternLines(glow: Texture): void {
-    const posts: [number, number, number][] = [
+  private addLanternLines(island: Group, grow: Growth): void {
+    const near: [number, number, number][] = [
       [-7.35, -6.35, 3.1],
       [-2.6, -6.6, 3.3],
       [2.6, -6.6, 3.3],
@@ -331,10 +415,11 @@ export class Backdrop {
       [-7.6, 0, 2.7],
       [7.6, 0, 2.7],
     ];
+    const posts = near.map(([x, z, height]) => [...outwards(x, z, grow), height] as const);
     const wood: BufferGeometry[] = [];
     for (const [x, z, height] of posts) {
       wood.push(
-        block({ size: [0.17, height, 0.17], color: 0x59324a, at: [x, height / 2 - 0.3, z], shade: 0.3 }),
+        block({ size: [0.17, height, 0.17], color: this.look.posts, at: [x, height / 2 - 0.3, z], shade: 0.3 }),
         block({ size: [0.3, 0.12, 0.3], color: WORLD.brass, at: [x, height - 0.28, z] }),
       );
     }
@@ -359,7 +444,7 @@ export class Backdrop {
     }
     const frame = new Mesh(merge([...wood, ...strings]), new MeshLambertMaterial({ vertexColors: true }));
     frame.castShadow = true;
-    this.group.add(frame);
+    island.add(frame);
 
     const paper = new InstancedMesh(
       merge([
@@ -372,8 +457,8 @@ export class Backdrop {
     );
     // "Screen" blending: brightens like light, but never turns a bright sky yellow.
     const halo = new SpriteMaterial({
-      map: glow,
-      color: 0xffa04d,
+      map: this.glow,
+      color: this.look.halo,
       transparent: true,
       opacity: 0.75,
       depthWrite: false,
@@ -386,31 +471,34 @@ export class Backdrop {
       // Sprites leave this step out, but the blending above depends on it.
       shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>', '#include <fog_fragment>\n#include <premultiplied_alpha_fragment>');
     };
-    const tones = [0xffc46b, 0xff8f5a, 0xffe2a0];
+    const tones = this.look.bulbs;
     bulbs.forEach((point, i) => {
       paper.setMatrixAt(i, new Matrix4().makeTranslation(point.x, point.y - 0.2, point.z));
       paper.setColorAt(i, new Color(tones[i % tones.length]!));
       const sprite = new Sprite(halo);
       sprite.position.set(point.x, point.y - 0.2, point.z);
       sprite.scale.setScalar(1.5);
-      this.group.add(sprite);
+      island.add(sprite);
     });
-    this.group.add(paper);
+    island.add(paper);
   }
 
-  private addFlags(): void {
+  private addFlags(island: Group, grow: Growth): void {
     const pole = merge([
-      solid(new CylinderGeometry(0.05, 0.06, 3.4, 6), 0x59324a, { at: [0, 1.4, 0] }),
+      solid(new CylinderGeometry(0.05, 0.06, 3.4, 6), this.look.posts, { at: [0, 1.4, 0] }),
       solid(new IcosahedronGeometry(0.12, 1), WORLD.brass, { at: [0, 3.15, 0] }),
     ]);
     const poleMaterial = new MeshLambertMaterial({ vertexColors: true });
-    const spots: [number, number, 0 | 1][] = [
+    const spots: [number, number, PlayerSlot][] = [
       [-8.3, 5.9, 0],
       [-8.6, 3.2, 0],
       [8.3, -4.9, 1],
       [8.6, -3.7, 1],
     ];
-    spots.forEach(([x, z, slot], i) => {
+    // With four players, the other two corners have flags as well.
+    if (grow.x > 0) spots.push([-8.3, -4.9, 2], [-8.6, -3.7, 2], [8.3, 5.9, 3], [8.6, 3.2, 3]);
+    spots.forEach(([nearX, nearZ, slot], i) => {
+      const [x, z] = outwards(nearX, nearZ, grow);
       const post = new Mesh(pole, poleMaterial);
       post.position.set(x, 0, z);
       post.castShadow = true;
@@ -419,23 +507,25 @@ export class Backdrop {
       mesh.position.set(x, 2.66, z);
       mesh.rotation.y = -0.35;
       mesh.castShadow = true;
-      this.group.add(post, mesh);
+      island.add(post, mesh);
       this.flags.push({ mesh, base: new Float32Array(cloth.getAttribute('position').array), phase: i * 1.7 });
     });
   }
 
   private makeClouds(): InstancedMesh {
+    // Below an island in the sky, and high above one in the sea.
+    const isAbove = this.look.sea !== null;
     const random = randomFrom(77);
     const count = 120;
-    const material = new MeshLambertMaterial({ color: 0xffd9cc, emissive: 0xb0627e, emissiveIntensity: 0.55 });
+    const material = new MeshLambertMaterial({ color: this.look.clouds.color, emissive: this.look.clouds.glow, emissiveIntensity: 0.55 });
     const mesh = new InstancedMesh(chamferBox(1, 1, 1, 0.28), material, count);
     let i = 0;
     while (i < count) {
       const angle = random() * Math.PI * 2;
-      const distance = 17 + Math.pow(random(), 0.7) * 62;
+      const distance = (isAbove ? 62 : 17) + Math.pow(random(), 0.7) * (isAbove ? 45 : 62);
       const x = Math.cos(angle) * distance;
       const z = Math.sin(angle) * distance;
-      const y = -10 - random() * 7 - distance * 0.03;
+      const y = isAbove ? 9 + random() * 16 : -10 - random() * 7 - distance * 0.03;
       const size = 3 + random() * 7;
       const speed = 0.12 + random() * 0.2;
       const lumps = Math.min(count - i, 2 + Math.floor(random() * 3));
@@ -455,27 +545,23 @@ export class Backdrop {
     return mesh;
   }
 
-  private makeSkyLanterns(): InstancedMesh {
+  private makeFloaters(): InstancedMesh {
+    const { parts, tones, count, from, to, range, speed, size } = this.floaters;
     const random = randomFrom(19);
-    const count = 46;
-    const geometry = merge([
-      paint(new CylinderGeometry(0.42, 0.3, 0.8, 8), 0xffb65c),
-      paint(place(new CylinderGeometry(0.31, 0.29, 0.1, 8), { at: [0, -0.42, 0] }), 0xfff3c4),
-    ]);
-    const mesh = new InstancedMesh(geometry, new MeshBasicMaterial({ vertexColors: true }), count);
-    const tones = [0xffffff, 0xffd2b0, 0xffb39a];
+    const within = ([min, max]: readonly [number, number]): number => min + random() * (max - min);
+    const mesh = new InstancedMesh(merge(parts), new MeshBasicMaterial({ vertexColors: true }), count);
     for (let i = 0; i < count; i++) {
       const angle = random() * Math.PI * 2;
-      const distance = 17 + random() * 34;
-      this.lanternPaths.push({
+      const distance = within([from, to]);
+      this.floatingPaths.push({
         x: Math.cos(angle) * distance,
-        y: random() * 44,
+        y: random() * range,
         z: Math.sin(angle) * distance - 6,
-        speed: 0.25 + random() * 0.35,
+        speed: within(speed),
         phase: random() * 6,
-        size: 0.6 + random() * 0.6,
+        size: within(size),
       });
-      mesh.setColorAt(i, new Color(tones[i % 3]!));
+      mesh.setColorAt(i, new Color(tones[i % tones.length]!));
     }
     mesh.frustumCulled = false;
     mesh.renderOrder = LAYER.distant;
@@ -499,13 +585,13 @@ export class Backdrop {
       const group = new Group();
       const rock = new Mesh(this.rockGeometry(size, size * 0.8, size * 1.6, 31 + i), material);
       const trees = [
-        ...this.tree(-size * 0.3, 0, 0.9 + (i % 3) * 0.2, WORLD.blossom, WORLD.blossomLight),
-        ...this.tree(size * 0.35, -size * 0.2, 0.8, 0x3f9c86, 0x68c39c),
+        ...tree(this.look, -size * 0.3, 0, 0.9 + (i % 3) * 0.2, false),
+        ...tree(this.look, size * 0.35, -size * 0.2, 0.8, true),
       ];
       const plants = new Mesh(merge(trees), leafy);
       rock.renderOrder = plants.renderOrder = LAYER.distant;
       group.add(rock, plants);
-      group.position.set(x, y, z);
+      group.position.set(x, this.look.sea ? SEA_LEVEL + 0.75 : y, z);
       this.group.add(group);
     });
   }

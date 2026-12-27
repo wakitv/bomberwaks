@@ -1,8 +1,9 @@
-import type { Pair, PlayerSlot, RoomView } from '@bomberwaks/shared';
+import { slotsOf, type PlayerSlot, type RoomView } from '@bomberwaks/shared';
 import type { Viewport } from '../game/Stage';
 import { CAST } from './cast';
 import { copyText, h, replay, setText, show } from './dom';
 import { icon } from './icons';
+import { MODE_NAMES, listed } from './messages';
 
 export interface LobbyActions {
   setReady(ready: boolean): void;
@@ -25,7 +26,7 @@ class Seat {
   private readonly host = h('span', { class: 'seat__host' });
   private readonly you = h('span', {}, 'You');
   private readonly stamp = h('div', { class: 'stamp' }, 'Ready');
-  private readonly empty = h('p', { class: 'seat__empty' }, 'Waiting for a second player');
+  private readonly empty = h('p', { class: 'seat__empty' }, 'Waiting for a player');
   private readonly change: HTMLButtonElement;
 
   constructor(
@@ -37,7 +38,7 @@ class Seat {
     this.window.append(this.change, this.stamp, this.empty);
     this.element = h(
       'article',
-      { class: `seat seat--${slot}` },
+      { class: `seat seat--${slot}`, attrs: { 'data-slot': String(slot) } },
       h('header', { class: 'seat__head' }, h('b', {}, `Player ${slot + 1}`), h('span', { class: 'seat__role' }, this.host, this.you)),
       this.window,
       h('div', { class: 'seat__foot' }, this.name, this.role, this.link),
@@ -76,7 +77,8 @@ export class Lobby {
   readonly element: HTMLElement;
   /** The label with the room code. */
   readonly ticket: HTMLElement;
-  private readonly seats: Pair<Seat>;
+  private seats: Seat[] = [];
+  private readonly table = h('div', { class: 'seats' });
   private readonly heading = h('p', { class: 'ticket__title' });
   private readonly code = h('p', { class: 'ticket__code' });
   private readonly share: HTMLElement;
@@ -90,8 +92,6 @@ export class Lobby {
     private readonly actions: LobbyActions,
     soundButton: HTMLElement,
   ) {
-    const choose = (): void => actions.chooseCharacter();
-    this.seats = [new Seat(0, choose), new Seat(1, choose)];
     this.share = h(
       'div',
       { class: 'ticket__share' },
@@ -104,7 +104,7 @@ export class Lobby {
       'main',
       { class: 'lobby screen' },
       this.ticket,
-      h('div', { class: 'seats' }, this.seats[0].element, h('div', { class: 'versus' }, h('span', {}, 'VS'), this.series), this.seats[1].element),
+      this.table,
       this.hint,
       h(
         'footer',
@@ -115,45 +115,61 @@ export class Lobby {
     );
   }
 
+  /** One place for each player the mode needs. */
+  private setTable(room: RoomView): void {
+    if (this.seats.length === room.members.length) return;
+    this.seats = slotsOf(room.members).map((slot) => new Seat(slot, () => this.actions.chooseCharacter()));
+    const [first, ...others] = this.seats.map(({ element }) => element);
+    this.table.dataset.places = String(this.seats.length);
+    if (room.mode === 'duel') this.table.replaceChildren(first!, h('div', { class: 'versus' }, h('span', {}, 'VS'), this.series), ...others);
+    else this.table.replaceChildren(first!, ...others);
+  }
+
   update(room: RoomView, myId: string | null): void {
     this.room = room;
+    this.setTable(room);
     for (const seat of this.seats) seat.update(room, myId);
     const me = room.members.find((member) => member?.playerId === myId);
-    const other = room.members.find((member) => member && member.playerId !== myId);
+    const others = room.members.filter((member) => member !== null && member.playerId !== myId).map((member) => member!);
+    const open = room.members.length - others.length - 1;
     const isPrivate = room.kind === 'private';
-    setText(this.heading, isPrivate ? 'Room code' : 'Quick match');
+    setText(this.heading, isPrivate ? 'Room code' : `Quick match, ${MODE_NAMES[room.mode]}`);
     if (this.code.dataset.code !== room.code) {
       this.code.dataset.code = room.code;
       this.code.setAttribute('aria-label', [...room.code].join(' '));
       this.code.replaceChildren(...[...room.code].map((symbol) => h('span', {}, symbol)));
     }
     show(this.code, isPrivate);
-    show(this.share, isPrivate && !other);
+    show(this.share, isPrivate && open > 0);
 
     const { wins, draws } = room.series;
-    const played = wins[0] + wins[1] + draws > 0;
-    show(this.series, played);
-    if (played) setText(this.series, `${wins[0]} : ${wins[1]}`);
+    show(this.series, wins[0] + wins[1] + draws > 0);
+    setText(this.series, `${wins[0]} : ${wins[1]}`);
 
     this.iAmReady = !!me?.ready;
     setText(this.ready, this.iAmReady ? 'Not ready' : 'Ready');
     this.ready.classList.toggle('btn--gold', !this.iAmReady);
     this.ready.classList.toggle('btn--paper', this.iAmReady);
 
+    const everyone = room.mode === 'squad' ? 'everyone is' : 'you are both';
+    const away = others.filter(({ online }) => !online).map(({ name }) => name);
+    const undecided = others.filter(({ ready }) => !ready).map(({ name }) => name);
     let hint: string;
-    if (!other) hint = isPrivate ? 'Send the code to a friend. The match starts as soon as you are both ready.' : 'Your opponent left. Leave the room to search again.';
-    else if (!other.online) hint = `${other.name} lost connection. Their place is kept for a moment.`;
-    else if (!me?.ready) hint = other.ready ? `${other.name} is ready. The match starts when you are too.` : 'The match starts as soon as you are both ready.';
-    else hint = other.ready ? 'Here we go!' : `Waiting for ${other.name} to be ready.`;
+    if (open > 0 && !isPrivate) hint = 'Your opponent left. Leave the room to search again.';
+    else if (open > 1) hint = `Send the code to your friends. ${open} more can join, and the match needs all four.`;
+    else if (open > 0) hint = `Send the code to a friend. The match starts as soon as ${everyone} ready.`;
+    else if (away.length > 0) hint = `${listed(away)} lost connection. Their place is kept for a moment.`;
+    else if (!me?.ready) hint = undecided.length === 0 && others.length === 1 ? `${others[0]!.name} is ready. The match starts when you are too.` : undecided.length === 0 ? 'Everyone else is ready. The match starts when you are too.' : `The match starts as soon as ${everyone} ready.`;
+    else hint = undecided.length === 0 ? 'Here we go!' : `Waiting for ${listed(undecided)} to be ready.`;
     setText(this.hint, hint);
   }
 
-  /** Where on the page the two portraits belong. Their edges end under the printed border. */
-  windows(): Pair<Viewport> {
+  /** Where on the page the portraits belong. Their edges end under the printed border. */
+  windows(): Viewport[] {
     return this.seats.map((seat) => {
       const { left, top, width, height } = seat.window.getBoundingClientRect();
       return { x: left + 1.5, y: top - 1.5, width: width - 3, height: height + 3 };
-    }) as Pair<Viewport>;
+    });
   }
 
   setVisible(visible: boolean): void {

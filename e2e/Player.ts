@@ -3,14 +3,13 @@ import type { CDPSession, Page } from 'playwright-core';
 import {
   Cell,
   Dir,
-  GRID_COLS,
-  GRID_ROWS,
   POSITION_SCALE,
   TICK_RATE,
   cellAt,
   cellIndex,
   type BombState,
   type GameEvent,
+  type GameMode,
   type GridPos,
   type MatchResult,
   type MatchState,
@@ -18,15 +17,17 @@ import {
   type PlayerStats,
   type RankingView,
   type RoomView,
+  type SearchView,
   type Snapshot,
 } from '@bomberwaks/shared';
 import { OUTPUT, type Cable } from './Environment';
 import type { CameraReport } from './probes';
 
-const KEYS: Record<PlayerSlot, Record<Dir, string>> = {
-  0: { [Dir.None]: '', [Dir.Up]: 'w', [Dir.Down]: 's', [Dir.Left]: 'a', [Dir.Right]: 'd' },
-  1: { [Dir.None]: '', [Dir.Up]: 'ArrowUp', [Dir.Down]: 'ArrowDown', [Dir.Left]: 'ArrowLeft', [Dir.Right]: 'ArrowRight' },
-};
+/** The first two players use one half of the keyboard each, so that both are tried. */
+const KEYS: Record<Dir, string>[] = [
+  { [Dir.None]: '', [Dir.Up]: 'w', [Dir.Down]: 's', [Dir.Left]: 'a', [Dir.Right]: 'd' },
+  { [Dir.None]: '', [Dir.Up]: 'ArrowUp', [Dir.Down]: 'ArrowDown', [Dir.Left]: 'ArrowLeft', [Dir.Right]: 'ArrowRight' },
+];
 const STEPS: [Dir, number, number][] = [
   [Dir.Up, 0, -1],
   [Dir.Down, 0, 1],
@@ -58,7 +59,7 @@ export function expectedBlast(map: MatchState['map'], bomb: Pick<BombState, 'col
       length++;
       tiles.push(tile);
       if (cell === Cell.Crate) {
-        crates.push(cellIndex(tile.col, tile.row));
+        crates.push(cellIndex(tile.col, tile.row, map));
         break;
       }
     }
@@ -74,13 +75,15 @@ export function expectedBlast(map: MatchState['map'], bomb: Pick<BombState, 'col
 export class Player {
   playerId = '';
   room: RoomView | null = null;
+  /** The latest news about a search for opponents. */
+  search: SearchView | null = null;
   /** Kept up to date with every snapshot. */
   match: MatchState | null = null;
   result: MatchResult | null = null;
   events: GameEvent[] = [];
   snapshots = 0;
-  /** How often the server has sent the leaderboard. */
-  private boards = 0;
+  /** How often the server has sent the leaderboard of each mode. */
+  private readonly boards: Record<GameMode, number> = { duel: 0, squad: 0 };
   /** Errors the page reported. */
   readonly problems: string[] = [];
   private held: Dir = Dir.None;
@@ -113,7 +116,9 @@ export class Player {
   /* ------------------------------------------------------------------ state */
 
   get slot(): PlayerSlot {
-    return this.room?.members[1]?.playerId === this.playerId ? 1 : 0;
+    // Places in the room may change after a match.
+    const everyone = this.room?.phase !== 'lobby' && this.match ? this.match.players : (this.room?.members ?? []);
+    return Math.max(0, everyone.findIndex((player) => player?.playerId === this.playerId)) as PlayerSlot;
   }
 
   get stats(): PlayerStats {
@@ -163,9 +168,10 @@ export class Player {
     if (!parts) return;
     const data = JSON.parse(parts[2]!) as unknown[];
     if (parts[1] === '3') {
-      const answer = data[0] as { ok?: boolean; data?: Partial<RoomView & RankingView> } | undefined;
+      const answer = data[0] as { ok?: boolean; data?: Partial<RoomView & RankingView & SearchView> } | undefined;
       if (answer?.ok && answer.data?.members) this.room = answer.data as RoomView;
-      if (answer?.ok && answer.data?.top) this.boards++;
+      if (answer?.ok && answer.data?.top) this.boards[answer.data.mode!]++;
+      if (answer?.ok && answer.data?.offerAt) this.search = answer.data as SearchView;
       return;
     }
     const [name, payload] = data as [string, never];
@@ -178,6 +184,9 @@ export class Player {
         this.result = session.result;
         break;
       }
+      case 'queue:state':
+        this.search = payload;
+        break;
       case 'room:state':
         this.room = payload;
         break;
@@ -306,8 +315,9 @@ export class Player {
 
   /** Where something that stands on a tile appears on the page, in pixels. */
   onPage({ view, projection }: CameraReport, { col, row }: GridPos): { x: number; y: number } {
+    const { cols, rows } = this.match!.map;
     const times = (m: number[], v: number[]): number[] => [0, 1, 2, 3].map((i) => m[i]! * v[0]! + m[i + 4]! * v[1]! + m[i + 8]! * v[2]! + m[i + 12]! * v[3]!);
-    const [x, y, , w] = times(projection, times(view, [col - (GRID_COLS - 1) / 2, 0, row - (GRID_ROWS - 1) / 2, 1])) as [number, number, number, number];
+    const [x, y, , w] = times(projection, times(view, [col - (cols - 1) / 2, 0, row - (rows - 1) / 2, 1])) as [number, number, number, number];
     const { width, height } = this.page.viewportSize()!;
     return { x: ((x / w + 1) / 2) * width, y: ((1 - y / w) / 2) * height };
   }
@@ -336,18 +346,18 @@ export class Player {
   async steer(dir: Dir): Promise<void> {
     if (dir === this.held) return;
     const { keyboard } = this.page;
-    const keys = KEYS[this.slot];
+    const keys = KEYS[this.slot % 2]!;
     if (this.held) await keyboard.up(keys[this.held]);
     this.held = dir;
     if (dir) await keyboard.down(keys[dir]);
   }
 
   async pressBomb(): Promise<void> {
-    await this.page.keyboard.press(this.slot === 0 ? 'Space' : 'Enter');
+    await this.page.keyboard.press(this.slot % 2 === 0 ? 'Space' : 'Enter');
   }
 
   async pressAbility(): Promise<void> {
-    await this.page.keyboard.press(this.slot === 0 ? 'e' : '/');
+    await this.page.keyboard.press(this.slot % 2 === 0 ? 'e' : '/');
   }
 
   /** Picks a character on the screen that is open for it. */
@@ -358,12 +368,13 @@ export class Player {
   }
 
   /** Opens the leaderboard, reads its lines and closes it: name, who that is, best score, matches won. */
-  async board(side: 'Everyone' | 'This browser', inside = '.menu'): Promise<string[]> {
-    const { boards } = this;
+  async board(side: 'Everyone' | 'This browser', inside = '.menu', mode: '2 players' | '4 players' = '2 players'): Promise<string[]> {
+    const wanted = mode === '2 players' ? 'duel' : 'squad';
+    const before = this.boards[wanted];
     await this.click('Leaderboard', inside);
     await this.sees('.dialog--board[open]', 'the leaderboard');
-    await this.page.locator('.board__sides').getByText(side, { exact: true }).click();
-    if (side === 'Everyone') await this.until("the server's leaderboard", () => this.boards > boards);
+    for (const choice of [mode, side]) await this.page.locator('.board__choice').getByText(choice, { exact: true }).click();
+    if (side === 'Everyone') await this.until("the server's leaderboard", () => this.boards[wanted] > before);
     await pause(100);
     const lines = await this.page.locator('.board tbody tr').evaluateAll((rows) =>
       rows.map((row) => {
@@ -390,19 +401,20 @@ export class Player {
 
   /** The shortest way to a tile that fits, without the tile the walk starts on. */
   pathTo(goal: (tile: GridPos) => boolean, avoid: (tile: GridPos) => boolean = () => false, from = this.tile()): GridPos[] | null {
-    const cameFrom = new Map<number, GridPos | null>([[cellIndex(from.col, from.row), null]]);
+    const { map } = this.match!;
+    const cameFrom = new Map<number, GridPos | null>([[cellIndex(from.col, from.row, map), null]]);
     const queue = [from];
     for (let tile = queue.shift(); tile; tile = queue.shift()) {
       if (goal(tile)) {
         const path: GridPos[] = [];
-        for (let step: GridPos | null = tile; step && !same(step, from); step = cameFrom.get(cellIndex(step.col, step.row))!) path.unshift(step);
+        for (let step: GridPos | null = tile; step && !same(step, from); step = cameFrom.get(cellIndex(step.col, step.row, map))!) path.unshift(step);
         return path;
       }
       for (const [, dx, dy] of STEPS) {
         const next = { col: tile.col + dx, row: tile.row + dy };
-        if (cameFrom.has(cellIndex(next.col, next.row)) || !this.isOpen(next) || avoid(next)) continue;
+        if (cameFrom.has(cellIndex(next.col, next.row, map)) || !this.isOpen(next) || avoid(next)) continue;
         if (this.match!.bombs.some((bomb) => same(bomb, next))) continue;
-        cameFrom.set(cellIndex(next.col, next.row), tile);
+        cameFrom.set(cellIndex(next.col, next.row, map), tile);
         queue.push(next);
       }
     }

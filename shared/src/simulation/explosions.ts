@@ -1,10 +1,12 @@
-import { ARM_DIRS, CORNER_DELTAS, DIR_DELTA, blastCells, cellIndex } from '../grid';
+import { ARM_DIRS, CORNER_DELTAS, DIR_DELTA, blastCells } from '../grid';
 import type { BlastArms, BlastCorners, BlastState, BombState, Dir } from '../types';
 
 /** What stands in the way of fire. */
 export interface BlastWorld {
   isWall(col: number, row: number): boolean;
   isCrate(col: number, row: number): boolean;
+  /** The fire still gets there, but not any further. */
+  isWater(col: number, row: number): boolean;
 }
 
 /** What a fire comes from: a bomb, or a dragon, whose fire only goes one way, but through crates. */
@@ -20,8 +22,9 @@ export function blastReach({ col, row, range, special, dir: only }: Charge, worl
     if (only !== undefined && dir !== only) return 0;
     const goesThroughCrates = special || only !== undefined;
     for (let distance = 1; distance <= range; distance++) {
-      if (world.isWall(col + dx * distance, row + dy * distance)) return distance - 1;
-      if (world.isCrate(col + dx * distance, row + dy * distance) && !goesThroughCrates) return distance;
+      const [x, y] = [col + dx * distance, row + dy * distance];
+      if (world.isWall(x, y)) return distance - 1;
+      if (world.isWater(x, y) || (world.isCrate(x, y) && !goesThroughCrates)) return distance;
     }
     return range;
   }) as BlastArms;
@@ -38,7 +41,7 @@ export function blastReach({ col, row, range, special, dir: only }: Charge, worl
  */
 export function chainReaction<Any extends Charge>(
   due: readonly Any[],
-  bombAt: (index: number) => Any | undefined,
+  bombAt: (col: number, row: number) => Any | undefined,
   world: BlastWorld,
 ): (Reach & { bomb: Any })[] {
   const queue = [...due];
@@ -48,7 +51,7 @@ export function chainReaction<Any extends Charge>(
     const reach = blastReach(bomb, world);
     chain.push({ bomb, ...reach });
     for (const { col, row } of blastCells({ col: bomb.col, row: bomb.row, ...reach })) {
-      const other = bombAt(cellIndex(col, row));
+      const other = bombAt(col, row);
       if (!other || lit.has(other)) continue;
       lit.add(other);
       queue.push(other);

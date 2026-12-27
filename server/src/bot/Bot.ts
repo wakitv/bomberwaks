@@ -1,14 +1,14 @@
 import {
   Cell,
-  DIR_DELTA,
   Dir,
-  GRID_COLS,
   TICK_MS,
   blastCells,
   blastReach,
   cellIndex,
   inBounds,
+  slotsOf,
   type BombState,
+  type GridSize,
   type MatchState,
   type PlayerSlot,
   type PlayerStats,
@@ -16,7 +16,7 @@ import {
   type RandomSource,
 } from '@bomberwaks/shared';
 import { Forecast, breathsIn, type ComingBreath } from './Forecast';
-import { NEIGHBOURS, explore, isRefuge, routeTo, type Stop, type Walker } from './routes';
+import { explore, isRefuge, pathsOf, routeTo, type Stop, type Walker } from './routes';
 import type { Skill } from './skills';
 import { bodyOf, paceOf, tileSoon, tricksOf, type Trick } from './tricks';
 
@@ -78,18 +78,18 @@ const WORTHWHILE = [3, 1] as const;
 const PATIENCE = 0.5;
 /** Nobody looks for treasure with the opponent this close, in tiles. */
 const PRIVACY = 3;
+/** It goes on after the same opponent until another one is this much closer, in tiles. */
+const LOYALTY = 3;
 /** Ways shorter than this are not worth a sprint or a jump, in tiles. */
 const LONG_WAY = 4;
 
-const tileOf = (x: number, y: number): number => cellIndex(Math.round(x), Math.round(y));
 /** Distance to the middle of the nearest tile, in tiles. */
 const offCentre = ({ x, y }: Walker): number => Math.abs(Math.round(x) - x) + Math.abs(Math.round(y) - y);
-const colOf = (tile: number): number => tile % GRID_COLS;
-const rowOf = (tile: number): number => Math.floor(tile / GRID_COLS);
 
-function direction(from: number, to: number): Dir {
-  if (to === from - GRID_COLS) return Dir.Up;
-  if (to === from + GRID_COLS) return Dir.Down;
+/** Which way it is to a tile that is not next to this one, more or less. */
+function direction(from: number, to: number, { cols }: GridSize): Dir {
+  if (to === from - cols) return Dir.Up;
+  if (to === from + cols) return Dir.Down;
   return to < from ? Dir.Left : Dir.Right;
 }
 
@@ -124,8 +124,8 @@ export class Bot {
   private isTired = false;
   private restUntil = 0;
   private readonly memory = new Map<number, Memory>();
-  /** From when on it reckons with the deep breath of the opponent. */
-  private breathNoticedAt = Infinity;
+  /** From when on it reckons with the deep breath of each dragon. */
+  private readonly breathNoticedAt = new Map<PlayerSlot, number>();
   private wasSlowed = false;
   /** Since when the ability has been ready. */
   private readyAt = 0;
@@ -133,18 +133,24 @@ export class Bot {
   private trick: Dir | null = null;
   /** Which tiles it happens to like at the moment, from -1 to 1. */
   private mood: number[] = [];
+  private size: GridSize = { cols: 0, rows: 0 };
+  /** The opponent it is after. */
+  private foe: PlayerSlot;
 
   constructor(
     private readonly slot: PlayerSlot,
     private readonly skill: Skill,
     private readonly random: RandomSource,
   ) {
-    this.changeMood();
+    this.foe = slot === 0 ? 1 : 0;
   }
 
   act(view: MatchState): Press {
     const now = view.tick * TICK_MS;
     if (!view.stats[this.slot].alive) return NOTHING;
+    this.size = view.map;
+    if (this.mood.length === 0) this.changeMood();
+    this.chooseFoe(view);
     this.trick = null;
     if (bodyOf(view, this.slot).cooldown > 0) this.readyAt = now;
     if (this.lookAround(view, now) || now >= this.thinkAt || !this.plan) this.think(view, now);
@@ -153,10 +159,39 @@ export class Bot {
     return { ...press, ...(this.trick !== Dir.None && { dir: this.trick }), bomb: false, ability: true };
   }
 
+  private colOf(tile: number): number {
+    return tile % this.size.cols;
+  }
+
+  private rowOf(tile: number): number {
+    return Math.floor(tile / this.size.cols);
+  }
+
+  private tileOf(x: number, y: number): number {
+    return cellIndex(Math.round(x), Math.round(y), this.size);
+  }
+
   /* ----------------------------------------------------------------- seeing */
 
-  /** Notices new bombs, and what the opponent does to them, some sooner than others. Returns whether there is something to think about. */
-  private lookAround({ bombs, players, motion }: MatchState, now: number): boolean {
+  /** Everyone else who is still in the match. */
+  private opponentsIn({ stats }: MatchState): PlayerSlot[] {
+    return slotsOf(stats).filter((slot) => slot !== this.slot && stats[slot].alive);
+  }
+
+  /** Goes after whoever is closest. */
+  private chooseFoe(view: MatchState): void {
+    const opponents = this.opponentsIn(view);
+    const { x, y } = bodyOf(view, this.slot);
+    const distance = (slot: PlayerSlot): number => {
+      const body = bodyOf(view, slot);
+      return Math.abs(body.x - x) + Math.abs(body.y - y) - (slot === this.foe ? LOYALTY : 0);
+    };
+    this.foe = opponents.reduce((best, slot) => (distance(slot) < distance(best) ? slot : best), opponents[0] ?? this.foe);
+  }
+
+  /** Notices new bombs, and what others do to them, some sooner than others. Returns whether there is something to think about. */
+  private lookAround(view: MatchState, now: number): boolean {
+    const { bombs, players, motion } = view;
     const { memory, slot } = this;
     const ahead = this.plan?.route[this.plan.next]?.tile;
     const reaction = (): number => this.skill.reactionMs * (0.7 + 0.6 * this.random());
@@ -171,18 +206,21 @@ export class Bot {
         entry.noticeAt = owner === slot ? now : now + reaction();
       }
       // Nobody walks into a bomb without noticing it.
-      if (cellIndex(col, row) === ahead) entry.noticeAt = Math.min(entry.noticeAt, now);
+      if (cellIndex(col, row, this.size) === ahead) entry.noticeAt = Math.min(entry.noticeAt, now);
       if (entry.known === entry.news || now < entry.noticeAt) continue;
       entry.known = entry.news;
       alarmed = true;
     }
     for (const id of memory.keys()) if (!bombs.some((bomb) => bomb.id === id)) memory.delete(id);
 
-    const foe: PlayerSlot = slot === 0 ? 1 : 0;
-    const isBreathing = players[foe].character === 'dragon' && motion[foe][8] > 0;
-    if (!isBreathing) this.breathNoticedAt = Infinity;
-    else if (this.breathNoticedAt === Infinity) this.breathNoticedAt = now + reaction();
-    if (this.breathNoticedAt > now - TICK_MS && this.breathNoticedAt <= now) alarmed = true;
+    const { breathNoticedAt } = this;
+    for (const dragon of this.opponentsIn(view)) {
+      if (players[dragon].character !== 'dragon') continue;
+      if (motion[dragon][8] === 0) breathNoticedAt.delete(dragon);
+      else if (!breathNoticedAt.has(dragon)) breathNoticedAt.set(dragon, now + reaction());
+      const noticedAt = breathNoticedAt.get(dragon) ?? Infinity;
+      if (noticedAt > now - TICK_MS && noticedAt <= now) alarmed = true;
+    }
 
     const isSlowed = motion[slot][9] > 0;
     if (isSlowed !== this.wasSlowed) alarmed = true;
@@ -205,7 +243,7 @@ export class Bot {
     const breaths = breathsIn(view, (slot) => {
       const { x, y } = bodyOf(view, slot);
       return { col: Math.round(x), row: Math.round(y) };
-    }).filter(({ owner }) => owner === this.slot || this.breathNoticedAt <= now);
+    }).filter(({ owner }) => owner === this.slot || (this.breathNoticedAt.get(owner) ?? Infinity) <= now);
     return new Forecast(view, bombs, this.skill.seesChains, [...breaths, ...more]);
   }
 
@@ -216,8 +254,8 @@ export class Bot {
     return {
       id: -1 - slot,
       owner: slot,
-      col: colOf(tile),
-      row: rowOf(tile),
+      col: this.colOf(tile),
+      row: this.rowOf(tile),
       placedAt: at,
       detonatesAt: at + rules.fuseMs,
       range: range + (special ? rules.specialRangeBonus : 0),
@@ -288,27 +326,31 @@ export class Bot {
   }
 
   private changeMood(): void {
-    this.mood = Array.from(NEIGHBOURS, () => this.random() * 2 - 1);
+    this.mood = Array.from({ length: this.size.cols * this.size.rows }, () => this.random() * 2 - 1);
   }
 
   /** Whether someone on a tile can get to safety from these bombs. */
   private hasWayOut(view: MatchState, bombs: readonly BombState[], me: Walker, tile: number, at: number): boolean {
-    const there: Walker = { ...me, x: colOf(tile), y: rowOf(tile) };
+    const there: Walker = { ...me, x: this.colOf(tile), y: this.rowOf(tile) };
     return isRefuge(explore(this.forecast(view, bombs), there, at, isRefuge).at(-1)!);
   }
 
-  /** Whether the opponent could take away the last way out with one more bomb. */
+  /** Whether an opponent could take away the last way out with one more bomb. */
   private canBeLockedIn(view: MatchState, bombs: readonly BombState[], me: Walker, tile: number, at: number): boolean {
-    const foe: PlayerSlot = this.slot === 0 ? 1 : 0;
-    const { activeBombs, maxBombs, alive } = view.stats[foe];
-    if (!alive || activeBombs >= maxBombs) return false;
-    const { x, y, facing, moving } = bodyOf(view, foe);
-    const { dx, dy } = DIR_DELTA[moving ? facing : Dir.None];
-    const spots = new Set([tileOf(x, y), tileOf(x + dx, y + dy)]);
+    return this.opponentsIn(view).some((foe) => this.canLockIn(view, foe, bombs, me, tile, at));
+  }
+
+  private canLockIn(view: MatchState, foe: PlayerSlot, bombs: readonly BombState[], me: Walker, tile: number, at: number): boolean {
+    const { activeBombs, maxBombs } = view.stats[foe];
+    if (activeBombs >= maxBombs) return false;
+    const spots = new Set([0, 1].map((distance) => {
+      const { col, row } = tileSoon(view, foe, distance);
+      return this.tileOf(col, row);
+    }));
     return [...spots].some((spot) => {
-      const distance = Math.abs(colOf(spot) - colOf(tile)) + Math.abs(rowOf(spot) - rowOf(tile));
-      if (distance > MAX_TRAP_DISTANCE || !inBounds(colOf(spot), rowOf(spot)) || view.map.cells[spot] !== Cell.Floor) return false;
-      if (bombs.some(({ col, row }) => cellIndex(col, row) === spot)) return false;
+      const distance = Math.abs(this.colOf(spot) - this.colOf(tile)) + Math.abs(this.rowOf(spot) - this.rowOf(tile));
+      if (distance > MAX_TRAP_DISTANCE || !inBounds(this.colOf(spot), this.rowOf(spot), this.size) || view.map.cells[spot] !== Cell.Floor) return false;
+      if (bombs.some(({ col, row }) => cellIndex(col, row, this.size) === spot)) return false;
       return !this.hasWayOut(view, [...bombs, this.bombOf(view, foe, spot, at)], me, tile, at);
     });
   }
@@ -316,9 +358,9 @@ export class Bot {
   private ideas(view: MatchState, bombs: readonly BombState[], forecast: Forecast, stops: readonly Stop[], now: number): Idea[] {
     const { skill, slot, plan, mood } = this;
     const own = view.stats[slot];
-    const foe: PlayerSlot = slot === 0 ? 1 : 0;
+    const { foe } = this;
     const chaser = this.walker(view, foe, 0);
-    const foeTile = tileOf(chaser.x, chaser.y);
+    const foeTile = this.tileOf(chaser.x, chaser.y);
     const foeStops = explore(forecast, chaser, now);
     const foeAt: number[] = [];
     for (const { tile, at } of foeStops) foeAt[tile] ??= at;
@@ -331,7 +373,7 @@ export class Bot {
     const readyAt =
       own.activeBombs < own.maxBombs
         ? now
-        : Math.min(...bombs.filter((bomb) => bomb.owner === slot).map(({ col, row }) => forecast.blockedUntil[cellIndex(col, row)]!));
+        : Math.min(...bombs.filter((bomb) => bomb.owner === slot).map(({ col, row }) => forecast.blockedUntil[cellIndex(col, row, this.size)]!));
 
     const goal = plan?.route.at(-1)?.tile;
     const score = (tile: number, gain: number, at: number, plants: boolean): number => {
@@ -344,7 +386,7 @@ export class Bot {
     const planted = new Set<number>();
     for (const stop of stops) {
       const { tile, at, safe } = stop;
-      const [col, row] = [colOf(tile), rowOf(tile)];
+      const [col, row] = [this.colOf(tile), this.rowOf(tile)];
 
       const powerUp = view.powerUps.find((each) => each.col === col && each.row === row);
       if (powerUp && !forecast.fires[tile]?.some(({ from }) => from > now && from < at)) {
@@ -360,9 +402,9 @@ export class Bot {
         let gain = 0;
         let near = Infinity;
         for (const cell of burned) {
-          const index = cellIndex(cell.col, cell.row);
+          const index = cellIndex(cell.col, cell.row, this.size);
           if (forecast.world.isCrate(cell.col, cell.row)) gain += index === gate ? 1 + 1.5 * skill.aggression : 1;
-          near = Math.min(near, Math.abs(cell.col - colOf(foeTile)) + Math.abs(cell.row - rowOf(foeTile)));
+          near = Math.min(near, Math.abs(cell.col - this.colOf(foeTile)) + Math.abs(cell.row - this.rowOf(foeTile)));
         }
         const idea: Idea = { stop, plantAt, score: score(tile, gain, plantAt, true) };
         if (near <= 1 && plantAt - now < ATTACK_HORIZON) attacks.push({ idea, tile, plantAt, gain: gain + (near === 0 ? 2 : 0.8) * skill.aggression });
@@ -390,7 +432,7 @@ export class Bot {
   /** Everything the ability could do right now, and what would come of it. Nothing while it is not ready, or not thought of. */
   private tricks(view: MatchState, bombs: readonly BombState[], me: Walker, here: Stop, now: number): { trick: Trick; after: Forecast; refuge: Stop | null }[] {
     if (bodyOf(view, this.slot).cooldown > 0 || this.random() >= this.skill.wit) return [];
-    return tricksOf(view, this.slot, bombs, now)
+    return tricksOf(view, this.slot, this.foe, bombs, now)
       .filter(({ delay, me: { immuneUntil = 0 } }) => Math.max(here.safe.to, immuneUntil) >= now + delay)
       .map((trick) => {
         const cells = [...view.map.cells];
@@ -416,9 +458,9 @@ export class Bot {
     return best !== undefined && this.use(best.trick, here, now);
   }
 
-  /** Drives the opponent into a corner, or gets something out of a quiet moment. */
+  /** Drives an opponent into a corner, or gets something out of a quiet moment. */
   private usesAbility(view: MatchState, bombs: readonly BombState[], forecast: Forecast, me: Walker, here: Stop, now: number): boolean {
-    const foe = this.walker(view, this.slot === 0 ? 1 : 0, 0);
+    const foe = this.walker(view, this.foe, 0);
     const safe = this.tricks(view, bombs, me, here, now).filter(({ refuge }) => refuge);
     if (safe.length === 0) return false;
 
@@ -433,11 +475,11 @@ export class Bot {
     for (const { trick, after, refuge } of safe) {
       const left = before > 0 ? waysOut({ ...foe, ...trick.foe }, after) / before : 1;
       const isQuiet = distance > PRIVACY && refuge!.from === null;
-      const isInTheWay = trick.foe.pace !== undefined && forecast.fires[cellIndex(soon.col, soon.row)]?.some(({ from }) => from > now);
+      const isInTheWay = trick.foe.pace !== undefined && forecast.fires[cellIndex(soon.col, soon.row, this.size)]?.some(({ from }) => from > now);
       const worth = left <= limit(HARD_PRESSED) ? 10 * (1 - left) : isInTheWay ? 1 : isQuiet && trick.gain >= limit(WORTHWHILE) ? trick.gain : 0;
       if (worth <= (best?.worth ?? 0)) continue;
       const { x, y } = { ...me, ...trick.me };
-      if (this.skill.avoidsTraps && this.canBeLockedIn(view, trick.bombs, { ...me, ...trick.me }, tileOf(x, y), now + trick.delay)) continue;
+      if (this.skill.avoidsTraps && this.canBeLockedIn(view, trick.bombs, { ...me, ...trick.me }, this.tileOf(x, y), now + trick.delay)) continue;
       best = { trick, worth };
     }
     return best !== null && this.use(best.trick, here, now);
@@ -451,7 +493,7 @@ export class Bot {
     for (const { trick, refuge } of this.tricks(view, bombs, me, route[0]!, now)) {
       const { pace, x, y } = trick.me;
       const isFaster = pace !== undefined && pace < me.pace;
-      const jumpsTo = x !== undefined && y !== undefined && trick.broken.length === 0 ? route.findIndex(({ tile }) => tile === tileOf(x, y)) : -1;
+      const jumpsTo = x !== undefined && y !== undefined && trick.broken.length === 0 ? route.findIndex(({ tile }) => tile === this.tileOf(x, y)) : -1;
       if (!refuge || (!isFaster && jumpsTo - next + 1 < LONG_WAY)) continue;
       this.trick = trick.dir;
       if (!isFaster) this.thinkAt = now;
@@ -460,16 +502,16 @@ export class Bot {
   }
 
   /** How far every tile is from the opponent, counting crates as a detour. */
-  private wayTo({ world }: Forecast, target: number): number[] {
-    const way: number[] = new Array(NEIGHBOURS.length).fill(Infinity);
+  private wayTo({ world, paths }: Forecast, target: number): number[] {
+    const way: number[] = new Array(paths.links.length).fill(Infinity);
     way[target] = 0;
     let edge = [target];
     while (edge.length > 0) {
       const further: number[] = [];
       for (const tile of edge) {
-        for (const next of NEIGHBOURS[tile]!) {
-          if (world.isWall(colOf(next), rowOf(next))) continue;
-          const cost = way[tile]! + (world.isCrate(colOf(next), rowOf(next)) ? CRATE_DETOUR : 1);
+        for (const { tile: next } of paths.links[tile]!) {
+          if (world.isWall(this.colOf(next), this.rowOf(next))) continue;
+          const cost = way[tile]! + (world.isCrate(this.colOf(next), this.rowOf(next)) ? CRATE_DETOUR : 1);
           if (cost >= way[next]!) continue;
           way[next] = cost;
           further.push(next);
@@ -481,13 +523,13 @@ export class Bot {
   }
 
   /** The first crate in the way on the shortest route to the opponent, if there is one. */
-  private firstCrate({ world }: Forecast, way: readonly number[], from: number): number | null {
+  private firstCrate({ world, paths }: Forecast, way: readonly number[], from: number): number | null {
     let tile = from;
     while (way[tile]! > 0) {
-      const next = NEIGHBOURS[tile]!.reduce((best, each) => (way[each]! < way[best]! ? each : best), tile);
+      const next = paths.links[tile]!.reduce((best, each) => (way[each.tile]! < way[best]! ? each.tile : best), tile);
       if (next === tile) return null;
       tile = next;
-      if (world.isCrate(colOf(tile), rowOf(tile))) return tile;
+      if (world.isCrate(this.colOf(tile), this.rowOf(tile))) return tile;
     }
     return null;
   }
@@ -498,26 +540,29 @@ export class Bot {
     const plan = this.plan!;
     const { route } = plan;
     const me = this.walker(view, this.slot, this.skill.care);
-    const here = tileOf(me.x, me.y);
+    const here = this.tileOf(me.x, me.y);
+    const { links, toll } = pathsOf(view.map, view.rules);
+    const pace = me.pace * toll[here]!;
     while (route[plan.next]?.tile === here) plan.next++;
 
     const step = route[plan.next];
     if (step) {
-      if (now + offCentre(me) * me.pace + TICK_MS / 2 < step.leaveAt) return this.standStill(me);
-      return { ...NOTHING, dir: direction(here, step.tile) };
+      if (now + offCentre(me) * pace + TICK_MS / 2 < step.leaveAt) return this.standStill(me, pace);
+      const link = links[here]!.find(({ tile }) => tile === step.tile);
+      return { ...NOTHING, dir: link?.dir ?? direction(here, step.tile, this.size) };
     }
-    if (!plan.plants) return this.standStill(me);
+    if (!plan.plants) return this.standStill(me, pace);
 
     const { activeBombs, maxBombs } = view.stats[this.slot];
-    if (activeBombs >= maxBombs || view.bombs.some(({ col, row }) => cellIndex(col, row) === here)) return this.standStill(me);
-    if (offCentre(me) > BOMB_PRECISION) return this.standStill(me);
+    if (activeBombs >= maxBombs || view.bombs.some(({ col, row }) => cellIndex(col, row, this.size) === here)) return this.standStill(me, pace);
+    if (offCentre(me) > BOMB_PRECISION) return this.standStill(me, pace);
     const after = this.forecast(view, [...this.knownBombs, this.bombOf(view, this.slot, here, now)]);
     const isSafe = isRefuge(explore(after, me, now, isRefuge).at(-1)!);
     this.thinkAt = now;
     if (!isSafe && this.random() >= this.skill.careless) {
       // Something has changed on the way here.
       plan.plants = false;
-      return this.standStill(me);
+      return this.standStill(me, pace);
     }
     this.changeMood();
     this.isTired = true;
@@ -525,8 +570,8 @@ export class Bot {
   }
 
   /** Stops, but not half way between two tiles. */
-  private standStill(me: Walker): Press {
-    if (offCentre(me) <= TICK_MS / me.pace) return NOTHING;
+  private standStill(me: Walker, pace: number): Press {
+    if (offCentre(me) <= TICK_MS / pace) return NOTHING;
     const [dx, dy] = [Math.round(me.x) - me.x, Math.round(me.y) - me.y];
     const dir = dx !== 0 ? (dx > 0 ? Dir.Right : Dir.Left) : dy > 0 ? Dir.Down : Dir.Up;
     return { ...NOTHING, dir };

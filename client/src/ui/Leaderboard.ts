@@ -1,4 +1,4 @@
-import type { Profile, RankingLine, RankingView } from '@bomberwaks/shared';
+import type { GameMode, Profile, RankingLine, RankingView } from '@bomberwaks/shared';
 import type { Accounts, BoardLine } from '../accounts';
 import type { PaintPortrait } from '../game/Portraits';
 import type { Answer } from '../multiplayer/Connection';
@@ -8,19 +8,20 @@ import { h, setText, show } from './dom';
 import { icon } from './icons';
 import { portraitCanvas } from './portrait';
 
-/** 'everyone' comes from the server. 'browser' is what was played here, also against bots. */
+/** 'everyone' comes from the server. 'browser' is what was played here. */
 type Side = 'everyone' | 'browser';
 
 /** How often the shared list is asked for while someone looks at it, and how soon again if that did not work. */
 const REFRESH_MS = 10_000;
 const RETRY_MS = 3000;
 
+const BOARDS: Readonly<Record<GameMode, string>> = { duel: '2 players', squad: '4 players' };
 const SIDES: Readonly<Record<Side, string>> = { everyone: 'Everyone', browser: 'This browser' };
-const WHO: Readonly<Record<Exclude<BoardLine['kind'], 'account'>, string>> = { me: 'You', rival: 'Met online', bot: 'Bot' };
+const WHO: Readonly<Record<Exclude<BoardLine['kind'], 'account'>, string>> = { me: 'You', rival: 'Met online', bot: 'Met online' };
 
 export const points = (score: number): string => score.toLocaleString('en-US');
 
-/** The best players: all of them on one side, and those of this browser on the other. */
+/** The best players of each mode: all of them on one side, and those of this browser on the other. */
 export class Leaderboard extends Dialog {
   private readonly lines = h('tbody');
   /** Whoever plays here, if they are too far down for the list. */
@@ -37,9 +38,12 @@ export class Leaderboard extends Dialog {
   private readonly note = h('p', { class: 'board__note' });
   /** Always in sight, however long the list is. */
   private readonly place = h('p', { class: 'dialog__foot board__place', attrs: { role: 'status' } });
-  private readonly choices: Record<Side, HTMLInputElement>;
+  private readonly sides: Record<Side, HTMLInputElement>;
+  private readonly modes: Record<GameMode, HTMLInputElement>;
   private side: Side = 'everyone';
-  private view: RankingView | null = null;
+  private mode: GameMode = 'duel';
+  /** The latest list of each mode. */
+  private readonly views = new Map<GameMode, RankingView>();
   private isCutOff = false;
   private isAsking = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,17 +52,24 @@ export class Leaderboard extends Dialog {
 
   constructor(
     private readonly accounts: Accounts,
-    private readonly ask: () => Promise<Answer<RankingView>>,
+    private readonly ask: (mode: GameMode) => Promise<Answer<RankingView>>,
     private readonly paint: PaintPortrait,
   ) {
     super('Leaderboard', 'dialog--board');
-    const choice = (side: Side): HTMLInputElement => h('input', { type: 'radio', name: 'board', value: side, onchange: () => this.turnTo(side) });
-    this.choices = { everyone: choice('everyone'), browser: choice('browser') };
+    this.modes = {
+      duel: h('input', { type: 'radio', name: 'board-mode', value: 'duel', onchange: () => this.turnTo(this.side, 'duel') }),
+      squad: h('input', { type: 'radio', name: 'board-mode', value: 'squad', onchange: () => this.turnTo(this.side, 'squad') }),
+    };
+    this.sides = {
+      everyone: h('input', { type: 'radio', name: 'board', value: 'everyone', onchange: () => this.turnTo('everyone', this.mode) }),
+      browser: h('input', { type: 'radio', name: 'board', value: 'browser', onchange: () => this.turnTo('browser', this.mode) }),
+    };
     this.head.append(
       h(
         'div',
-        { class: 'segments board__sides', attrs: { role: 'radiogroup', 'aria-label': 'Whose scores' } },
-        ...(['everyone', 'browser'] as const).map((side) => h('label', {}, this.choices[side], h('span', {}, SIDES[side]))),
+        { class: 'board__choice' },
+        h('div', { class: 'segments', attrs: { role: 'radiogroup', 'aria-label': 'Mode' } }, ...(['duel', 'squad'] as const).map((mode) => h('label', {}, this.modes[mode], h('span', {}, BOARDS[mode])))),
+        h('div', { class: 'segments', attrs: { role: 'radiogroup', 'aria-label': 'Whose scores' } }, ...(['everyone', 'browser'] as const).map((side) => h('label', {}, this.sides[side], h('span', {}, SIDES[side])))),
       ),
     );
     this.body.append(this.empty, this.table, this.note);
@@ -69,16 +80,18 @@ export class Leaderboard extends Dialog {
     });
   }
 
-  openAt(side: Side): void {
+  openAt(mode: GameMode): void {
     this.open();
-    this.choices[side].checked = true;
-    this.turnTo(side);
-    this.body.scrollTop = 0;
+    this.sides.everyone.checked = true;
+    this.modes[mode].checked = true;
+    this.turnTo('everyone', mode);
   }
 
-  private turnTo(side: Side): void {
+  private turnTo(side: Side, mode: GameMode): void {
     this.side = side;
+    this.mode = mode;
     this.fill();
+    this.body.scrollTop = 0;
     if (side === 'everyone') void this.refresh();
     else clearTimeout(this.timer);
   }
@@ -88,20 +101,27 @@ export class Leaderboard extends Dialog {
     clearTimeout(this.timer);
     if (this.isAsking) return;
     this.isAsking = true;
-    const answer = await this.ask();
+    const { mode } = this;
+    const answer = await this.ask(mode);
     this.isAsking = false;
-    if (answer.ok) this.view = answer.data;
+    if (answer.ok) this.views.set(mode, answer.data);
     // Whoever asks too often already has the latest list.
     this.isCutOff = !answer.ok && answer.error !== 'rate-limited';
     if (!this.isOpen || this.side !== 'everyone') return;
     this.fill();
+    if (mode !== this.mode) {
+      // Turned to the other list while this one was on its way.
+      void this.refresh();
+      return;
+    }
     this.timer = setTimeout(() => void this.refresh(), answer.ok && answer.data.isComplete ? REFRESH_MS : RETRY_MS);
   }
 
   private fill(): void {
-    const { side, view, isCutOff, accounts } = this;
-    const board = side === 'browser' ? accounts.board : [];
-    const shown = JSON.stringify([side, side === 'browser' ? board : view, isCutOff]);
+    const { side, mode, isCutOff, accounts } = this;
+    const view = this.views.get(mode) ?? null;
+    const board = side === 'browser' ? accounts.board(mode) : [];
+    const shown = JSON.stringify([side, mode, side === 'browser' ? board : view, isCutOff]);
     if (shown === this.shown) return;
     this.shown = shown;
     if (side === 'browser') this.fillWithBrowser(board);
@@ -116,10 +136,10 @@ export class Leaderboard extends Dialog {
         kind === 'account'
           ? h('button', { class: 'board__switch', type: 'button', onclick: () => this.accounts.switchTo(id!) }, `Play as ${name}`)
           : h('span', { class: `board__who board__who--${kind}` }, WHO[kind]);
-      return this.row({ ...line, rank: i + 1 }, isOurs, kind === 'me', who);
+      return this.row({ ...line, isBot: kind === 'bot', rank: i + 1 }, isOurs, kind === 'me', who);
     });
-    this.show(rows, [], 'Nobody has finished a match here yet. Play one, and you are number one.');
-    setText(this.note, 'Every match in this browser, also those against bots. Only you can see this list.');
+    this.show(rows, [], `Nobody has finished a match with ${BOARDS[this.mode]} here yet. Play one, and you are number one.`);
+    setText(this.note, 'What was played in this browser. Only you can see this list.');
     show(this.place, false);
   }
 
@@ -131,12 +151,12 @@ export class Leaderboard extends Dialog {
     };
     const { top = [], me = null, total = 0, isKept = true, isComplete = false } = view ?? {};
     const waiting = isCutOff ? 'There is no connection to the game server right now. The list comes as soon as it is back.' : 'Loading the leaderboard.';
-    this.show(top.map(row), me && me.rank > top.length ? [row(me)] : [], isComplete ? 'Nobody has finished a match online yet. Play one, and you are number one.' : waiting);
+    this.show(top.map(row), me && me.rank > top.length ? [row(me)] : [], isComplete ? `Nobody has finished a match with ${BOARDS[this.mode]} yet. Play one, and you are number one.` : waiting);
     setText(
       this.note,
-      `Only online matches against other people count here, and everyone can see this list.${isKept ? '' : ' It starts over whenever the game server restarts.'}${isComplete || top.length === 0 ? '' : ' Older results are still on their way.'}`,
+      `Everyone can see this list. Matches against other players/bots count too, and the players/bots have their own places on it.${isKept ? '' : ' It starts over whenever the game server restarts.'}${isComplete || top.length === 0 ? '' : ' Older results are still on their way.'}`,
     );
-    const place = me ? `You are number ${points(me.rank)} of ${points(total)}.` : 'Finish a match online, and you are on this list.';
+    const place = me ? `You are number ${points(me.rank)} of ${points(total)}.` : `Finish a match with ${BOARDS[this.mode]}, and you are on this list.`;
     setText(this.place, isCutOff ? 'No connection. This is how it was before.' : place);
     show(this.place, top.length > 0);
   }
@@ -151,7 +171,6 @@ export class Leaderboard extends Dialog {
 
   private row({ rank, name, character, best, wins, matches }: Profile & Omit<RankingLine, 'name' | 'character'>, isBlue: boolean, isMe: boolean, who: HTMLElement): HTMLElement {
     const face = portraitCanvas('board__face');
-    // Whoever plays here is blue, just like in a match against a bot.
     this.paint(face, character, isBlue ? 0 : 1);
     return h(
       'tr',

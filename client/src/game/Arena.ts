@@ -14,12 +14,17 @@ import {
   type BufferAttribute,
   type BufferGeometry,
   type Material,
+  type Object3D,
 } from 'three';
-import { Cell, GRID_COLS, GRID_ROWS, type MapData } from '@bomberwaks/shared';
+import { Cell, MODES, PLACES, type MapData, type PlaceId, type PlayerSlot } from '@bomberwaks/shared';
 import { crateTexture, floorTexture, padTexture, spawnTexture, stoneTexture } from '../assets/textures';
 import { atlas, block, chamferBox, merge, paint, place, solid } from './kit';
-import { LAYER, TEAM, WORLD, tileX, tileZ } from './palette';
+import { LAYER, TEAM, WORLD, arena, tileX, tileZ } from './palette';
+import { LOOKS, type Look } from './places';
+import { Specials } from './Specials';
 
+/** A light touch of each player's colour, for the floor. */
+const GLOW: Readonly<Record<PlayerSlot, number>> = { 0: 0xa9c2f2, 1: 0xffb596, 2: 0xb4e2a8, 3: 0xeab4ee };
 const HIDDEN = new Matrix4().makeScale(0, 0, 0);
 const UP = new Vector3(0, 1, 0);
 
@@ -29,14 +34,26 @@ const jitter = (index: number, salt: number): number => {
   return value - Math.floor(value);
 };
 
-function wallGeometry(): BufferGeometry {
-  return merge([
-    block({ size: [0.98, 0.18, 0.98], color: WORLD.stoneDark, at: [0, 0.09, 0], shade: 0.35 }),
-    block({ size: [0.86, 0.44, 0.86], color: WORLD.stone, at: [0, 0.38, 0], shade: 0.35 }),
-    block({ size: [0.99, 0.17, 0.99], color: WORLD.stoneLight, at: [0, 0.67, 0], bevel: 0.05 }),
-    block({ size: [0.68, 0.05, 0.68], color: WORLD.glaze, at: [0, 0.765, 0], bevel: 0.02 }),
-    solid(new ConeGeometry(0.25, 0.15, 4), WORLD.brass, { at: [0, 0.86, 0], rotate: [0, Math.PI / 4, 0] }),
-  ]);
+function wallGeometry({ wall, wallDark, wallLight, top, stud, snowy }: Look['arena']): BufferGeometry {
+  const parts = [
+    block({ size: [0.98, 0.18, 0.98], color: wallDark, at: [0, 0.09, 0], shade: 0.35 }),
+    block({ size: [0.86, 0.44, 0.86], color: wall, at: [0, 0.38, 0], shade: 0.35 }),
+    block({ size: [0.99, 0.17, 0.99], color: wallLight, at: [0, 0.67, 0], bevel: 0.05 }),
+  ];
+  if (snowy) {
+    // A thick layer of snow, with a piece of ice that sticks out.
+    parts.push(
+      block({ size: [0.9, 0.16, 0.9], color: top, at: [0, 0.8, 0], bevel: 0.07, shade: 0.1 }),
+      solid(new ConeGeometry(0.16, 0.3, 5), stud, { at: [0.1, 0.96, 0.05], rotate: [0.15, 0.4, -0.12], shade: 0.2 }),
+      solid(new ConeGeometry(0.1, 0.2, 5), stud, { at: [-0.12, 0.92, -0.08], rotate: [-0.2, 0, 0.25], shade: 0.2 }),
+    );
+  } else {
+    parts.push(
+      block({ size: [0.68, 0.05, 0.68], color: top, at: [0, 0.765, 0], bevel: 0.02 }),
+      solid(new ConeGeometry(0.25, 0.15, 4), stud, { at: [0, 0.86, 0], rotate: [0, Math.PI / 4, 0] }),
+    );
+  }
+  return merge(parts);
 }
 
 function crateGeometry(): BufferGeometry {
@@ -82,17 +99,21 @@ export class Arena {
   /** Crates that are gone, and where they stood. */
   private readonly broken = new Map<number, { slot: number; matrix: Matrix4 }>();
   private readonly pads: Mesh[] = [];
+  /** The walls of each place that has been shown. */
+  private readonly blocks = new Map<PlaceId, BufferGeometry>();
+  /** Floor, parapet and the coloured corners, for each place and size of arena that has been shown. */
+  private readonly grounds = new Map<string, Object3D>();
+  private readonly stoneMaterial = new MeshLambertMaterial({ map: stoneTexture(), vertexColors: true });
   private readonly padMaterial: MeshBasicMaterial;
+  private readonly specials = new Specials();
+  /** What lies on the starting tile of each player. */
+  private readonly inlays = ([0, 1, 2, 3] as const).map(() => new MeshLambertMaterial({ transparent: true, polygonOffset: true, polygonOffsetFactor: -2 }));
 
   constructor() {
-    const stone = stoneTexture();
-    const stoneMaterial = new MeshLambertMaterial({ map: stone, vertexColors: true });
-    const tiles = GRID_COLS * GRID_ROWS;
-
-    this.addFloor();
-    this.addParapet(stoneMaterial);
-
-    this.walls = new InstancedMesh(wallGeometry(), stoneMaterial, tiles);
+    this.group.add(this.specials.group);
+    this.showFaces([]);
+    const tiles = Math.max(...Object.values(MODES).map(({ cols, rows }) => cols * rows));
+    this.walls = new InstancedMesh(this.blocksOf(PLACES[0]), this.stoneMaterial, tiles);
     const crateMaterial = new MeshLambertMaterial({ map: crateTexture(), vertexColors: true });
     this.crates = new InstancedMesh(crateGeometry(), crateMaterial, tiles);
     for (const mesh of [this.walls, this.crates]) {
@@ -100,22 +121,6 @@ export class Arena {
       mesh.frustumCulled = false;
       mesh.renderOrder = LAYER.blocks;
       this.group.add(mesh);
-    }
-
-    for (const slot of [0, 1] as const) {
-      const team = TEAM[slot];
-      const hex = (value: number) => `#${value.toString(16).padStart(6, '0')}`;
-      const inlay = decal(
-        0.86,
-        new MeshLambertMaterial({
-          map: spawnTexture(hex(team.main), hex(team.deep)),
-          transparent: true,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-        }),
-      );
-      inlay.position.set(tileX(slot === 0 ? 0 : GRID_COLS - 1), 0.004, tileZ(slot === 0 ? GRID_ROWS - 1 : 0));
-      this.group.add(inlay);
     }
 
     this.padMaterial = new MeshBasicMaterial({
@@ -126,7 +131,11 @@ export class Arena {
     });
   }
 
+  /** `arena` in the palette has to have the size of the map already. */
   load(map: MapData): void {
+    this.showGround(map);
+    this.specials.load(map);
+    this.walls.geometry = this.blocksOf(map.place);
     const matrix = new Matrix4();
     const position = new Vector3();
     const rotation = new Quaternion();
@@ -172,6 +181,17 @@ export class Arena {
     }
   }
 
+  /** Puts the face of everyone's character on the tile where they start. Whoever has none gets the game's emblem. */
+  showFaces(faces: readonly CanvasImageSource[]): void {
+    const hex = (value: number) => `#${value.toString(16).padStart(6, '0')}`;
+    this.inlays.forEach((material, slot) => {
+      const team = TEAM[slot as PlayerSlot];
+      material.map?.dispose();
+      material.map = spawnTexture(hex(team.main), hex(team.deep), faces[slot] ?? null);
+      material.needsUpdate = true;
+    });
+  }
+
   /** Removes a crate. Returns false if there was none on that tile. */
   breakCrate(index: number): boolean {
     const slot = this.crateSlots.get(index);
@@ -196,19 +216,46 @@ export class Arena {
   }
 
   update(time: number): void {
+    this.specials.update(time);
     this.padMaterial.color.setScalar(0.85 + Math.sin(time * 2.4) * 0.15);
     for (const pad of this.pads) pad.rotation.y = time * 0.25;
   }
 
-  private addFloor(): void {
+  private blocksOf(place: PlaceId): BufferGeometry {
+    const geometry = this.blocks.get(place) ?? wallGeometry(LOOKS[place].arena);
+    this.blocks.set(place, geometry);
+    return geometry;
+  }
+
+  private showGround({ cols, rows, spawns, place }: MapData): void {
+    const wanted = `${place} ${cols}x${rows}`;
+    if (!this.grounds.has(wanted)) {
+      const look = LOOKS[place].arena;
+      const ground = new Group();
+      ground.add(...this.floor(spawns, look), this.parapet(look), ...spawns.map(({ col, row }, slot) => this.corner(col, row, slot as PlayerSlot)));
+      this.grounds.set(wanted, ground);
+      this.group.add(ground);
+    }
+    for (const [key, ground] of this.grounds) ground.visible = key === wanted;
+  }
+
+  /** The tile where someone starts. */
+  private corner(col: number, row: number, slot: PlayerSlot): Mesh {
+    const inlay = decal(0.94, this.inlays[slot]!);
+    inlay.position.set(tileX(col), 0.004, tileZ(row));
+    return inlay;
+  }
+
+  private floor(spawns: MapData['spawns'], { tileLight, tileDark, slab: base }: Look['arena']): Object3D[] {
+    const { cols, rows } = arena;
     const slab = new Mesh(
-      chamferBox(GRID_COLS + 1.7, 0.7, GRID_ROWS + 1.7, 0.08),
-      new MeshLambertMaterial({ color: 0x6d5a56 }),
+      chamferBox(cols + 1.7, 0.7, rows + 1.7, 0.08),
+      new MeshLambertMaterial({ color: base }),
     );
     slab.position.y = -0.42;
     slab.receiveShadow = true;
     slab.renderOrder = LAYER.ground;
-    this.group.add(slab);
+    const parts: Object3D[] = [slab];
 
     const geometry = chamferBox(0.97, 0.2, 0.97, 0.03);
     const matrix = new Matrix4();
@@ -216,61 +263,65 @@ export class Arena {
     const side = new Color();
     for (const ornate of [false, true]) {
       const material = new MeshLambertMaterial({ map: floorTexture(ornate) });
-      const mesh = new InstancedMesh(geometry, material, GRID_COLS * GRID_ROWS);
+      const mesh = new InstancedMesh(geometry, material, cols * rows);
       let count = 0;
-      for (let row = 0; row < GRID_ROWS; row++) {
-        for (let col = 0; col < GRID_COLS; col++) {
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
           const light = (col + row) % 2 === 0;
           if (light !== ornate) continue;
           mesh.setMatrixAt(count, matrix.makeTranslation(tileX(col), -0.1, tileZ(row)));
-          tint.setHex(light ? WORLD.tileLight : WORLD.tileDark);
-          // The floor turns slightly blue towards Player 1 and red towards Player 2.
-          const lean = (tileX(col) / 6 - tileZ(row) / 5) / 2;
-          side.setHex(lean < 0 ? 0xa9c2f2 : 0xffb596);
-          tint.lerp(side, Math.pow(Math.abs(lean), 1.6) * 0.42);
-          tint.multiplyScalar(0.95 + jitter(row * GRID_COLS + col, 5) * 0.08);
+          tint.setHex(light ? tileLight : tileDark);
+          // The floor takes on a little of the colour of each corner.
+          spawns.forEach((spawn, slot) => {
+            const lean = ((tileX(col) * tileX(spawn.col)) / tileX(0) ** 2 + (tileZ(row) * tileZ(spawn.row)) / tileZ(0) ** 2) / 2;
+            if (lean > 0) tint.lerp(side.setHex(GLOW[slot as PlayerSlot]), Math.pow(lean, 1.6) * 0.42);
+          });
+          tint.multiplyScalar(0.95 + jitter(row * cols + col, 5) * 0.08);
           mesh.setColorAt(count++, tint);
         }
       }
       mesh.count = count;
       mesh.receiveShadow = true;
       mesh.renderOrder = LAYER.floor;
-      this.group.add(mesh);
+      parts.push(mesh);
     }
+    return parts;
   }
 
-  private addParapet(material: MeshLambertMaterial): void {
-    const [halfX, halfZ] = [GRID_COLS / 2 + 0.34, GRID_ROWS / 2 + 0.34];
+  private parapet({ wall, wallLight, top, stud, snowy }: Look['arena']): Mesh {
+    const { cols, rows } = arena;
+    const [halfX, halfZ] = [cols / 2 + 0.34, rows / 2 + 0.34];
     const low: BufferGeometry[] = [];
     const rail = (length: number, x: number, z: number, turned: boolean) => {
       const rotate: [number, number, number] = [0, turned ? Math.PI / 2 : 0, 0];
       low.push(
-        block({ size: [length, 0.3, 0.42], color: WORLD.stone, at: [x, 0.12, z], rotate, shade: 0.3 }),
-        block({ size: [length + 0.02, 0.1, 0.52], color: WORLD.stoneLight, at: [x, 0.31, z], rotate }),
+        block({ size: [length, 0.3, 0.42], color: wall, at: [x, 0.12, z], rotate, shade: 0.3 }),
+        block({ size: [length + 0.02, 0.1, 0.52], color: snowy ? top : wallLight, at: [x, 0.31, z], rotate }),
       );
     };
-    for (let i = 0; i < GRID_COLS; i++) {
+    for (let i = 0; i < cols; i++) {
       rail(0.97, tileX(i), -halfZ, false);
       rail(0.97, tileX(i), halfZ, false);
     }
-    for (let i = 0; i < GRID_ROWS; i++) {
+    for (let i = 0; i < rows; i++) {
       rail(0.97, -halfX, tileZ(i), true);
       rail(0.97, halfX, tileZ(i), true);
     }
 
     const posts: [number, number][] = [];
-    for (const x of [-halfX, -2, 2, halfX]) posts.push([x, -halfZ], [x, halfZ]);
-    for (const z of [-1.5, 1.5]) posts.push([-halfX, z], [halfX, z]);
+    const [thirdX, thirdZ] = [Math.round(cols / 6), Math.round(rows / 6) - 0.5];
+    for (const x of [-halfX, -thirdX, thirdX, halfX]) posts.push([x, -halfZ], [x, halfZ]);
+    for (const z of [-thirdZ, thirdZ]) posts.push([-halfX, z], [halfX, z]);
     for (const [x, z] of posts) {
       low.push(
-        block({ size: [0.62, 0.52, 0.62], color: WORLD.stone, at: [x, 0.22, z], shade: 0.35 }),
-        block({ size: [0.72, 0.12, 0.72], color: WORLD.stoneLight, at: [x, 0.53, z] }),
-        solid(new CylinderGeometry(0.13, 0.2, 0.12, 8), WORLD.brass, { at: [x, 0.64, z] }),
+        block({ size: [0.62, 0.52, 0.62], color: wall, at: [x, 0.22, z], shade: 0.35 }),
+        block({ size: [0.72, 0.12, 0.72], color: snowy ? top : wallLight, at: [x, 0.53, z] }),
+        solid(new CylinderGeometry(0.13, 0.2, 0.12, 8), stud, { at: [x, 0.64, z] }),
       );
     }
-    const parapet = new Mesh(merge(low), material);
+    const parapet = new Mesh(merge(low), this.stoneMaterial);
     parapet.castShadow = parapet.receiveShadow = true;
     parapet.renderOrder = LAYER.blocks;
-    this.group.add(parapet);
+    return parapet;
   }
 }

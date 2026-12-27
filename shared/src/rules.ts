@@ -46,6 +46,9 @@ export interface GameRules {
   sprintBonus: number;
   /** The share of their speed that is left to a player who has been slowed down. */
   slowFactor: number;
+  /** What ice and water make of the speed of everyone on them. */
+  iceFactor: number;
+  waterFactor: number;
   /** How much of its fuse a bomb has left after it was thrown. */
   tossFuseMs: number;
   /** How long the fire of a dragon burns. For that of a bomb, it is `blastMs`. */
@@ -58,8 +61,8 @@ export interface GameRules {
   countdownMs: number;
   matchMs: number;
   /**
-   * After the first elimination, blasts that are already burning may still catch
-   * the other player for this long. If they do, the match is a draw.
+   * Once only one player is left, blasts that are already burning may still catch
+   * them for this long. If they do, the match is a draw.
    */
   drawWindowMs: number;
 }
@@ -103,7 +106,7 @@ export const DEFAULT_RULES: Readonly<GameRules> = {
     rhino: { cooldownMs: 6_000, activeMs: 400, reach: 4 },
     /** Nothing can hurt it. */
     cat: { cooldownMs: 35_000, activeMs: 1000, reach: 0 },
-    /** The opponent walks slowly. */
+    /** Every opponent nearby walks slowly. */
     panda: { cooldownMs: 14_000, activeMs: 3500, reach: 6 },
     /** Throws a bomb ahead, over anything. */
     gorilla: { cooldownMs: 18_000, activeMs: 0, reach: 4 },
@@ -111,6 +114,8 @@ export const DEFAULT_RULES: Readonly<GameRules> = {
   firstAbilityMs: 5000,
   sprintBonus: 2.2,
   slowFactor: 0.45,
+  iceFactor: 1.5,
+  waterFactor: 0.7,
   tossFuseMs: 1800,
   breathMs: 2500,
 

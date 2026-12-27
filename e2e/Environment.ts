@@ -23,6 +23,8 @@ const SITES: [address: string, directory: string][] = [
 ];
 /** Only exists inside the test browsers, which are told where to find it. */
 const GAME_SERVER = 'game-server.test';
+/** The menu of the tested page leads here, whichever addresses client/src/links.ts has. */
+export const LINKS = { x: 'https://x.example/bomberwaks', telegram: 'https://telegram.example/bomberwaks' };
 const VERCEL = JSON.parse(readFileSync(join(ROOT, 'vercel.json'), 'utf8')) as { headers: { source: string; headers: { key: string; value: string }[] }[] };
 /** How long a match waits for a missing player in these tests. The real default is 20. */
 export const GRACE_SECONDS = 6;
@@ -143,7 +145,9 @@ export class Environment {
     execSync('npm run build:server', { cwd: ROOT, stdio: 'pipe' });
     for (const [address, outDir] of SITES.slice(0, 2)) {
       process.env.VITE_SERVER_URL = address === ALONE ? '' : `http://${GAME_SERVER}`;
-      await build({ root: join(ROOT, 'client'), logLevel: 'error', build: { outDir, emptyOutDir: true } });
+      const links = `export const LINKS = ${JSON.stringify(address === ALONE ? { x: '', telegram: '' } : LINKS)}`;
+      const plugins = [{ name: 'test-links', load: (id: string) => (id.endsWith('/client/src/links.ts') ? links : null) }];
+      await build({ root: join(ROOT, 'client'), logLevel: 'error', plugins, build: { outDir, emptyOutDir: true } });
     }
 
     // Like Vercel: only files, with the headers from vercel.json, and never the game server.
@@ -168,7 +172,7 @@ export class Environment {
   }
 
   /** Starts a game server, and returns its port. All of them share one database. */
-  async startServer(): Promise<number> {
+  async startServer(settings: Record<string, string> = {}): Promise<number> {
     const probe = createServer();
     const port = await listen(probe);
     await new Promise((done) => probe.close(done));
@@ -182,6 +186,7 @@ export class Environment {
         RECONNECT_GRACE_SECONDS: String(GRACE_SECONDS),
         UPSTASH_REDIS_REST_URL: this.database.url,
         UPSTASH_REDIS_REST_TOKEN: this.database.token,
+        ...settings,
       },
     });
     this.games.push(game);

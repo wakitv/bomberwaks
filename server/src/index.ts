@@ -2,11 +2,12 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import express from 'express';
 import { PROTOCOL_VERSION } from '@bomberwaks/shared';
+import { BotRoster } from './bot/BotRoster';
 import { loadConfig } from './config';
+import { Leaderboards } from './Leaderboards';
 import { log } from './logger';
-import { Ranking } from './Ranking';
 import { SocketServer } from './SocketServer';
-import { UpstashStore } from './UpstashStore';
+import { botStore, rankingStore } from './UpstashStore';
 
 // Settings for this computer. A host such as Render provides its own.
 if (existsSync('.env')) process.loadEnvFile('.env');
@@ -16,15 +17,16 @@ const app = express();
 app.disable('x-powered-by');
 const http = createServer(app);
 const { database } = config;
-if (!database) log.info('no database is set, so the leaderboard starts over whenever this server does');
-const ranking = new Ranking(database && new UpstashStore(database.url, database.token));
-const game = new SocketServer(http, config, ranking);
+if (!database) log.info('no database is set, so the leaderboards and the bots start over whenever this server does');
+const leaderboards = new Leaderboards((mode) => database && rankingStore(database, mode));
+const roster = new BotRoster(database && botStore(database));
+const game = new SocketServer(http, config, leaderboards, roster);
 
 app.get('/health', (_request, response) => {
   response
     .set('Cache-Control', 'no-store')
     .set('Access-Control-Allow-Origin', '*')
-    .json({ status: 'ok', protocol: PROTOCOL_VERSION, uptimeSeconds: Math.round(process.uptime()), leaderboard: ranking.state, ...game.stats });
+    .json({ status: 'ok', protocol: PROTOCOL_VERSION, uptimeSeconds: Math.round(process.uptime()), leaderboard: leaderboards.state, bots: roster.size, ...game.stats });
 });
 app.get('/', (_request, response) => {
   response.type('text').send('The Bomberwaks game server is running. Open the game page to play.');
@@ -52,7 +54,7 @@ async function shutDown(signal: string): Promise<void> {
   // Leave even if a connection refuses to close.
   setTimeout(() => process.exit(1), 8000).unref();
   await game.close();
-  await ranking.close();
+  await Promise.all([leaderboards.close(), roster.close()]);
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutDown('SIGTERM'));

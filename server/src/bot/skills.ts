@@ -1,4 +1,5 @@
-export type Level = 'easy' | 'normal' | 'hard';
+/** Everyone in the game meets the normal one. The hard one is there to try out the rules. */
+export type Level = 'normal' | 'hard';
 
 /**
  * How well a bot plays. Every bot follows the rules of the game, walks as fast as
@@ -7,7 +8,7 @@ export type Level = 'easy' | 'normal' | 'hard';
 export interface Skill {
   /** Time between two decisions, in milliseconds. */
   thinkMs: number;
-  /** How long it takes to notice a bomb of the opponent, in milliseconds. */
+  /** How long it takes to notice a bomb of someone else, in milliseconds. */
   reactionMs: number;
   /** The longest rest after placing a bomb and getting to safety, in milliseconds. */
   restMs: number;
@@ -30,19 +31,6 @@ export interface Skill {
 }
 
 export const SKILLS: Readonly<Record<Level, Skill>> = {
-  easy: {
-    thinkMs: 420,
-    reactionMs: 800,
-    restMs: 2400,
-    care: 60,
-    seesChains: false,
-    aggression: 0.35,
-    setsTraps: false,
-    avoidsTraps: false,
-    error: 0.5,
-    careless: 0.05,
-    wit: 0.12,
-  },
   normal: {
     thinkMs: 230,
     reactionMs: 380,

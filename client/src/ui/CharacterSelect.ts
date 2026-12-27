@@ -53,7 +53,7 @@ export class CharacterSelect {
     this.element = h('main', { class: 'choose screen' }, this.panel);
   }
 
-  /** `slot` is the place in the room, because everyone wears the colour of their side. */
+  /** `slot` is the place in the room, because everyone wears the colour of their place. */
   update(picked: CharacterId, slot: PlayerSlot): void {
     this.panel.dataset.slot = String(slot);
     for (const { id, input, face } of this.tiles) {

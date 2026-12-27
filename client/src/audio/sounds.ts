@@ -14,6 +14,8 @@ export type SoundName =
   | 'dodge'
   | 'beat'
   | 'toss'
+  | 'tunnel'
+  | 'splash'
   | 'tick'
   | 'explosion'
   | 'starburst'

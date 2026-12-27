@@ -1,5 +1,4 @@
-import { GRID_COLS, GRID_ROWS } from './constants';
-import { Cell, Dir, type BlastState, type GridPos, type MapData } from './types';
+import { Cell, Dir, Ground, type BlastState, type GridPos, type GridSize, type MapData } from './types';
 
 export const DIR_DELTA: Record<Dir, { dx: number; dy: number }> = {
   [Dir.None]: { dx: 0, dy: 0 },
@@ -19,18 +18,44 @@ export const CORNER_DELTAS = [
   { dx: 1, dy: 1 },
 ] as const;
 
-export function cellIndex(col: number, row: number, cols: number = GRID_COLS): number {
+export function cellIndex(col: number, row: number, { cols }: Pick<GridSize, 'cols'>): number {
   return row * cols + col;
 }
 
-export function inBounds(col: number, row: number, cols: number = GRID_COLS, rows: number = GRID_ROWS): boolean {
+export function tileOfIndex(index: number, { cols }: Pick<GridSize, 'cols'>): GridPos {
+  return { col: index % cols, row: Math.floor(index / cols) };
+}
+
+export function inBounds(col: number, row: number, { cols, rows }: GridSize): boolean {
   return col >= 0 && row >= 0 && col < cols && row < rows;
 }
 
 /** Tiles outside the arena read as walls. */
 export function cellAt(map: Pick<MapData, 'cells' | 'cols' | 'rows'>, col: number, row: number): Cell {
-  if (!inBounds(col, row, map.cols, map.rows)) return Cell.Wall;
-  return map.cells[cellIndex(col, row, map.cols)]!;
+  if (!inBounds(col, row, map)) return Cell.Wall;
+  return map.cells[cellIndex(col, row, map)]!;
+}
+
+/** What never changes during a match. */
+export interface Terrain {
+  /** For a tile right outside of the arena: the one at the other end of the tunnel, if there is a tunnel. */
+  passage(col: number, row: number): GridPos | null;
+  groundAt(col: number, row: number): Ground;
+  isWater(col: number, row: number): boolean;
+}
+
+export function terrainOf(map: Pick<MapData, 'cols' | 'rows' | 'ground' | 'tunnels'>): Terrain {
+  const { cols, rows, ground, tunnels } = map;
+  const groundAt = (col: number, row: number): Ground => (inBounds(col, row, map) ? ground[cellIndex(col, row, map)]! : Ground.Plain);
+  return {
+    passage: (col, row) => {
+      if ((col === -1 || col === cols) && tunnels.rows.includes(row)) return { col: col < 0 ? cols - 1 : 0, row };
+      if ((row === -1 || row === rows) && tunnels.cols.includes(col)) return { col, row: row < 0 ? rows - 1 : 0 };
+      return null;
+    },
+    groundAt,
+    isWater: (col, row) => groundAt(col, row) === Ground.Water,
+  };
 }
 
 export type BlastPart = 'core' | 'arm' | 'tip' | 'corner';

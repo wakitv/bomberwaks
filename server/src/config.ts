@@ -22,9 +22,13 @@ export interface ServerConfig {
   resumeMs: number;
   /** A lobby nobody touches for this long is closed. */
   roomIdleMs: number;
+  /** How long a quick match looks for people before it offers bots, and before they come anyway. */
+  botOfferMs: number;
+  botFillMs: number;
   forfeitRule: ForfeitRule;
-  /** The database of the leaderboard. Without one, the server forgets it when it stops. */
+  /** The database of the leaderboards. Without one, the server forgets them when it stops. */
   database: { url: string; token: string } | null;
+  /** Of a duel. A squad plays longer. */
   rules: GameRules;
 }
 
@@ -83,6 +87,7 @@ export function loadConfig(env: Env): ServerConfig {
   if (forfeitRule !== 'opponent-wins' && forfeitRule !== 'draw') {
     throw new Error(`FORFEIT_RULE must be "opponent-wins" or "draw", but it is "${forfeitRule}"`);
   }
+  const offerSeconds = number(env, 'BOT_OFFER_SECONDS', 15, 1, 600);
   const graceMs = number(env, 'RECONNECT_GRACE_SECONDS', 20, 1, 120) * 1000;
   return {
     port: number(env, 'PORT', 3001, 0, 65535),
@@ -97,6 +102,9 @@ export function loadConfig(env: Env): ServerConfig {
     stallMs: 1200,
     resumeMs: 3000,
     roomIdleMs: number(env, 'ROOM_IDLE_MINUTES', 10, 1, 1440) * 60_000,
+    botOfferMs: offerSeconds * 1000,
+    // Not a moment after a whole minute, but a little before.
+    botFillMs: Math.max(offerSeconds, number(env, 'BOT_FILL_SECONDS', 30, 1, 600)) * 1000,
     forfeitRule,
     database: parseDatabase(env),
     rules: {

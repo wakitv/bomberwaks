@@ -1,5 +1,5 @@
 import { CanvasTexture, DoubleSide, Group, Mesh, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace } from 'three';
-import { ARM_DIRS, DIR_DELTA, blastCells, type AbilityRules, type BlastState, type CharacterId, type Dir, type GridPos, type Pair, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { ARM_DIRS, DIR_DELTA, blastCells, slotsOf, type AbilityRules, type BlastState, type CharacterId, type Dir, type GridPos, type PerPlayer, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
 import type { SoundName } from '../audio/sounds';
 import type { FollowCamera } from '../camera/FollowCamera';
 import type { Fire } from './Fire';
@@ -8,14 +8,14 @@ import { Shape, type Effects } from './Particles';
 import type { PlayerFrame, PlayerView } from './PlayerView';
 import type { PowerUpFactory } from './PowerUpView';
 import { Waves } from './Waves';
-import { POWER_UP_COLOR, TEAM, tileX, tileZ } from './palette';
+import { POWER_UP_COLOR, TEAM, arena, tileX, tileZ } from './palette';
 
 export interface SoundPlayer {
   play(name: SoundName, options?: { pan?: number; volume?: number }): void;
 }
 
 /** What the ears should know about a place in the arena. */
-export const panOf = (x: number): number => (x / 6.5) * 0.45;
+export const panOf = (x: number): number => (x / (arena.cols / 2)) * 0.45;
 
 const between = (min: number, max: number): number => min + Math.random() * (max - min);
 
@@ -39,8 +39,8 @@ const GREEN = 0x21c55d;
 const CYAN = 0x0fb5e0;
 const VIOLET = 0x8b45f5;
 const ORANGE = 0xff7a1a;
-/** The most tiles two dragons can threaten at once. */
-const MARKS = 12;
+/** The most tiles four dragons can threaten at once. */
+const MARKS = 24;
 /** Seconds between two flames on the same tile, where a dragon has breathed. */
 const FLICKER = 0.075;
 /** A flame needs this long to go out, in milliseconds, so the last one appears earlier. */
@@ -76,7 +76,7 @@ function warningTexture(): CanvasTexture {
 
 /**
  * What the abilities look and sound like. Each one has to be recognized at a
- * glance, because the opponent has to react to it.
+ * glance, because everyone else has to react to it.
  */
 export class AbilityEffects {
   readonly group = new Group();
@@ -84,18 +84,18 @@ export class AbilityEffects {
   private readonly marks: Mesh[];
   private readonly markMaterial: MeshBasicMaterial;
   /** Seconds until the next particle of an effect that goes on for a while. */
-  private readonly due: Pair<number> = [0, 0];
+  private readonly due = [0, 0, 0, 0] as PerPlayer<number>;
   /** Seconds for which nothing can hurt a cat. */
-  private readonly charm: Pair<number> = [0, 0];
+  private readonly charm = [0, 0, 0, 0] as PerPlayer<number>;
   /** What a dog has just dug up, and for how many seconds everyone has seen it. */
-  private readonly treasures: Pair<{ token: Mesh; age: number } | null> = [null, null];
+  private readonly treasures = [null, null, null, null] as PerPlayer<{ token: Mesh; age: number } | null>;
   private nextFlame = 0;
   private time = 0;
 
   constructor(
     private readonly effects: Effects,
     private readonly fire: Fire,
-    private readonly players: Pair<PlayerView>,
+    private readonly players: PerPlayer<PlayerView>,
     private readonly powerUps: PowerUpFactory,
     private readonly camera: FollowCamera,
     private readonly sound: SoundPlayer,
@@ -117,7 +117,7 @@ export class AbilityEffects {
     this.charm.fill(0);
     this.due.fill(0);
     this.waves.clear();
-    for (const slot of [0, 1] as const) this.putAway(slot);
+    for (const slot of slotsOf(this.players)) this.putAway(slot);
     for (const mark of this.marks) mark.visible = false;
   }
 
@@ -182,6 +182,27 @@ export class AbilityEffects {
       this.waves.spread(x, z, rises ? [0.9, 0.1] : [0.2, 1.4], 0.45, GREEN);
     }
     this.sound.play('beam', { pan: panOf(to.x) });
+  }
+
+  /** Someone has walked into a tunnel and comes out of the other end. */
+  passTunnel(from: { x: number; z: number }, to: { x: number; z: number }): void {
+    const { light, smoke } = this.effects;
+    for (const { x, z } of [from, to]) {
+      for (let i = smoke.amount(7); i > 0; i--) {
+        smoke.emit({
+          at: { x: x + between(-0.25, 0.25), y: between(0.1, 0.8), z: z + between(-0.25, 0.25) },
+          velocity: { x: between(-0.9, 0.9), y: between(0.3, 1.2), z: between(-0.9, 0.9) },
+          drag: 2.2,
+          life: between(0.35, 0.6),
+          size: [0.35, 0.95],
+          color: [0xffffff, 0xb9a6ea],
+          opacity: 0.6,
+          shape: Shape.Puff,
+        });
+      }
+      light.emit({ at: { x, y: 0.5, z }, life: 0.35, size: [0.5, 2.2], color: [0xffffff, VIOLET], shape: Shape.Ring });
+    }
+    this.sound.play('tunnel', { pan: panOf(to.x), volume: 0.7 });
   }
 
   /** The lion has blown out these bombs. */
@@ -308,7 +329,7 @@ export class AbilityEffects {
       if (tile) mark.position.set(tileX(tile.col), mark.position.y, tileZ(tile.row));
     });
     this.waves.update(dt);
-    for (const slot of [0, 1] as const) {
+    for (const slot of slotsOf(frames)) {
       const treasure = this.treasures[slot];
       if (treasure) {
         const age = (treasure.age += dt);

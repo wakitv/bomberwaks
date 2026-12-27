@@ -12,9 +12,34 @@
   --vermilion-deep: #8a190e;
   --marigold: #f6b024;
   --pine: #14746c;
+  --jade: #157a37;
+  --jade-deep: #0a4a20;
+  --plum: #9a28b0;
+  --plum-deep: #54145f;
   --display: "Dela Gothic One", "Arial Black", sans-serif;
   --text: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
   color-scheme: light;
+}
+
+/* Each place has its colour, wherever a player shows up. */
+[data-slot="0"] {
+  --team: var(--cobalt);
+  --team-deep: var(--cobalt-deep);
+}
+
+[data-slot="1"] {
+  --team: var(--vermilion);
+  --team-deep: var(--vermilion-deep);
+}
+
+[data-slot="2"] {
+  --team: var(--jade);
+  --team-deep: var(--jade-deep);
+}
+
+[data-slot="3"] {
+  --team: var(--plum);
+  --team-deep: var(--plum-deep);
 }
 
 *,
@@ -467,6 +492,31 @@ body[data-screen="lobby"] :focus-visible {
   text-align: center;
 }
 
+/* The ways to X and Telegram, next to the loudspeaker. */
+.menu__links {
+  position: absolute;
+  top: max(14px, env(safe-area-inset-top));
+  right: calc(max(14px, env(safe-area-inset-right)) + 58px);
+  display: flex;
+  gap: 10px;
+}
+
+/* Large enough for a thumb, also on low screens, where other buttons are flatter. */
+.menu__links .menu__link {
+  width: 48px;
+  min-height: 48px;
+  font-size: 20px;
+}
+
+.menu__link--x {
+  color: #000;
+}
+
+.menu__link--telegram {
+  --face: #0088cc;
+  color: #fff;
+}
+
 .search__time {
   font: 400 44px/1 var(--display);
   text-align: center;
@@ -486,6 +536,32 @@ body[data-screen="lobby"] :focus-visible {
   height: 100%;
   background: repeating-linear-gradient(115deg, var(--marigold) 0 12px, var(--paper) 12px 24px);
   animation: slide 1s linear infinite;
+}
+
+/* The question whether bots may take the places of those who do not come. */
+.offer {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 18px;
+  background: #fffaf0;
+  border: 3px solid var(--ink);
+  border-radius: 12px;
+  text-align: center;
+  animation: rise 200ms ease-out;
+}
+
+.offer__title {
+  font: 400 21px/1.2 var(--display);
+}
+
+.offer__answers {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 10px;
+}
+
+.offer__answers .btn {
+  padding-inline: 8px;
 }
 
 /* ------------------------------------------------------------------ dialogs */
@@ -736,6 +812,18 @@ kbd {
   background: #7a33c4;
 }
 
+.token--tunnel {
+  background: #6a4fc0;
+}
+
+.token--water {
+  background: #1583c9;
+}
+
+.token--ice {
+  background: #2f7fb0;
+}
+
 .token--ability {
   background: var(--marigold);
   color: var(--ink);
@@ -923,15 +1011,22 @@ kbd {
   padding-top: 0;
 }
 
-/* Everyone, or this browser. In a line of its own, below the title and the button that closes the window. */
+/* The mode, and everyone or this browser. In a line of their own, below the title and the button that closes the window. */
 .dialog--board .dialog__head .btn--icon {
   order: 1;
 }
 
-.board__sides {
+.board__choice {
+  display: flex;
   flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   order: 2;
   font-weight: 700;
+}
+
+.board__choice .segments {
+  flex: 1 1 200px;
 }
 
 .board {
@@ -1125,7 +1220,6 @@ kbd {
 }
 
 .choose__panel {
-  --team: var(--cobalt);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 18px;
@@ -1135,10 +1229,6 @@ kbd {
   overflow: auto;
   scrollbar-width: none;
   pointer-events: auto;
-}
-
-.choose__panel[data-slot="1"] {
-  --team: var(--vermilion);
 }
 
 .choose__heading {
@@ -1306,8 +1396,6 @@ kbd {
 }
 
 .seat {
-  --team: var(--cobalt);
-  --team-deep: var(--cobalt-deep);
   display: flex;
   flex-direction: column;
   flex: 0 1 370px;
@@ -1317,9 +1405,13 @@ kbd {
   height: 100%;
 }
 
-.seat--1 {
-  --team: var(--vermilion);
-  --team-deep: var(--vermilion-deep);
+/* Four places need more than one row, or narrower ones. */
+.seats[data-places="4"] {
+  gap: 12px;
+}
+
+.seats[data-places="4"] .seat {
+  flex-basis: 260px;
 }
 
 .seat__head,
@@ -1477,7 +1569,7 @@ kbd {
   font-size: 16px;
 }
 
-/* Along the top: Player 1, the timer, Player 2. */
+/* Along the top: Player 1, the timer, Player 2. In a squad: we, the timer, everyone else. */
 .hud__bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -1485,8 +1577,20 @@ kbd {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 
+/* Only a squad has more than one player on a side. */
+.hud__side {
+  display: contents;
+}
+
+.hud__bar--squad .hud__side--right {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35em;
+  margin: 0.5em;
+}
+
 .panel {
-  --team: var(--cobalt);
   position: relative;
   display: flex;
   align-items: center;
@@ -1502,11 +1606,30 @@ kbd {
   line-height: 1.15;
 }
 
-.panel--1 {
-  --team: var(--vermilion);
+.panel--right {
   flex-direction: row-reverse;
   justify-self: end;
   padding: 0.35em 0.4em 0.45em 0.8em;
+}
+
+/* The others in a squad. What they have collected would be too much to read for three at once. */
+.panel--small {
+  gap: 0.5em;
+  margin: 0;
+  padding-right: 0.65em;
+}
+
+.panel--small .panel__stats {
+  display: none;
+}
+
+.panel--small .panel__who {
+  min-width: 5.6em;
+}
+
+.panel--small .panel__name {
+  /* Enough for the names of bots, which end with four digits. */
+  max-width: 7.4em;
 }
 
 .panel__face {
@@ -1526,7 +1649,7 @@ kbd {
   min-width: 6.5em;
 }
 
-.panel--1 .panel__who {
+.panel--right .panel__who {
   justify-items: end;
 }
 
@@ -1769,12 +1892,35 @@ kbd {
   transform: translateX(-50%);
 }
 
+/* Whom we watch after we are out. */
+.hud__watch,
+.hud__note {
+  position: absolute;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  top: calc(var(--top, 60px) + 8px);
+  left: 50%;
+  padding: 6px 15px 8px;
+  background: var(--paper);
+  border: 3px solid var(--ink);
+  border-radius: 10px;
+  font: 700 17px/1.2 var(--text);
+  text-align: center;
+  transform: translateX(-50%);
+  animation: rise 180ms ease-out;
+}
+
+.panel--small .panel__silence {
+  right: 0;
+  left: auto;
+}
+
 .panel__silence {
   top: calc(100% + 6px);
   left: 0;
 }
 
-.panel--1 .panel__silence {
+.panel--right .panel__silence {
   right: 0;
   left: auto;
 }
@@ -1961,15 +2107,11 @@ kbd {
   place-items: center;
   width: 38px;
   height: 38px;
-  background: var(--cobalt);
+  background: var(--team);
   border: 3px solid var(--ink);
   border-radius: 50%;
   color: #fff6e0;
   font-size: 15px;
-}
-
-.finder--1 {
-  background: var(--vermilion);
 }
 
 .finder .icon {
@@ -2097,8 +2239,7 @@ kbd {
 }
 
 .results__card {
-  --team: var(--marigold);
-  --team-text: var(--ink);
+  --team-text: #fff6e0;
   display: flex;
   flex-direction: column;
   width: min(430px, 100%);
@@ -2119,14 +2260,10 @@ kbd {
   scrollbar-width: none;
 }
 
-.results__card[data-winner="0"] {
-  --team: var(--cobalt);
-  --team-text: #fff6e0;
-}
-
-.results__card[data-winner="1"] {
-  --team: var(--vermilion);
-  --team-text: #fff6e0;
+/* A draw. */
+.results__card:not([data-slot]) {
+  --team: var(--marigold);
+  --team-text: var(--ink);
 }
 
 .results__head {
@@ -2216,13 +2353,36 @@ kbd {
 
 .scores__name {
   overflow: hidden;
-  color: var(--cobalt);
+  color: var(--team);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.scores__name--1 {
-  color: var(--vermilion);
+/* Four columns with numbers instead of two. */
+.scores--squad thead td {
+  width: 25%;
+}
+
+.scores--squad :is(th, td) {
+  padding-inline: 4px;
+}
+
+.scores--squad tbody th {
+  padding-inline: 0;
+}
+
+/* The digits of a bot go below its name. */
+.scores--squad .scores__name {
+  line-height: 1.15;
+  vertical-align: bottom;
+}
+
+.scores__digits {
+  display: block;
+}
+
+.scores--squad tbody tr:first-child :is(th, td) {
+  font-size: inherit;
 }
 
 .results__series,
@@ -2407,6 +2567,12 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     align-items: flex-end;
     justify-content: center;
     padding: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  }
+
+  /* The characters stand between them and the loudspeaker. */
+  .menu__links {
+    right: auto;
+    left: max(14px, env(safe-area-inset-left));
   }
 
   .menu__label {
@@ -2689,12 +2855,12 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     padding: 5px 8px 6px 5px;
   }
 
-  .panel--1 {
+  .panel--right {
     grid-template-columns: minmax(0, 1fr) auto;
     padding: 5px 5px 6px 8px;
   }
 
-  .panel--1 .panel__face {
+  .panel--right .panel__face {
     order: 1;
   }
 
@@ -2774,7 +2940,7 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     font-size: 12.5px;
   }
 
-  .panel--1 {
+  .panel--right {
     grid-area: two;
     margin: 6px 6px 0 3px;
   }
@@ -2812,6 +2978,15 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
 
   .menu__crest .logo {
     font-size: 6.1cqw;
+  }
+
+  /* Below the characters. */
+  .menu__links {
+    top: auto;
+    right: max(14px, env(safe-area-inset-right));
+    bottom: max(14px, env(safe-area-inset-bottom));
+    left: auto;
+    flex-direction: column;
   }
 
   .menu__actions {
@@ -2991,13 +3166,17 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     flex-wrap: nowrap;
   }
 
-  .board__sides {
-    flex: 0 1 270px;
+  .board__choice {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
     order: 0;
-    margin-left: auto;
   }
 
-  .board__sides span {
+  .board__choice .segments {
+    flex: 1 1 0;
+  }
+
+  .board__choice span {
     min-height: 34px;
   }
 
@@ -3419,6 +3598,187 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
 
   .stat {
     font-size: 1em;
+  }
+}
+
+/* ------------------------------------------- four players on smaller screens */
+
+@media (max-width: 1279px) {
+  .panel--small {
+    display: flex;
+    padding-inline: 0.65em;
+  }
+
+  .panel--small .panel__face {
+    display: none;
+  }
+
+  .panel--small .panel__name {
+    min-width: 2em;
+  }
+}
+
+@media (max-height: 700px) {
+  .scores--squad :is(th, td) {
+    padding-block: 1px;
+  }
+}
+
+/* Two rows of two places. */
+@media (max-width: 760px), (max-aspect-ratio: 1/1), (max-height: 520px) {
+  .seats[data-places="4"] {
+    display: grid;
+    grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .ticket:has(.ticket__code[hidden]) .ticket__title {
+    padding-right: 34px;
+  }
+}
+
+@media (max-width: 620px), (max-height: 520px) {
+  .seats[data-places="4"] .seat__head {
+    height: 26px;
+    border-radius: 11px 11px 0 0;
+  }
+
+  .seats[data-places="4"] .seat__head b {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .seats[data-places="4"] .seat__role {
+    font-size: 14px;
+  }
+
+  .seats[data-places="4"] .seat__window {
+    min-height: 0;
+  }
+
+  .seats[data-places="4"] .seat__cast {
+    display: none;
+  }
+
+  .seats[data-places="4"] .seat__foot {
+    height: 46px;
+    gap: 0;
+    padding-bottom: 2px;
+    border-radius: 0 0 11px 11px;
+  }
+
+  .seats[data-places="4"] .seat__name {
+    font-size: 15px;
+  }
+
+  .seats[data-places="4"] .seat__link {
+    font-size: 14px;
+    line-height: 1.1;
+  }
+
+  .seats[data-places="4"] .seat__change {
+    top: 4px;
+    right: 4px;
+    min-height: 30px;
+    padding: 2px 8px 4px;
+    font-size: 11px;
+  }
+
+  .seats[data-places="4"] .stamp {
+    right: 4px;
+    bottom: 5px;
+    padding: 2px 8px 4px;
+    border-width: 3px;
+    font-size: 14px;
+  }
+}
+
+/* Upright: we have a row, and the others share another one. */
+@media (max-width: 620px) and (max-aspect-ratio: 1/1) {
+  .hud__bar--squad {
+    grid-template: "timer" auto "one" auto "two" auto / minmax(0, 1fr);
+  }
+
+  .hud__bar--squad .panel--left {
+    display: flex;
+    margin: 6px 6px 0;
+  }
+
+  .hud__bar--squad .panel__stats {
+    flex: 1;
+    order: 0;
+  }
+
+  .hud__bar--squad .hud__side--right {
+    display: grid;
+    grid-area: two;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin: 4px 6px 0;
+  }
+
+  .hud__bar--squad .panel--small {
+    grid-area: auto;
+    margin: 0;
+  }
+}
+
+/* Sideways there is no room for three next to each other, so each of them has a single line. */
+@media (max-height: 520px) and (min-aspect-ratio: 1/1) {
+  .hud__bar--squad .hud__side--right {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    margin: 3px;
+  }
+
+  .panel--small {
+    max-width: 100%;
+    padding-block: 0.05em 0.15em;
+  }
+
+  .panel--small .panel__who {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+  }
+
+  .panel--small .panel__line:first-child {
+    min-width: 0;
+  }
+}
+
+/* Four players need more lines, so the names of bots should fit into one. */
+.results__card:has(.scores--squad) .results__title {
+  font-size: 26px;
+}
+
+/* No height for a second line. */
+@media (max-height: 380px) {
+  .scores__digits {
+    display: inline;
+  }
+}
+
+@media (max-height: 520px) and (max-width: 600px) {
+  .hud__bar--squad .panel--left .stat {
+    font-size: 0.9em;
+  }
+}
+
+@media (max-width: 350px) {
+  .offer {
+    padding-inline: 10px;
+  }
+
+  .offer__answers .btn {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+
+  .seats[data-places="4"] .seat__empty {
+    padding: 2px;
+    font-size: 12px;
+    line-height: 1.1;
   }
 }
 

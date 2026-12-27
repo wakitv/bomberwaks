@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   Cell,
   DEFAULT_RULES,
-  GRID_COLS,
-  GRID_ROWS,
+  Dir,
   LAYOUTS,
+  POSITION_SCALE,
+  TICK_MS,
   blastCells,
   buildArena,
   cellIndex,
@@ -12,22 +13,21 @@ import {
   seededRandom,
   type Arena,
   type BombState,
-  type Dir,
   type GameSimulation,
   type GridPos,
   type MatchState,
 } from '@bomberwaks/shared';
-import { arenaFrom } from '../../shared/test/helpers';
-import { Bot, type Press } from '../src/solo/Bot';
-import { Forecast } from '../src/solo/Forecast';
-import { explore, isRefuge, routeTo, type Stop, type Walker } from '../src/solo/routes';
-import { SKILLS } from '../src/solo/skills';
+import { GRID_COLS, GRID_ROWS, arenaFrom } from '../../shared/test/helpers';
+import { Bot, type Press } from '../src/bot/Bot';
+import { Forecast } from '../src/bot/Forecast';
+import { explore, isRefuge, routeTo, type Stop, type Walker } from '../src/bot/routes';
+import { SKILLS } from '../src/bot/skills';
 import { NOTHING, play, press, simulate } from './bot-matches';
 
 /** An arena in the middle of a match, with bombs from both players all over the place. */
 function busyArena(seed: number): GameSimulation {
   const random = seededRandom(seed);
-  const sim = simulate(generateArena(random), random, { startingLives: 1000, startingBombs: 6, startingRange: 3 });
+  const sim = simulate(generateArena('duel', random), random, { startingLives: 1000, startingBombs: 6, startingRange: 3 });
   const held: [Press, Press] = [{ ...NOTHING }, { ...NOTHING }];
   for (let tick = 0; tick < 330; tick++) {
     for (const each of held) {
@@ -39,8 +39,8 @@ function busyArena(seed: number): GameSimulation {
   return sim;
 }
 
-const burningTiles = ({ blasts }: MatchState): number[] =>
-  [...new Set(blasts.flatMap((blast) => blastCells(blast).map(({ col, row }) => cellIndex(col, row))))].sort((a, b) => a - b);
+const burningTiles = ({ blasts, map }: MatchState): number[] =>
+  [...new Set(blasts.flatMap((blast) => blastCells(blast).map(({ col, row }) => cellIndex(col, row, map))))].sort((a, b) => a - b);
 
 describe('the forecast of all fires', () => {
   it('is exactly what happens in the simulation', () => {
@@ -89,10 +89,10 @@ describe('the search for routes', () => {
   /** Row 10 is open, everything else is a wall except for the given tiles. */
   const corridor = (...open: GridPos[]): MatchState => {
     const arena = arenaFrom(Array.from({ length: GRID_ROWS }, (_, row) => (row === GRID_ROWS - 1 ? '' : '#'.repeat(GRID_COLS))));
-    for (const { col, row } of open) arena.map.cells[cellIndex(col, row)] = Cell.Floor;
+    for (const { col, row } of open) arena.map.cells[cellIndex(col, row, arena.map)] = Cell.Floor;
     return simulate(arena, seededRandom(1)).state();
   };
-  const stopAt = (stops: Stop[], col: number, row: number): Stop | undefined => stops.find(({ tile }) => tile === cellIndex(col, row));
+  const stopAt = (stops: Stop[], col: number, row: number): Stop | undefined => stops.find(({ tile }) => tile === cellIndex(col, row, { cols: GRID_COLS }));
 
   it('waits for a fire to go out before it goes on', () => {
     const forecast = new Forecast(corridor(), [bomb(5, 10, 2)]);
@@ -105,12 +105,28 @@ describe('the search for routes', () => {
     expect(isRefuge(goal)).toBe(true);
   });
 
+  it('knows how long it takes on ice, through water and through a tunnel', () => {
+    const arena = arenaFrom([...Array.from({ length: GRID_ROWS - 1 }, () => '#'.repeat(GRID_COLS)), '..==.~~~.===.'], { tunnels: { rows: [GRID_ROWS - 1] } });
+    const sim = simulate(arena, seededRandom(1));
+    const stops = explore(new Forecast(sim.state(), []), walker({ col: 0, row: 10 }), 0);
+    // To the right it is shorter up to the middle, and to the left, through the tunnel, for the rest.
+    for (const [dir, last] of [[Dir.Right, 5], [Dir.Left, 7]] as const) {
+      const walk = simulate(arena, seededRandom(1));
+      const arrived = (): boolean => {
+        const [x] = walk.state().motion[0];
+        return dir === Dir.Right ? x >= last * POSITION_SCALE : x > 0 && x <= last * POSITION_SCALE;
+      };
+      while (!arrived()) press(walk, walk.state(), [{ ...NOTHING, dir }, NOTHING]);
+      expect(Math.abs(walk.clock - stopAt(stops, last, 10)!.at)).toBeLessThan(4 * TICK_MS);
+    }
+  });
+
   it('knows when there is no way out', () => {
     const locked = explore(new Forecast(corridor(), [bomb(3, 10, 3)]), walker({ col: 1, row: 10 }), 0);
     expect(locked.some(isRefuge)).toBe(false);
     const view = corridor({ col: 0, row: 9 });
     const saved = explore(new Forecast(view, [bomb(3, 10, 3)]), walker({ col: 1, row: 10 }), 0).filter(isRefuge);
-    const niche = cellIndex(0, 9);
+    const niche = cellIndex(0, 9, { cols: GRID_COLS });
     expect(saved[0]!.tile).toBe(niche);
     // Everywhere else is safe again after the fire, but only for someone who hid from it.
     for (const stop of saved) expect(routeTo(stop).map(({ tile }) => tile)).toContain(niche);
@@ -132,7 +148,8 @@ describe('the search for routes', () => {
           route.forEach(({ tile, at, safe }, step) => {
             const next = route[step + 1];
             // On a tile from half way there until half way to the next.
-            const [enters, leaves] = [at - pace / 2, next ? next.leaveAt + pace / 2 : at];
+            const half = (pace * forecast.paths.toll[tile]!) / 2;
+            const [enters, leaves] = [at - half, next ? next.leaveAt + half : at];
             if (step > 0) {
               const burns = forecast.fires[tile]?.some(({ from: start, to }) => start < leaves - 1e-6 && to > enters + 1e-6) ?? false;
               expect(burns).toBe(false);
@@ -149,8 +166,24 @@ describe('the search for routes', () => {
 });
 
 describe('the bot', () => {
+  it('gets out of a trap through a tunnel', () => {
+    const walls = Array.from({ length: GRID_ROWS - 1 }, () => '#'.repeat(GRID_COLS));
+    const livesLeft = (rows: number[]): number => {
+      const arena = arenaFrom(walls, { spawns: [{ col: 0, row: 10 }, { col: 2, row: 10 }], tunnels: { rows } });
+      const sim = simulate(arena, seededRandom(1), { firstAbilityMs: 60_000, startingRange: 3 });
+      const bot = new Bot(0, SKILLS.hard, seededRandom(3));
+      while (sim.clock < 4500) {
+        const view = sim.state();
+        // It only gets to play once the bomb is there.
+        press(sim, view, [view.tick < 5 ? NOTHING : bot.act(view), { ...NOTHING, bomb: view.tick === 0 }]);
+      }
+      return sim.state().stats[0].lives;
+    };
+    expect([livesLeft([]), livesLeft([GRID_ROWS - 1])]).toEqual([2, 3]);
+  });
+
   it('plays the same match again with the same luck', () => {
-    expect(play(['hard', 'easy'], 4)).toEqual(play(['hard', 'easy'], 4));
+    expect(play(['hard', 'normal'], 4)).toEqual(play(['hard', 'normal'], 4));
   });
 
   it('does not know what is hidden in a crate', () => {

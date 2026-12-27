@@ -1,17 +1,21 @@
 import { PointLight } from 'three';
 import {
   DEFAULT_RULES,
-  GRID_COLS,
+  Ground,
   blastCells,
   cellIndex,
+  slotsOf,
+  terrainOf,
+  tileOfIndex,
   type BlastState,
   type GameEvent,
   type GridPos,
   type MatchState,
-  type Pair,
+  type PerPlayer,
   type PlayerSlot,
   type PowerUpKind,
   type PowerUpState,
+  type Terrain,
 } from '@bomberwaks/shared';
 import type { FollowCamera } from '../camera/FollowCamera';
 import { AbilityEffects, panOf, type SoundPlayer } from './AbilityEffects';
@@ -23,7 +27,7 @@ import { Effects, Shape } from './Particles';
 import { PlayerView, type PlayerFrame } from './PlayerView';
 import { PowerUpFactory, PowerUpView } from './PowerUpView';
 import type { Stage } from './Stage';
-import { POWER_UP_COLOR, TEAM, tileX, tileZ } from './palette';
+import { POWER_UP_COLOR, TEAM, arena, tileX, tileZ } from './palette';
 
 /** A bomb to draw. Bombs the server has not confirmed yet have no ID. */
 export interface BombFrame {
@@ -38,7 +42,7 @@ export interface BombFrame {
 export interface MatchFrame {
   /** The time on the match clock by which fuses burn. */
   clock: number;
-  players: Pair<PlayerFrame>;
+  players: PerPlayer<PlayerFrame>;
   bombs: BombFrame[];
   powerUps: Iterable<PowerUpState>;
   /** Tiles that are about to burn because of a dragon. */
@@ -51,12 +55,15 @@ export interface MatchFrame {
 const RIPPLE = 0.018;
 /** Nobody walks this far from one frame to the next, so this was a jump. In tiles. */
 const LEAP = 1.5;
+/** No alien gets this far with one jump, so this was a tunnel. */
+const TUNNEL = 8;
 
 const between = (min: number, max: number): number => min + Math.random() * (max - min);
 
 /** Draws a match: turns game state and events into models, fire, and sound. */
 export class MatchView {
-  readonly players: Pair<PlayerView> = [new PlayerView(0, 'tiger'), new PlayerView(1, 'panda')];
+  /** As many as there can be. Those who do not take part are hidden. */
+  readonly players = ([0, 1, 2, 3] as const).map((slot) => new PlayerView(slot, 'tiger')) as PerPlayer<PlayerView>;
   readonly effects = new Effects();
   private readonly arena = new Arena();
   private readonly fire = new Fire();
@@ -68,11 +75,16 @@ export class MatchView {
   private readonly abilities: AbilityEffects;
   /** Where bombs come from that have been thrown, by ID, until they are shown. */
   private readonly throws = new Map<number, GridPos>();
-  /** Where both players were in the last frame. */
-  private last: Pair<{ x: number; z: number }> | null = null;
+  private groundAt: Terrain['groundAt'] = () => Ground.Plain;
+  /** Who stood in water in the last frame. */
+  private readonly wet = new Set<PlayerSlot>();
+  /** Where everyone was in the last frame. */
+  private last: { x: number; z: number }[] | null = null;
   private rules: Pick<MatchState['rules'], 'fuseMs' | 'abilities'> = DEFAULT_RULES;
   /** Lights up the arena during an explosion. Only used on high quality. */
   private readonly flash = new PointLight(0xff9a3c, 0, 8, 1.6);
+  /** Whom the camera follows. */
+  watched: PlayerSlot | null = null;
   /** Whose screen this is. Nobody's in the scenes behind the menus. */
   private localSlot: PlayerSlot | null = null;
   private time = 0;
@@ -88,8 +100,7 @@ export class MatchView {
     stage.scene.add(
       this.arena.group,
       this.abilities.group,
-      this.players[0].group,
-      this.players[1].group,
+      ...this.players.map(({ group }) => group),
       this.fire.mesh,
       this.fire.scorch,
       this.debris.mesh,
@@ -102,10 +113,14 @@ export class MatchView {
   /** Builds the scene for a match, from its start or from the middle after a reconnect. */
   load(match: Pick<MatchState, 'rules' | 'map' | 'players' | 'motion' | 'stats'>, localSlot: PlayerSlot | null): void {
     this.clear();
-    this.localSlot = localSlot;
+    this.localSlot = this.watched = localSlot;
     this.rules = match.rules;
+    Object.assign(arena, { cols: match.map.cols, rows: match.map.rows });
+    this.stage.setArena(match.map, match.map.place);
     this.arena.load(match.map);
-    for (const slot of [0, 1] as const) {
+    this.groundAt = terrainOf(match.map).groundAt;
+    for (const { group } of this.players) group.visible = false;
+    for (const slot of slotsOf(match.players)) {
       const view = this.players[slot];
       view.reset();
       view.group.visible = true;
@@ -117,6 +132,11 @@ export class MatchView {
     }
   }
 
+  /** The faces of all characters, for the tiles where they start. None behind the menus. */
+  showFaces(faces: readonly CanvasImageSource[]): void {
+    this.arena.showFaces(faces);
+  }
+
   clear(): void {
     for (const key of [...this.bombs.keys()]) this.removeBomb(key);
     for (const id of [...this.powerUps.keys()]) this.removePowerUp(id);
@@ -125,6 +145,7 @@ export class MatchView {
     this.debris.clear();
     this.abilities.reset();
     this.throws.clear();
+    this.wet.clear();
     this.last = null;
   }
 
@@ -180,6 +201,7 @@ export class MatchView {
         this.sound.play('shieldBreak');
         break;
       case 'player-eliminated':
+      case 'player-left':
         this.players[event.slot].character.playEliminated();
         this.showHit(event.slot, 2);
         this.sound.play('eliminated');
@@ -202,7 +224,7 @@ export class MatchView {
   /** A rhino runs through a crate. */
   showSmash(index: number): void {
     if (this.breakCrates([index]) === 0) return;
-    this.sound.play('crate', { pan: panOf(tileX(index % GRID_COLS)), volume: 0.9 });
+    this.sound.play('crate', { pan: panOf(tileX(tileOfIndex(index, arena).col)), volume: 0.9 });
     this.camera.shake(0.18);
   }
 
@@ -222,13 +244,13 @@ export class MatchView {
       if (heard) this.sound.play(heard === 'beat' ? 'tick' : 'place', { pan: panOf(tileX(bomb.col)), volume: 0.7 });
     }
     for (const powerUp of this.powerUps.values()) powerUp.update(dt, this.effects);
-    for (const slot of [0, 1] as const) {
+    for (const slot of slotsOf(frame.players)) {
       this.players[slot].update(dt, frame.players[slot]);
-      this.stepDust(dt, frame.players[slot]);
+      this.showSteps(dt, slot, frame.players[slot]);
     }
     this.showLeaps(frame.players);
     this.abilities.update(dt, frame);
-    if (this.localSlot !== null) this.camera.follow(frame.players[this.localSlot].x, frame.players[this.localSlot].z);
+    if (this.watched !== null) this.camera.follow(frame.players[this.watched].x, frame.players[this.watched].z);
     this.flash.intensity *= Math.exp(-dt * 7.5);
     this.fire.update(dt);
     this.debris.update(dt);
@@ -260,16 +282,17 @@ export class MatchView {
     if (!silent) this.sound.play('firework', { pan: x / 14, volume: 0.6 });
   }
 
-  /** Only an alien gets from one place to another without walking. */
-  private showLeaps([one, two]: Pair<PlayerFrame>): void {
+  /** Only through a tunnel, or as an alien, someone gets from one place to another without walking there. */
+  private showLeaps(players: readonly PlayerFrame[]): void {
     const { last } = this;
-    this.last = [{ x: one.x, z: one.z }, { x: two.x, z: two.z }];
+    this.last = players.map(({ x, z }) => ({ x, z }));
     // Behind the menus, they change places from one scene to the next.
     if (!last || this.localSlot === null) return;
     this.last.forEach((now, slot) => {
-      const before = last[slot]!;
-      if (this.players[slot as PlayerSlot].character.id !== 'alien' || Math.abs(now.x - before.x) + Math.abs(now.z - before.z) < LEAP) return;
-      this.abilities.beam(before, now);
+      const before = last[slot];
+      const distance = before ? Math.abs(now.x - before.x) + Math.abs(now.z - before.z) : 0;
+      if (distance > TUNNEL) this.abilities.passTunnel(before!, now);
+      else if (distance >= LEAP && this.players[slot as PlayerSlot].character.id === 'alien') this.abilities.beam(before!, now);
     });
   }
 
@@ -280,7 +303,7 @@ export class MatchView {
   private syncBombs(wanted: BombFrame[]): void {
     const seen = new Set<number>();
     for (const bomb of wanted) {
-      const key = cellIndex(bomb.col, bomb.row);
+      const key = cellIndex(bomb.col, bomb.row, arena);
       seen.add(key);
       let view = this.bombs.get(key);
       // A different bomb on the same tile, or the server says it is another kind.
@@ -386,7 +409,7 @@ export class MatchView {
           });
         }
         light.emit({ at: { x: cx, y: 0.45, z: cz }, delay, life: 0.42, size: [1.3, 2.3], color: ember, opacity: special ? 0.26 : 0.42 });
-        const index = cellIndex(cell.col, cell.row);
+        const index = cellIndex(cell.col, cell.row, arena);
         if (!scorched.has(index)) {
           scorched.add(index);
           this.fire.scorchAt(cx, cz, core ? 1.5 : 1.12);
@@ -399,8 +422,8 @@ export class MatchView {
       this.flash.color.setHex(special ? 0xc07aff : 0xff9a3c);
       this.flash.intensity = 20;
 
-      if (this.localSlot !== null) {
-        const { position } = this.players[this.localSlot].group;
+      if (this.watched !== null) {
+        const { position } = this.players[this.watched].group;
         const distance = Math.hypot(position.x - x, position.z - z);
         this.camera.shake(Math.max(0.12, 0.62 - distance * 0.055));
       }
@@ -420,8 +443,8 @@ export class MatchView {
     const { light, smoke } = this.effects;
     const broken = crates.filter((index) => this.arena.breakCrate(index));
     for (const index of broken) {
-      const x = tileX(index % GRID_COLS);
-      const z = tileZ(Math.floor(index / GRID_COLS));
+      const { col, row } = tileOfIndex(index, arena);
+      const [x, z] = [tileX(col), tileZ(row)];
       this.debris.burst(x, z, light.amount(11));
       for (let i = smoke.amount(4); i > 0; i--) {
         smoke.emit({
@@ -515,6 +538,52 @@ export class MatchView {
     }
     // Being hit has to feel different from hitting someone.
     this.camera.shake((0.35 + level * 0.25) * (slot === this.localSlot ? 1 : 0.4));
+  }
+
+  /** What the feet stir up: dust, water, or splinters of ice. */
+  private showSteps(dt: number, slot: PlayerSlot, player: PlayerFrame): void {
+    const ground = this.groundAt(Math.round(player.x + (arena.cols - 1) / 2), Math.round(player.z + (arena.rows - 1) / 2));
+    const isIn = ground === Ground.Water;
+    if (isIn && !this.wet.has(slot)) {
+      this.splash(player, 9);
+      this.sound.play('splash', { pan: panOf(player.x), volume: slot === this.localSlot ? 0.6 : 0.3 });
+    }
+    if (isIn) this.wet.add(slot);
+    else this.wet.delete(slot);
+    if (ground === Ground.Plain) {
+      this.stepDust(dt, player);
+      return;
+    }
+    if (player.speed < 0.5 || Math.random() > dt * 12 * this.effects.light.density) return;
+    if (isIn) {
+      this.splash(player, 2);
+      this.effects.light.emit({ at: { x: player.x, y: 0.05, z: player.z }, life: 0.5, size: [0.3, 1.1], color: [0xffffff, 0xa8f2ff], opacity: 0.5, shape: Shape.Ring });
+      return;
+    }
+    this.effects.light.emit({
+      at: { x: player.x + between(-0.2, 0.2), y: 0.08, z: player.z + between(-0.1, 0.2) },
+      velocity: { x: between(-0.8, 0.8), y: between(0.6, 1.6), z: between(-0.8, 0.8) },
+      gravity: 3,
+      life: between(0.3, 0.5),
+      size: [0.2, 0.04],
+      color: [0xffffff, 0x8fe4ff],
+      shape: Shape.Star,
+    });
+  }
+
+  private splash({ x, z }: PlayerFrame, drops: number): void {
+    for (let i = this.effects.light.amount(drops); i > 0; i--) {
+      const angle = Math.random() * Math.PI * 2;
+      this.effects.light.emit({
+        at: { x: x + Math.cos(angle) * 0.25, y: 0.1, z: z + Math.sin(angle) * 0.25 },
+        velocity: { x: Math.cos(angle) * between(0.5, 1.4), y: between(1.5, 3), z: Math.sin(angle) * between(0.5, 1.4) },
+        gravity: 9,
+        life: between(0.3, 0.55),
+        size: [0.15, 0.05],
+        color: [0xffffff, 0x5cd8f0],
+        shape: Shape.Spark,
+      });
+    }
   }
 
   private stepDust(dt: number, player: PlayerFrame): void {

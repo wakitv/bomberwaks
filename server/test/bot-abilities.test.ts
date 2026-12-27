@@ -4,7 +4,6 @@ import {
   Cell,
   DEFAULT_RULES,
   Dir,
-  GRID_ROWS,
   TICK_MS,
   generateArena,
   seededRandom,
@@ -15,10 +14,10 @@ import {
   type MatchState,
   type PlayerSlot,
 } from '@bomberwaks/shared';
-import { arenaFrom } from '../../shared/test/helpers';
-import { Bot } from '../src/solo/Bot';
-import { SKILLS } from '../src/solo/skills';
-import { bodyOf, tricksOf, type Trick } from '../src/solo/tricks';
+import { GRID_ROWS, arenaFrom } from '../../shared/test/helpers';
+import { Bot } from '../src/bot/Bot';
+import { SKILLS } from '../src/bot/skills';
+import { bodyOf, tricksOf, type Trick } from '../src/bot/tricks';
 import { NOTHING, press, simulate } from './bot-matches';
 
 const FEW_TICKS = 3 * TICK_MS;
@@ -28,7 +27,7 @@ const tileOf = (view: MatchState, slot: PlayerSlot): [number, number] => {
 };
 
 /** Compares what a bot expected from its ability with what really came of it. */
-const OUTCOME: Record<CharacterId, (trick: Trick, view: MatchState, slot: PlayerSlot, events: GameEvent[]) => void> = {
+const OUTCOME: Record<CharacterId, (trick: Trick, view: MatchState, slot: PlayerSlot, events: GameEvent[], before: MatchState) => void> = {
   tiger: ({ me }, view, slot) => {
     expect(bodyOf(view, slot).busy).toBeGreaterThan(0);
     expect(me.pace).toBeLessThan(1000 / DEFAULT_RULES.baseSpeed);
@@ -43,7 +42,10 @@ const OUTCOME: Record<CharacterId, (trick: Trick, view: MatchState, slot: Player
   robot: ({ bombs }, view) => {
     for (const { id, detonatesAt } of bombs) expect(Math.abs(view.bombs.find((bomb) => bomb.id === id)!.detonatesAt - detonatesAt)).toBeLessThan(FEW_TICKS);
   },
-  rhino: ({ me, broken }, view, slot) => {
+  rhino: ({ me, broken }, view, slot, _events, before) => {
+    // A bomb that appears or goes off during a charge can change where it ends.
+    const ids = ({ bombs }: MatchState): string => bombs.map(({ id }) => id).join();
+    if (ids(view) !== ids(before)) return;
     const { x, y } = bodyOf(view, slot);
     expect(Math.abs(x - me.x!) + Math.abs(y - me.y!)).toBeLessThan(0.01);
     for (const tile of broken) expect(view.map.cells[tile]).toBe(Cell.Floor);
@@ -66,9 +68,9 @@ describe('bots and their abilities', () => {
     let uses = 0;
     for (let seed = 1; seed <= 20 && uses < 6; seed++) {
       const random = seededRandom(seed);
-      const sim = simulate(generateArena(random), random, { firstAbilityMs: 0, startingLives: 9, startingBombs: 2, abilities }, [character, character]);
+      const sim = simulate(generateArena('duel', random), random, { firstAbilityMs: 0, startingLives: 9, startingBombs: 2, abilities }, [character, character]);
       const bots = ([0, 1] as const).map((slot) => new Bot(slot, SKILLS.hard, seededRandom(seed * 7 + slot)));
-      let open: { trick: Trick; slot: PlayerSlot }[] = [];
+      let open: { trick: Trick; slot: PlayerSlot; before: MatchState }[] = [];
       while (!sim.result && sim.clock < 40_000) {
         const view = sim.state();
         const now = view.tick * TICK_MS;
@@ -76,14 +78,14 @@ describe('bots and their abilities', () => {
         ([one!, two!] as const).forEach((pressed, i) => {
           const slot = i as PlayerSlot;
           if (!pressed.ability) return;
-          const trick = tricksOf(view, slot, view.bombs, now).find(({ dir }) => dir === Dir.None || dir === pressed.dir);
-          open.push({ trick: trick!, slot });
+          const trick = tricksOf(view, slot, slot === 0 ? 1 : 0, view.bombs, now).find(({ dir }) => dir === Dir.None || dir === pressed.dir);
+          open.push({ trick: trick!, slot, before: view });
         });
         const { events = [] } = press(sim, view, [one!, two!]);
         const after = sim.state();
-        open = open.filter(({ trick, slot }) => {
+        open = open.filter(({ trick, slot, before }) => {
           if (trick.delay > 0 && bodyOf(after, slot).busy > 0) return true;
-          OUTCOME[character](trick, after, slot, events);
+          OUTCOME[character](trick, after, slot, events, before);
           uses++;
           return false;
         });

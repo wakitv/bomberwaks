@@ -3,12 +3,14 @@ import {
   Dir,
   TICK_MS,
   seededRandom,
+  type GameMode,
   type MatchResult,
   type MatchState,
   type PlayerSlot,
   type RoomView,
   type Snapshot,
 } from '@bomberwaks/shared';
+import { BotRoster } from '../src/bot/BotRoster';
 import { loadConfig, type ServerConfig } from '../src/config';
 import { GameRoom } from '../src/GameRoom';
 import type { RoomChannel } from '../src/types';
@@ -23,21 +25,24 @@ class TestRoom {
   readonly results: MatchResult[] = [];
   readonly room: GameRoom;
   readonly silent = new Set<string>();
+  private readonly roster = new BotRoster();
   bomb: PlayerSlot | null = null;
   private seq = 0;
 
-  constructor(overrides: Partial<ServerConfig> = {}, rules: Partial<ServerConfig['rules']> = {}) {
+  constructor(overrides: Partial<ServerConfig> = {}, rules: Partial<ServerConfig['rules']> = {}, kind: RoomView['kind'] = 'private', mode: GameMode = 'duel') {
     const config = { ...loadConfig({}), ...overrides };
     const record = (event: string, ...args: unknown[]): void => void this.sent.push({ event, payload: args[0] });
     this.room = new GameRoom({
       code: 'ABCDEF',
-      kind: 'private',
+      kind,
+      mode,
       config: { ...config, rules: { ...config.rules, ...rules } },
       channel: { broadcast: record, broadcastVolatile: record } as RoomChannel,
       now: this.now,
       random: seededRandom(7),
       onMatchEnd: (result) => this.results.push(result),
       onDropped: (playerId) => this.dropped.push(playerId),
+      inviteBot: (table, people, random) => this.roster.invite({ table, people, busy: new Set(this.room.botNames) }, random),
     });
   }
 
@@ -79,7 +84,7 @@ class TestRoom {
       this.now += TICK_MS;
       this.seq++;
       this.view.members.forEach((member, slot) => {
-        if (!member?.online || this.silent.has(member.playerId)) return;
+        if (!member?.online || member.isBot || this.silent.has(member.playerId)) return;
         const bomb = this.bomb === slot;
         if (bomb) this.bomb = null;
         this.room.input(member.playerId, { seq: this.seq, dir: Dir.None, alt: Dir.None, bomb, ability: false }, this.now);
@@ -375,5 +380,94 @@ describe('lost connections during a match', () => {
     test.room.connectionRestored('red', test.now);
     test.advance(3100);
     expect(test.view.phase).toBe('playing');
+  });
+});
+
+describe('a squad', () => {
+  const SQUAD = ['blue', 'red', 'green', 'violet'];
+  const squad = (people: number, kind: RoomView['kind'] = 'quick', overrides?: Partial<ServerConfig>, rules?: Partial<ServerConfig['rules']>): TestRoom => {
+    const test = new TestRoom(overrides, rules, kind, 'squad');
+    for (const id of SQUAD.slice(0, people)) expect(test.add(id, id)).toBe(true);
+    if (kind === 'quick') test.room.fillWithBots(test.now);
+    return test;
+  };
+  const start = (test: TestRoom): TestRoom => {
+    for (const id of test.room.playerIds) if (test.view.phase === 'lobby') test.room.setReady(id, true, test.now);
+    return test.advance(test.countdown + 50);
+  };
+  const names = (test: TestRoom): (string | null)[] => test.view.members.map((member) => (member?.isBot ? 'bot' : (member?.playerId ?? null)));
+
+  it('waits for all four', () => {
+    const test = squad(3, 'private');
+    for (const id of SQUAD.slice(0, 3)) test.room.setReady(id, true, test.now);
+    expect(test.view).toMatchObject({ phase: 'lobby', mode: 'squad' });
+    test.add('violet', 'violet');
+    expect(test.add('fifth', 'fifth')).toBe(false);
+    test.room.setReady('violet', true, test.now);
+    expect(test.view.phase).toBe('countdown');
+    expect(test.room.matchState).toMatchObject({ map: { cols: 19, rows: 15 } });
+  });
+
+  it('starts at once for someone who is alone with the bots', () => {
+    const test = squad(1);
+    expect(test.view.phase).toBe('countdown');
+    expect(names(test)).toEqual(['blue', 'bot', 'bot', 'bot']);
+    test.advance(test.countdown + 6000);
+    // They play by themselves.
+    const stats = test.room.matchState!.stats.map(({ bombsPlaced }) => bombsPlaced > 0);
+    expect(stats).toEqual([false, true, true, true]);
+    expect(test.view.pause).toBeNull();
+  });
+
+  it('plays on when someone leaves, and fills the gap afterwards', () => {
+    const test = start(squad(3, 'quick', {}, { startingLives: 1, fuseMs: 300 }));
+    test.room.remove('red', test.now);
+    expect(test.view.phase).toBe('playing');
+    expect(names(test)).toEqual(['blue', null, 'green', 'bot']);
+    test.bomb = 0;
+    test.advance(1500);
+    test.room.remove('green', test.now);
+    // Nobody is left who could play or watch, except for the one who is out.
+    expect(test.view.phase).toBe('results');
+    expect(test.results[0]).toMatchObject({ winner: 3, reason: expect.stringMatching(/only-bots|forfeit/) });
+    expect(names(test)).toEqual(['blue', 'bot', 'bot', 'bot']);
+    test.room.rematch('blue', true, test.now);
+    expect(test.view.phase).toBe('countdown');
+  });
+
+  it('leaves a gap in a private room, for a friend who comes later', () => {
+    const test = start(squad(4, 'private'));
+    test.room.remove('blue', test.now);
+    test.room.remove('red', test.now);
+    test.room.remove('violet', test.now);
+    expect(test.results[0]).toMatchObject({ winner: 2, reason: 'forfeit' });
+    expect(test.view.phase).toBe('lobby');
+    expect(names(test)).toEqual(['green', null, null, null]);
+    expect(test.view.members[0]).toMatchObject({ isHost: true, slot: 0 });
+    expect(test.add('fifth', 'fifth')).toBe(true);
+  });
+
+  it('stands still for a player who may come back, but not for one who is out', () => {
+    const test = start(squad(4, 'private', {}, { startingLives: 1, fuseMs: 300 }));
+    test.bomb = 1;
+    test.advance(1500);
+    expect(test.room.matchState!.stats[1].alive).toBe(false);
+    test.room.connectionLost('red', test.now);
+    expect(test.view.phase).toBe('playing');
+    test.room.connectionLost('green', test.now);
+    expect(test.view).toMatchObject({ phase: 'paused', pause: { waitingFor: [2] } });
+    test.advance(20_100);
+    // The others go on without them.
+    expect(test.dropped.sort()).toEqual(['green', 'red']);
+    expect(test.view).toMatchObject({ phase: 'paused', pause: { waitingFor: [] } });
+    test.advance(3100);
+    expect(test.view.phase).toBe('playing');
+    expect(test.results).toHaveLength(0);
+  });
+
+  it('does not wait longer in total than a duel does', () => {
+    const graces = (test: TestRoom): number => test.view.members[0]!.graceMs;
+    expect(graces(start(squad(4, 'private', { reconnectGraceMs: 60_000, reconnectBudgetMs: 40_000 })))).toBe(20_000);
+    expect(graces(TestRoom.playing({ reconnectGraceMs: 60_000, reconnectBudgetMs: 40_000 }))).toBe(40_000);
   });
 });

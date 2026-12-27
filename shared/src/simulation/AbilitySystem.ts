@@ -1,19 +1,18 @@
-import { beginAbility, bombsInReach, bombsToSetOff, planToss, type AbilityScene } from '../abilities';
+import { beginAbility, bombsInReach, bombsToSetOff, opponentsInReach, planToss, type AbilityScene } from '../abilities';
 import { ticksIn } from '../constants';
-import { cellIndex } from '../grid';
 import { occupiedCell } from '../movement';
 import type { GameEvent } from '../protocol';
 import type { GameRules } from '../rules';
-import type { BombState, Pair } from '../types';
+import type { BombState } from '../types';
 import type { BombSystem } from './BombSystem';
 import type { CollisionSystem } from './CollisionSystem';
 import type { PowerUpSystem } from './PowerUpSystem';
 import type { PlayerEntity } from './types';
 
-/** What the abilities do to the arena, the bombs and the opponent. The players' own movement is in abilities.ts. */
+/** What the abilities do to the arena, the bombs and the opponents. The players' own movement is in abilities.ts. */
 export class AbilitySystem {
   constructor(
-    private readonly players: Pair<PlayerEntity>,
+    private readonly players: readonly PlayerEntity[],
     private readonly rules: GameRules,
     private readonly collision: CollisionSystem,
     private readonly bombs: BombSystem,
@@ -25,7 +24,7 @@ export class AbilitySystem {
   begin(player: PlayerEntity, clock: number, events: GameEvent[]): boolean {
     const { rules, bombs, players } = this;
     const { slot, character, body, stats } = player;
-    const opponent = players[slot === 0 ? 1 : 0];
+    const opponents = players.filter((other) => other !== player && other.stats.alive).map((other) => other.body);
     const scene: AbilityScene<BombState> = {
       slot,
       character,
@@ -35,7 +34,7 @@ export class AbilitySystem {
       world: this.collision,
       bombs: bombs.activeBombs,
       hasBombLeft: bombs.hasOneLeft(player),
-      opponent: opponent.body,
+      opponents,
     };
     const from = occupiedCell(body);
     if (!beginAbility(scene)) return false;
@@ -45,7 +44,7 @@ export class AbilitySystem {
     switch (character) {
       case 'lion': {
         const near = bombsInReach(scene.bombs, from, reach);
-        for (const bomb of near) bombs.pickUp(bomb, players[bomb.owner]);
+        for (const bomb of near) bombs.pickUp(bomb, players[bomb.owner]!);
         events.push({ type: 'bombs-blown-out', ids: near.map(({ id }) => id) });
         break;
       }
@@ -58,7 +57,7 @@ export class AbilitySystem {
       }
       case 'gorilla': {
         const { target, bomb } = planToss(scene)!;
-        const thrown = bomb ? bombs.toss(bomb, target, player, players[bomb.owner], clock) : bombs.place(player, target, clock, rules.tossFuseMs);
+        const thrown = bomb ? bombs.toss(bomb, target, player, players[bomb.owner]!, clock) : bombs.place(player, target, clock, rules.tossFuseMs);
         events.push({ type: 'bomb-thrown', bomb: { ...thrown }, from: bomb ? { col: bomb.col, row: bomb.row } : from });
         break;
       }
@@ -68,7 +67,7 @@ export class AbilitySystem {
         player.statsChanged = true;
         break;
       case 'panda':
-        opponent.body.slowed = ticksIn(activeMs);
+        for (const opponent of opponentsInReach(opponents, body, reach)) opponent.slowed = ticksIn(activeMs);
         break;
     }
     return true;
@@ -83,7 +82,7 @@ export class AbilitySystem {
   /** Breaks a crate that a rhino runs into. */
   smash(player: PlayerEntity, col: number, row: number, events: GameEvent[]): boolean {
     if (!this.collision.isCrate(col, row)) return false;
-    const index = cellIndex(col, row);
+    const index = this.collision.indexOf(col, row);
     this.breakCrate(index, player);
     events.push({ type: 'crate-smashed', slot: player.slot, index });
     return true;

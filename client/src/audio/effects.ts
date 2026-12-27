@@ -64,6 +64,17 @@ export const EFFECTS: Record<SoundName, (synth: Synth, at: number) => void> = {
     synth.tone(at + 0.13, { type: 'triangle', from: 1300, to: 260, length: 0.3, gain: 0.16, detune: 14 });
     ['A6', 'E7', 'C#7', 'A7'].forEach((note, i) => synth.tone(at + 0.12 + i * 0.05, { from: pitch(note), length: 0.16, gain: 0.07 }));
   },
+  /** In at one end, and out at the other. */
+  tunnel(synth, at) {
+    synth.noise(at, { filter: 'bandpass', from: 2400, to: 320, q: 1.8, length: 0.2, gain: 0.6, attack: 0.02 });
+    synth.noise(at + 0.14, { filter: 'bandpass', from: 320, to: 2600, q: 1.8, length: 0.26, gain: 0.6, attack: 0.05 });
+    synth.tone(at, { type: 'triangle', from: 520, to: 170, length: 0.18, gain: 0.3 });
+    synth.tone(at + 0.15, { type: 'triangle', from: 200, to: 640, length: 0.2, gain: 0.3 });
+  },
+  splash(synth, at) {
+    synth.noise(at, { filter: 'bandpass', from: 1500, to: 520, q: 0.9, length: 0.2, gain: 0.4, attack: 0.01 });
+    synth.tone(at + 0.03, { from: 340, to: 760, length: 0.09, gain: 0.18 });
+  },
   inhale(synth, at) {
     synth.noise(at, { filter: 'bandpass', from: 380, to: 2700, q: 1.6, length: 0.62, gain: 0.75, attack: 0.5 });
     synth.tone(at, { type: 'triangle', from: 90, to: 230, length: 0.62, gain: 0.35, attack: 0.45 });

@@ -30,6 +30,10 @@ export interface PlayerEntity {
 
   /** Consecutive ticks spent standing in a blast without protection. */
   exposure: number;
+
+  /** Match-clock time at which this player lost their last life, or left. */
+  outAt: number | null;
+  hasLeft: boolean;
 }
 
 export type RandomSource = () => number;

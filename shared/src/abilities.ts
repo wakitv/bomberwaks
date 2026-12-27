@@ -20,6 +20,7 @@ export interface AbilityWorld extends MotionWorld {
   isWall(col: number, row: number): boolean;
 }
 
+type Spot = Pick<MotionBody, 'x' | 'y'>;
 type SeenBomb = Pick<BombState, 'owner' | 'col' | 'row' | 'detonatesAt'>;
 
 /** Everything that matters at the moment a player wants to use an ability. */
@@ -33,7 +34,8 @@ export interface AbilityScene<Bomb extends SeenBomb = SeenBomb> {
   bombs: readonly Bomb[];
   /** Whether the player has another bomb to place. */
   hasBombLeft: boolean;
-  opponent: Pick<MotionBody, 'x' | 'y'>;
+  /** Everyone else who is still in the match. */
+  opponents: readonly Spot[];
 }
 
 export function tileAhead({ col, row }: GridPos, dir: Dir, distance = 1): GridPos {
@@ -82,12 +84,17 @@ export function breathOf(owner: PlayerSlot, here: GridPos, dir: Dir, { abilities
   return { owner, ...tileAhead(here, dir), dir, range: abilities.dragon.reach - 1, special: false };
 }
 
+/** The panda: everyone it slows down. */
+export function opponentsInReach<Body extends Spot>(opponents: readonly Body[], from: Spot, reach: number): Body[] {
+  return opponents.filter(({ x, y }) => Math.hypot(x - from.x, y - from.y) <= reach);
+}
+
 /**
  * Starts an ability, as far as the player's own body is concerned. Returns false
  * if it would do nothing right now. Then it stays ready, so nobody wastes it.
  */
 export function beginAbility(scene: AbilityScene): boolean {
-  const { character, body, rules, world, bombs, opponent } = scene;
+  const { character, body, rules, world, bombs, opponents } = scene;
   const { activeMs, reach } = rules.abilities[character];
   const here = occupiedCell(body);
   const next = tileAhead(here, body.facing);
@@ -114,7 +121,7 @@ export function beginAbility(scene: AbilityScene): boolean {
     case 'cat':
       return true;
     case 'panda':
-      return Math.hypot(opponent.x - body.x, opponent.y - body.y) <= reach;
+      return opponentsInReach(opponents, body, reach).length > 0;
     case 'gorilla':
       return planToss(scene) !== null;
   }

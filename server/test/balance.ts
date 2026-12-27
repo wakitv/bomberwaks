@@ -13,7 +13,7 @@ import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { CHARACTERS, type CharacterId, type PlayerSlot } from '@bomberwaks/shared';
-import type { Level } from '../src/solo/skills';
+import type { Level } from '../src/bot/skills';
 import { play } from './bot-matches';
 
 interface Job {
@@ -39,7 +39,7 @@ if (!isMainThread) {
   const args = process.argv.slice(2);
   const matches = Number(args.find((arg) => /^\d+$/.test(arg)) ?? 4);
   const from = Number(args.find((arg) => /^from=\d+$/.test(arg))?.slice(5) ?? 0);
-  const levels = (['easy', 'normal', 'hard'] as const).filter((level) => args.includes(level));
+  const levels = (['normal', 'hard'] as const).filter((level) => args.includes(level));
   if (levels.length === 0) levels.push('normal', 'hard');
 
   const jobs: Job[] = [];

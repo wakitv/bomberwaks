@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_RULES,
   Dir,
+  Ground,
   TICK_RATE,
   cleanName,
   createBody,
@@ -16,10 +17,15 @@ import {
 
 const SPEED = DEFAULT_RULES.baseSpeed;
 
-/** # is solid, b is a bomb. Everything outside the picture is solid. */
+/** # is solid, b is a bomb, ~ is water, = is ice. Everything outside the picture is solid. */
 function world(picture: string[]): MotionWorld {
   const at = (col: number, row: number) => picture[row]?.[col] ?? '#';
-  return { isSolid: (c, r) => at(c, r) === '#', hasBomb: (c, r) => at(c, r) === 'b' };
+  return {
+    isSolid: (c, r) => at(c, r) === '#',
+    hasBomb: (c, r) => at(c, r) === 'b',
+    passage: () => null,
+    groundAt: (c, r) => (at(c, r) === '~' ? Ground.Water : at(c, r) === '=' ? Ground.Ice : Ground.Plain),
+  };
 }
 
 const body = (x: number, y: number): MotionBody => ({ ...createBody({ col: 0, row: 0 }, Dir.Down, DEFAULT_RULES), x, y });

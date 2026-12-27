@@ -1,4 +1,4 @@
-import { Dir, TICK_RATE, type GridPos, type PowerUpKind } from '../src';
+import { Dir, TICK_RATE, type CharacterId, type GameRules, type GridPos, type PlayerSlot, type PowerUpKind } from '../src';
 import { describe, expect, it } from 'vitest';
 import { TestMatch, arenaFrom } from './helpers';
 
@@ -111,6 +111,86 @@ describe('bombs', () => {
   });
 });
 
+describe('tunnels', () => {
+  const open = (spawns: [GridPos, GridPos]) => arenaFrom([], { spawns, tunnels: { rows: [5], cols: [6] } });
+
+  it('lead from one side to the other, in every direction, and take no longer than a tile', () => {
+    for (const [dir, from, to] of [
+      [Dir.Left, at(1, 5), at(11, 5)],
+      [Dir.Right, at(11, 5), at(1, 5)],
+      [Dir.Up, at(6, 1), at(6, 9)],
+      [Dir.Down, at(6, 9), at(6, 1)],
+    ] as const) {
+      const match = new TestMatch(open([from, at(3, 3)])).hold(0, dir);
+      // Three tiles: to the edge, through the tunnel, and one more.
+      match.ms(3000 / 3.6);
+      const { x, y } = match.position(0);
+      expect(Math.abs(x - to.col) + Math.abs(y - to.row)).toBeLessThan(0.3);
+    }
+  });
+
+  it('are only where they belong', () => {
+    const match = new TestMatch(open([at(0, 4), at(12, 6)])).hold(0, Dir.Left).hold(1, Dir.Right).tick(30);
+    expect([match.position(0), match.position(1)]).toEqual([{ x: 0, y: 4 }, { x: 12, y: 6 }]);
+  });
+
+  it('can be left the way one came, and never put anyone off the grid', () => {
+    const match = new TestMatch(open([at(0, 5), at(3, 3)]));
+    for (const dir of [Dir.Left, Dir.Up, Dir.Down, Dir.Right, Dir.Left, Dir.Left, Dir.Right, Dir.Right, Dir.Up]) {
+      match.hold(0, dir);
+      for (let i = 0; i < 4; i++) {
+        const { x, y } = match.tick().position(0);
+        expect(x).toBeGreaterThan(-0.5);
+        expect(x).toBeLessThan(12.5);
+        expect(Number.isInteger(x) || Number.isInteger(y)).toBe(true);
+      }
+    }
+  });
+
+  it('are closed by a bomb at the other end, and a bomb in the tunnel lies on the last tile', () => {
+    const match = new TestMatch(open([at(0, 5), at(12, 5)])).bomb(1).tick().hold(1, Dir.Up).hold(0, Dir.Left).tick(20);
+    expect(match.position(0).x).toBeLessThanOrEqual(0);
+    match.bomb(0).tick();
+    expect(match.of('bomb-placed').map(({ bomb }) => [bomb.col, bomb.row])).toEqual([[12, 5], [0, 5]]);
+  });
+
+  it('do not let any fire through', () => {
+    const match = new TestMatch(open([at(0, 5), at(3, 3)]), { startingRange: 4 }).bomb(0).tick().hold(0, Dir.Left).ms(500).hold(0, Dir.None).ms(2700);
+    expect(match.of('explosion')[0]!.blasts[0]!.arms).toEqual([4, 4, 0, 4]);
+    expect(match.stats(0).lives).toBe(3);
+  });
+
+  it('let a rhino charge through', () => {
+    const match = new TestMatch(open([at(1, 5), at(3, 3)]), { firstAbilityMs: 0 }, ['rhino', 'panda']).hold(0, Dir.Left).tick().ability(0).ms(500);
+    expect(match.position(0).x).toBeGreaterThan(8);
+  });
+});
+
+describe('ice and water', () => {
+  const after = (row: string, characters: CharacterId[] = ['cat', 'panda']): number =>
+    new TestMatch(arenaFrom([row], { spawns: [at(0, 0), at(12, 10)] }), { firstAbilityMs: 0 }, characters).hold(0, Dir.Right).ms(1000).position(0).x;
+
+  it('make everyone faster and slower', () => {
+    const plain = after('.............');
+    expect(after('=============') / plain).toBeCloseTo(1.5, 1);
+    expect(after('~~~~~~~~~~~~~') / plain).toBeCloseTo(0.7, 1);
+  });
+
+  it('do not matter to a rhino in a charge', () => {
+    const charge = (row: string): number =>
+      new TestMatch(arenaFrom([row], { spawns: [at(0, 0), at(12, 10)] }), { firstAbilityMs: 0 }, ['rhino', 'panda']).hold(0, Dir.Right).tick().hold(0, Dir.None).ability(0).ms(500).position(0).x;
+    expect(Math.abs(charge('~~~~~~~~~~~~~') - charge('============='))).toBeLessThan(0.15);
+  });
+
+  it('stop a fire at the first water, but do not keep anyone in the water safe', () => {
+    const match = new TestMatch(arenaFrom(['....~....'], { spawns: [at(2, 0), at(5, 0)] }), { startingRange: 6 }).bomb(0).tick().hold(0, Dir.Down).ms(3200);
+    expect(match.of('explosion')[0]!.blasts[0]!.arms).toEqual([0, 6, 2, 2]);
+    expect(match.stats(1).lives).toBe(3);
+    const wet = new TestMatch(arenaFrom(['....~....'], { spawns: [at(2, 0), at(4, 0)] }), { startingRange: 6 }).bomb(0).tick().hold(0, Dir.Down).ms(3200);
+    expect(wet.stats(1).lives).toBe(2);
+  });
+});
+
 describe('damage', () => {
   it('costs one life per blast, then protects the player for a moment', () => {
     const match = new TestMatch(arenaFrom()).bomb(0).ms(3300);
@@ -166,6 +246,72 @@ describe('damage', () => {
   it('is not a draw when the second bomb was still ticking', () => {
     const match = new TestMatch(arenaFrom(), { startingLives: 1 }).bomb(0).ms(100).bomb(1).ms(3600);
     expect(match.sim.result).toMatchObject({ winner: 1, reason: 'elimination' });
+  });
+});
+
+describe('a squad', () => {
+  const FOUR: CharacterId[] = ['tiger', 'panda', 'lion', 'dog'];
+  const inRow = (...cols: number[]): GridPos[] => cols.map((col) => at(col, 7));
+  const squad = (rules: Partial<GameRules> = {}, spawns?: GridPos[], bots: PlayerSlot[] = []) =>
+    new TestMatch(arenaFrom([], { mode: 'squad', ...(spawns && { spawns }) }), { startingLives: 1, ...rules }, FOUR, bots);
+  const places = (match: TestMatch): number[] => match.sim.result!.players.map(({ place }) => place);
+
+  it('moves all four, up to the walls of the larger arena', () => {
+    const match = squad().hold(0, Dir.Right).hold(1, Dir.Left).hold(2, Dir.Down).hold(3, Dir.Up).ms(6000);
+    expect([0, 1, 2, 3].map((slot) => match.position(slot as PlayerSlot))).toEqual([{ x: 18, y: 14 }, { x: 0, y: 0 }, { x: 0, y: 14 }, { x: 18, y: 0 }]);
+  });
+
+  it('goes on until only one player is left, and puts the others in the order in which they went out', () => {
+    const match = squad().bomb(2).ms(500).bomb(0).ms(3400);
+    expect(match.sim.result).toBeNull();
+    expect(match.of('player-eliminated').map(({ slot }) => slot)).toEqual([2, 0]);
+    match.bomb(3).ms(3600);
+    expect(match.sim.result).toMatchObject({ winner: 1, reason: 'elimination' });
+    expect(places(match)).toEqual([3, 1, 4, 2]);
+  });
+
+  it('is a draw only between the last ones', () => {
+    const match = squad().bomb(2).ms(500).bomb(0).bomb(1).bomb(3).ms(3600);
+    expect(match.sim.result).toMatchObject({ winner: null, reason: 'elimination' });
+    expect(places(match)).toEqual([1, 1, 4, 1]);
+  });
+
+  it('gives a hit to whoever has lit the fire', () => {
+    const match = squad({ startingLives: 3 }, [at(3, 7), at(5, 7), at(3, 5), at(18, 14)]).bomb(0).tick().hold(0, Dir.Left).ms(3400);
+    expect(match.of('player-hurt')).toEqual([{ type: 'player-hurt', slot: 1, by: 0 }, { type: 'player-hurt', slot: 2, by: 0 }]);
+    expect(match.stats(0)).toMatchObject({ hits: 2, selfHits: 0 });
+  });
+
+  it('is won by the most lives when the time is up', () => {
+    const match = squad({ startingLives: 3, matchMs: 5000 }).bomb(1).bomb(2).ms(5100);
+    expect(match.sim.result).toMatchObject({ winner: null, reason: 'time' });
+    expect(places(match)).toEqual([1, 3, 3, 1]);
+  });
+
+  it('goes on without a player who leaves, and ends when only one is left', () => {
+    const match = squad().ms(500);
+    match.sim.withdraw([1]);
+    match.tick();
+    expect(match.of('player-left')).toEqual([{ type: 'player-left', slot: 1 }]);
+    expect(match.stats(1).alive).toBe(false);
+    expect(match.sim.result).toBeNull();
+    match.ms(100);
+    match.sim.withdraw([0, 2]);
+    expect(match.sim.result).toMatchObject({ winner: 3, reason: 'forfeit' });
+    expect(places(match)).toEqual([2, 4, 2, 1]);
+    expect(match.sim.result!.players.map(({ hasLeft }) => hasLeft)).toEqual([true, true, true, false]);
+  });
+
+  it('does not wait for the bots once every person is out', () => {
+    const match = squad({}, undefined, [1, 2, 3]).bomb(0).ms(3400);
+    expect(match.sim.result).toMatchObject({ reason: 'only-bots' });
+    expect(match.sim.result!.winner).not.toBe(0);
+    expect(places(match)[0]).toBe(4);
+  });
+
+  it('slows down everyone near a panda, but nobody else', () => {
+    const match = new TestMatch(arenaFrom([], { mode: 'squad', spawns: inRow(9, 6, 13, 18) }), { firstAbilityMs: 0 }, ['panda', 'cat', 'cat', 'cat']).ability(0).tick();
+    expect(match.sim.state().motion.map(([, , , , , , , , , slowed]) => slowed > 0)).toEqual([false, true, true, false]);
   });
 });
 

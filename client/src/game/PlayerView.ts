@@ -29,7 +29,7 @@ export interface PlayerFrame {
   protected: boolean;
   /** Milliseconds for which the ability still goes on. */
   busy: number;
-  /** The opponent has slowed them down. */
+  /** Someone has slowed them down. */
   slowed: boolean;
 }
 

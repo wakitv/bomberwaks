@@ -1,7 +1,8 @@
 import type { CharacterId } from './characters';
 import { POSITION_SCALE, TICK_RATE, ticksIn } from './constants';
+import type { Terrain } from './grid';
 import { speedForLevel, type GameRules } from './rules';
-import { Dir, type GridPos } from './types';
+import { Dir, Ground, type GridPos } from './types';
 
 /*
  * Movement shared by the server, which is always right, and the client, which
@@ -10,13 +11,15 @@ import { Dir, type GridPos } from './types';
  * A player always stands on the line between two neighbouring tile centres, so
  * at least one coordinate is a whole number at any time. That keeps everyone
  * aligned to the grid and makes collisions exact: nothing can be clipped into.
+ * In a tunnel, that line goes on past the edge of the arena, almost half a tile
+ * on each side. There a player gets from one end to the other.
  *
  * Everything that changes the way a player moves is counted in inputs, one per
  * tick, and not in time. So both sides agree on it to the tick, whatever the
  * connection does.
  */
 
-export interface MotionWorld {
+export interface MotionWorld extends Pick<Terrain, 'passage' | 'groundAt'> {
   /** Walls, crates, and everything outside the arena. */
   isSolid(col: number, row: number): boolean;
   hasBomb(col: number, row: number): boolean;
@@ -70,9 +73,11 @@ export interface Actor {
 const BUFFER_TICKS = 5;
 /** How far a player is nudged sideways to get around a corner, in tiles. */
 const CORNER_ASSIST = 0.7;
+/** How far into a tunnel a player walks before they come out of the other end, in tiles. Up to here, they still stand on the last tile. */
+const MOUTH = 0.45;
 const EPSILON = 1e-6;
 
-const quantize = (value: number): number => Math.round(value * POSITION_SCALE) / POSITION_SCALE;
+const quantize = (value: number): number => Math.round(value * POSITION_SCALE) / POSITION_SCALE + 0;
 
 export function createBody({ col, row }: GridPos, facing: Dir, rules: GameRules): MotionBody {
   return { x: col, y: row, facing, moving: false, bombBuffer: 0, abilityBuffer: 0, cooldown: ticksIn(rules.firstAbilityMs), busy: 0, slowed: 0 };
@@ -80,26 +85,38 @@ export function createBody({ col, row }: GridPos, facing: Dir, rules: GameRules)
 
 /** The tile a player counts as standing on. */
 export function occupiedCell(body: Pick<MotionBody, 'x' | 'y'>): GridPos {
-  return { col: Math.round(body.x), row: Math.round(body.y) };
+  // Adding nothing turns -0 into 0.
+  return { col: Math.round(body.x) + 0, row: Math.round(body.y) + 0 };
 }
 
 /** Whether the ability leaves no time for anything else. A sprint does. */
 export const isOccupied = ({ busy }: Pick<MotionBody, 'busy'>, character: CharacterId): boolean => busy > 0 && character !== 'tiger';
 
-/** Tiles per second, with everything that makes a player faster or slower at the moment. */
-export function speedOf({ busy, slowed }: Pick<MotionBody, 'busy' | 'slowed'>, { character, speedLevel, rules }: Pick<Actor, 'character' | 'speedLevel' | 'rules'>): number {
+/** How the floor changes the speed of everyone who walks on it. */
+export function groundFactor(ground: Ground, rules: GameRules): number {
+  if (ground === Ground.Ice) return rules.iceFactor;
+  return ground === Ground.Water ? rules.waterFactor : 1;
+}
+
+/** Tiles per second, with everything that makes a player faster or slower at the moment. Nothing stops a charge. */
+export function speedOf(
+  { busy, slowed }: Pick<MotionBody, 'busy' | 'slowed'>,
+  { character, speedLevel, rules }: Pick<Actor, 'character' | 'speedLevel' | 'rules'>,
+  ground: Ground = Ground.Plain,
+): number {
   if (busy > 0 && character === 'rhino') {
     const { reach, activeMs } = rules.abilities.rhino;
     return (reach * 1000) / activeMs;
   }
-  const speed = speedForLevel(rules, speedLevel) + (busy > 0 && character === 'tiger' ? rules.sprintBonus : 0);
+  const speed = (speedForLevel(rules, speedLevel) + (busy > 0 && character === 'tiger' ? rules.sprintBonus : 0)) * groundFactor(ground, rules);
   return slowed > 0 ? speed * rules.slowFactor : speed;
 }
 
 /** Applies one input: a bomb if one is wanted and allowed, then movement, then the ability. */
 export function stepBody(body: MotionBody, command: InputCommand, actor: Actor): void {
   const { character, world } = actor;
-  const distance = speedOf(body, actor) / TICK_RATE;
+  const { col, row } = occupiedCell(body);
+  const distance = speedOf(body, actor, world.groundAt(col, row)) / TICK_RATE;
   if (command.bomb) body.bombBuffer = BUFFER_TICKS;
   if (command.ability) body.abilityBuffer = BUFFER_TICKS;
   if (body.cooldown > 0) body.cooldown--;
@@ -113,6 +130,8 @@ export function stepBody(body: MotionBody, command: InputCommand, actor: Actor):
       body.moving = advance(body, body.facing, distance, {
         hasBomb: (col, row) => world.hasBomb(col, row),
         isSolid: (col, row) => world.isSolid(col, row) && !actor.smash(col, row),
+        passage: (col, row) => world.passage(col, row),
+        groundAt: (col, row) => world.groundAt(col, row),
       });
       // Whatever does not give way ends the charge.
       if (!body.moving) body.busy = 0;
@@ -157,9 +176,15 @@ function advance(body: MotionBody, dir: Dir, budget: number, world: MotionWorld)
   let across = horizontal ? body.y : body.x;
   let left = budget;
 
+  const tile = (a: number, c: number): GridPos => (horizontal ? { col: a, row: c } : { col: c, row: a });
+  /** Where a tunnel leads from here, along the way. */
+  const exit = (a: number, c: number): number | null => {
+    const { col, row } = tile(a, c);
+    const end = world.passage(col, row);
+    return end && (horizontal ? end.col : end.row);
+  };
   const blocked = (a: number, c: number): boolean => {
-    const col = horizontal ? a : c;
-    const row = horizontal ? c : a;
+    const { col, row } = tile(exit(a, c) ?? a, c);
     return world.hasBomb(col, row) || world.isSolid(col, row);
   };
 
@@ -195,12 +220,14 @@ function advance(body: MotionBody, dir: Dir, budget: number, world: MotionWorld)
     // crossed by someone who is already standing on it.
     const standingOnTarget = Math.round(along) === target;
     if (!standingOnTarget && blocked(target, across)) break;
-    const gap = Math.abs(target - along);
+    const other = exit(target, across);
+    const end = other === null ? target : target - sign * (1 - MOUTH);
+    const gap = Math.abs(end - along);
     if (gap > left + EPSILON) {
       along += sign * left;
       left = 0;
     } else {
-      along = target;
+      along = other === null ? target : other - sign * MOUTH;
       left -= gap;
     }
   }

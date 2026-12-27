@@ -3,6 +3,8 @@ export * from './address';
 export * from './characters';
 export * from './constants';
 export * from './grid';
+export * from './modes';
+export * from './places';
 export * from './movement';
 export * from './protocol';
 export * from './rules';

@@ -1,8 +1,11 @@
-import { GRID_COLS, GRID_ROWS, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { MODES, type GridSize, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+
+/** The size of the arena in the world. There is only ever one, and `MatchView` puts it there. */
+export const arena: GridSize = { cols: MODES.duel.cols, rows: MODES.duel.rows };
 
 /** World coordinates of a tile. The arena is centred on the origin, one unit per tile. */
-export const tileX = (col: number): number => col - (GRID_COLS - 1) / 2;
-export const tileZ = (row: number): number => row - (GRID_ROWS - 1) / 2;
+export const tileX = (col: number): number => col - (arena.cols - 1) / 2;
+export const tileZ = (row: number): number => row - (arena.rows - 1) / 2;
 
 /**
  * Draw order for solid scenery, nearest first. What is hidden behind something
@@ -21,6 +24,8 @@ export interface TeamColors {
 export const TEAM: Record<PlayerSlot, TeamColors> = {
   0: { main: 0x2a62f4, deep: 0x15328f, bright: 0x7fc4ff, css: '#2a5fe8' },
   1: { main: 0xe8392a, deep: 0x861410, bright: 0xffa05c, css: '#df3623' },
+  2: { main: 0x1c9c48, deep: 0x0b5528, bright: 0x7ee08e, css: '#178a3e' },
+  3: { main: 0xb032c8, deep: 0x5f1470, bright: 0xf08cff, css: '#a42abb' },
 };
 
 export const POWER_UP_COLOR: Record<PowerUpKind, number> = {
@@ -31,24 +36,12 @@ export const POWER_UP_COLOR: Record<PowerUpKind, number> = {
   special: 0xb45cff,
 };
 
+/** What is the same everywhere. Each place has colours of its own, in `places.ts`. */
 export const WORLD = {
   cream: 0xf6e2b8,
-  tileLight: 0xfff1d2,
-  tileDark: 0xf2d5a0,
-  stone: 0x7787b4,
-  stoneLight: 0xa4b2d8,
-  stoneDark: 0x4c5a86,
-  glaze: 0x2aa39a,
   brass: 0xe2a63c,
   wood: 0xc9803f,
   woodLight: 0xe9ab63,
   woodDark: 0x8a4f26,
   iron: 0x262a44,
-  grass: 0x5fae72,
-  grassDark: 0x3c8562,
-  rock: 0x7a6a8c,
-  rockDark: 0x4a3f63,
-  blossom: 0xff9d9a,
-  blossomLight: 0xffcdb4,
-  lantern: 0xffb65c,
 } as const;

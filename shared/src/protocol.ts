@@ -1,5 +1,6 @@
 import { parseCharacter } from './characters';
 import { MAX_NAME_LENGTH, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from './constants';
+import type { GameMode } from './modes';
 import type { InputCommand } from './movement';
 import {
   Dir,
@@ -9,7 +10,7 @@ import {
   type MatchResult,
   type MatchState,
   type MotionWire,
-  type Pair,
+  type PerPlayer,
   type PlayerSlot,
   type PlayerStats,
   type PowerUpKind,
@@ -54,6 +55,8 @@ export type RoomPhase = 'lobby' | 'countdown' | 'playing' | 'paused' | 'results'
 export interface MemberView extends Profile {
   playerId: string;
   slot: PlayerSlot;
+  /** The server plays for them. */
+  isBot: boolean;
   isHost: boolean;
   ready: boolean;
   online: boolean;
@@ -75,8 +78,10 @@ export interface PauseView {
 export interface RoomView {
   code: string;
   kind: 'private' | 'quick';
+  mode: GameMode;
   phase: RoomPhase;
-  members: Pair<MemberView | null>;
+  /** As many places as the mode has. null is a place that nobody has taken. */
+  members: PerPlayer<MemberView | null>;
   series: SeriesScore;
   /** Server time at which play starts. Set during the countdown. */
   countdownEndsAt: number | null;
@@ -104,13 +109,15 @@ export type GameEvent =
   | { type: 'power-up-burned'; id: number }
   | { type: 'player-hurt'; slot: PlayerSlot; by: PlayerSlot }
   | { type: 'shield-broken'; slot: PlayerSlot }
-  | { type: 'player-eliminated'; slot: PlayerSlot; by: PlayerSlot };
+  | { type: 'player-eliminated'; slot: PlayerSlot; by: PlayerSlot }
+  /** Gone for good, while the others play on. */
+  | { type: 'player-left'; slot: PlayerSlot };
 
 export interface Snapshot {
   tick: number;
-  motion: Pair<MotionWire>;
+  motion: PerPlayer<MotionWire>;
   /** Only the players whose stats changed since the last snapshot. */
-  stats?: Pair<PlayerStats | null>;
+  stats?: PerPlayer<PlayerStats | null>;
   events?: GameEvent[];
 }
 
@@ -126,9 +133,10 @@ export interface SessionReady {
   result: MatchResult | null;
 }
 
-/** A line of the leaderboard that all players share. */
+/** A line of the leaderboard that all players share. There is one for each mode. */
 export interface RankingLine extends Profile {
   rank: number;
+  isBot: boolean;
   /** The highest score in a single match. */
   best: number;
   wins: number;
@@ -136,11 +144,12 @@ export interface RankingLine extends Profile {
 }
 
 export interface RankingView {
+  mode: GameMode;
   /** The best players, the very best first. */
   top: RankingLine[];
-  /** Where the player who asks stands. null until they have finished a match online. */
+  /** Where the player who asks stands. null until they have finished a match in this mode. */
   me: RankingLine | null;
-  /** How many players have finished a match online. */
+  /** How many players have finished a match, including bots. */
   total: number;
   /** Without a database, the server forgets everything when it stops. */
   isKept: boolean;
@@ -148,23 +157,38 @@ export interface RankingView {
   isComplete: boolean;
 }
 
+/** How a search for opponents is going. */
+export interface SearchView {
+  mode: GameMode;
+  /** Everyone who is waiting for the same match, and how many it takes. */
+  waiting: number;
+  needed: number;
+  /** Server time at which the search began. */
+  since: number;
+  /** Server time from which on a player may ask for bots, and at which they come anyway. */
+  offerAt: number;
+  fillAt: number;
+}
+
 /** seq, dir, alt, bomb, ability */
 export type InputWire = [number, Dir, Dir, 0 | 1, 0 | 1];
 
 export interface ClientToServerEvents {
   'profile:update': (payload: Identity, ack: Ack<null>) => void;
-  'room:create': (ack: Ack<RoomView>) => void;
+  'room:create': (payload: { mode: GameMode }, ack: Ack<RoomView>) => void;
   'room:join': (payload: { code: string }, ack: Ack<RoomView>) => void;
   'room:leave': (ack: Ack<null>) => void;
-  /** The match starts as soon as both players are ready. */
+  /** The match starts as soon as every place is taken and everyone is ready. */
   'room:ready': (payload: { ready: boolean }, ack: Ack<null>) => void;
   /** Go from the result screen back to the lobby. */
   'room:return': (ack: Ack<null>) => void;
-  'queue:join': (ack: Ack<null>) => void;
+  'queue:join': (payload: { mode: GameMode }, ack: Ack<SearchView>) => void;
+  /** Take bots for the places that are still open, and start. Only possible once they have been offered. */
+  'queue:bots': (ack: Ack<null>) => void;
   'queue:leave': (ack: Ack<null>) => void;
   'match:input': (input: InputWire) => void;
   'match:rematch': (payload: { want: boolean }, ack: Ack<null>) => void;
-  'ranking:get': (ack: Ack<RankingView>) => void;
+  'ranking:get': (payload: { mode: GameMode }, ack: Ack<RankingView>) => void;
   'net:ping': (ack: (reply: { serverTime: number; playersOnline: number }) => void) => void;
 }
 
@@ -172,6 +196,7 @@ export interface ServerToClientEvents {
   'session:ready': (payload: SessionReady) => void;
   /** The same session was opened somewhere else, for example in a duplicated tab. */
   'session:replaced': () => void;
+  'queue:state': (search: SearchView) => void;
   'room:state': (room: RoomView) => void;
   'room:closed': (payload: { reason: RoomClosedReason }) => void;
   'match:start': (match: MatchState) => void;

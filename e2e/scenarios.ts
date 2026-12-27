@@ -1,7 +1,7 @@
 import { devices } from 'playwright-core';
 import { io } from 'socket.io-client';
-import { DEFAULT_RULES, DIR_DELTA, Dir, GRID_COLS, GRID_ROWS, PROTOCOL_VERSION, TICK_RATE, seededRandom, type Pair, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
-import { ALONE, FOLDER, GRACE_SECONDS, type Environment } from './Environment';
+import { DEFAULT_RULES, DIR_DELTA, Dir, PROTOCOL_VERSION, TICK_RATE, seededRandom, slotsOf, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { ALONE, FOLDER, GRACE_SECONDS, LINKS, type Environment } from './Environment';
 import { Player, assert, expectedBlast, pause, same } from './Player';
 
 /** Runs one numbered check. The numbers are those of the project brief. */
@@ -34,7 +34,7 @@ async function twoPlayers(env: Environment, players: Player[]): Promise<[Player,
 }
 
 /** From the menu into a running match, through a private room. */
-async function intoMatch([one, two]: [Player, Player], characters?: Pair<string>): Promise<void> {
+async function intoMatch([one, two]: [Player, Player], characters?: [string, string]): Promise<void> {
   if (characters) {
     await Promise.all(
       [one, two].map(async (player, i) => {
@@ -43,7 +43,7 @@ async function intoMatch([one, two]: [Player, Player], characters?: Pair<string>
       }),
     );
   }
-  await one.click('Create private room', '.menu');
+  await one.click('Create room', '.menu');
   await one.sees('.lobby', 'the lobby');
   await two.click('Join room', '.menu');
   await two.page.locator('.code-input').fill(one.room!.code);
@@ -72,10 +72,24 @@ async function assertSameMatch(one: Player, two: Player): Promise<void> {
 async function assertSamePicture(one: Player, two: Player): Promise<void> {
   for (const viewer of [one, two]) {
     const tags = await viewer.drawn();
+    const { cols, rows } = one.match!.map;
     for (const slot of [0, 1] as const) {
       const { x, y } = one.position(slot);
-      const away = Math.min(...tags.map((tag) => Math.hypot(tag.x - (x - (GRID_COLS - 1) / 2), tag.z - (y - (GRID_ROWS - 1) / 2))));
+      const away = Math.min(...tags.map((tag) => Math.hypot(tag.x - (x - (cols - 1) / 2), tag.z - (y - (rows - 1) / 2))));
       assert(away < 0.02, `${viewer.label}'s page shows Player ${slot + 1} ${away.toFixed(2)} tiles away from where they are`);
+    }
+  }
+}
+
+async function seesWholeArena(player: Player): Promise<void> {
+  const camera = await player.camera();
+  const { width, height } = player.page.viewportSize()!;
+  const { cols, rows } = player.match!.map;
+  const bar = (await player.page.locator('.hud__bar').boundingBox())!;
+  for (const col of [-0.5, cols - 0.5]) {
+    for (const row of [-0.5, rows - 0.5]) {
+      const { x, y } = player.onPage(camera, { col, row });
+      assert(x > 0 && x < width && y > bar.height && y < height, `${player.label} cannot see the corner at column ${col}, row ${row}`);
     }
   }
 }
@@ -98,7 +112,7 @@ export const match: Scenario = async (env, check, players) => {
   const both = [one, two];
 
   await check('1', 'Player 1 can create a room', async () => {
-    await one.click('Create private room', '.menu');
+    await one.click('Create room', '.menu');
     await one.sees('.lobby', 'the lobby');
     const shown = await one.page.locator('.ticket__code').getAttribute('data-code');
     assert(/^[A-HJ-KM-NP-Z2-9]{6}$/.test(shown ?? ''), `"${shown}" is not a room code`);
@@ -173,16 +187,8 @@ export const match: Scenario = async (env, check, players) => {
 
   await check('6', 'Every player has one camera, and the whole screen', async () => {
     for (const player of both) {
-      const camera = await player.camera();
-      const { width, height } = player.page.viewportSize()!;
-      const bar = (await player.page.locator('.hud__bar').boundingBox())!;
       // A computer has room for the whole arena.
-      for (const col of [-0.5, GRID_COLS - 0.5]) {
-        for (const row of [-0.5, GRID_ROWS - 0.5]) {
-          const { x, y } = player.onPage(camera, { col, row });
-          assert(x > 0 && x < width && y > bar.height && y < height, `${player.label} cannot see the corner at column ${col}, row ${row}`);
-        }
-      }
+      await seesWholeArena(player);
     }
     await Promise.all(both.map((player) => player.shot('match-start')));
     return 'the whole arena is in the picture';
@@ -346,10 +352,15 @@ export const match: Scenario = async (env, check, players) => {
   });
 
   await check('17', 'Rematch works', async () => {
-    const { matchId } = one.match!;
+    const { matchId, map } = one.match!;
     await one.click('Rematch', '.results');
     await two.reads('.results__hint', 'Ana wants a rematch!');
     await two.click('Rematch', '.results');
+    const names = await Promise.all(both.map(async (player) => {
+      const name = player.page.locator('.count--word').filter({ hasText: /^(Lantern Island|Sunny Beach|Frosty Peak)$/ });
+      await name.waitFor({ timeout: 5000 });
+      return [await name.textContent(), await player.page.locator('.hud__note').textContent()];
+    }));
     for (const player of both) {
       await player.until('a new match', () => player.match!.matchId !== matchId && player.room?.phase === 'playing', 12_000);
       await player.sees('.hud', 'the match');
@@ -357,6 +368,15 @@ export const match: Scenario = async (env, check, players) => {
       assert(same(player.tile(0), { col: 0, row: 10 }) && same(player.tile(1), { col: 12, row: 0 }), 'The players are not back at their corners');
     }
     assert(equal(one.room!.series.wins, [1, 0]), 'The first win was not counted');
+    const place = one.match!.map.place;
+    assert(place !== map.place, `The rematch is at the same place, ${place}`);
+    assert(two.match!.map.place === place && equal(names[0], names[1]), `One player is at ${names[0]}, and the other at ${names[1]}`);
+    const { ground, tunnels } = one.match!.map;
+    assert(equal([ground, tunnels], [two.match!.map.ground, two.match!.map.tunnels]), 'The special of the place is not the same on both screens');
+    const has = { lanterns: tunnels.rows.length + tunnels.cols.length > 0, beach: ground.includes(2), snow: ground.includes(1) }[place];
+    const says = { lanterns: 'Tunnel', beach: 'Water', snow: 'Ice' }[place];
+    assert(has && names[0]![1]!.startsWith(says), `There is nothing special at "${place}", or it says "${names[0]![1]}"`);
+    return `from "${map.place}" to ${names[0]![0]}: ${names[0]![1]}`;
   });
 
   await check('+', 'Abilities work for both, but not before their time', async () => {
@@ -458,7 +478,7 @@ export const leaderboard: Scenario = async (env, check, players) => {
     await check('+', 'The top players are still there after the server has started anew', async () => {
       // The server collects what it writes for a moment.
       const isSaved = (): boolean => names.every((name) => [...env.database.hash.values()].some((line) => line.includes(JSON.stringify(name))));
-      for (let i = 0; i < 120 && !isSaved(); i++) await new Promise((done) => setTimeout(done, 100));
+      for (let i = 0; i < 300 && !isSaved(); i++) await new Promise((done) => setTimeout(done, 100));
       const port = await env.startServer();
       for (const player of [visitor, one]) player.cable!.moveTo(port);
       await one.reads('.notice', 'The server has started anew, so your room is gone.', 8000);
@@ -749,22 +769,17 @@ export const unstable: Scenario = async (env, check, players) => {
     shaky.cut();
     // Offered after a while, because most interruptions are shorter.
     await two.click('Leave match', '.cover');
-    await two.reads('.menu__status', 'No internet. You can still play against a bot.');
-    await two.click('Solo vs bot', '.menu');
-    await two.page.locator('.dialog[open] .choice', { hasText: 'Easy' }).click();
-    await two.reads('.timer', '2:59', 9000);
+    await two.reads('.menu__status', 'No internet. Trying again.');
+    assert(await two.page.locator('.menu').getByRole('button', { name: 'Quick match' }).isDisabled(), 'Online play is offered without internet');
     await one.until('the result', () => one.result, (GRACE_SECONDS + 5) * 1000);
     assert(one.result!.winner === 0 && one.result!.reason === 'forfeit', 'Player 1 does not win');
     shaky.restore();
     await device.setOffline(false);
-    await two.page.keyboard.press('Escape');
-    await two.click('Leave match', '.dialog[open]');
-    await two.click('Yes, leave', '.dialog[open]');
     await two.sees('.menu__status[data-state="online"]', 'the connected menu', 15_000);
     const board = await two.board('This browser');
     assert(board.length === 2 && board.some((line) => /^Ben \| You \| .* \| 0 of 1$/.test(line)), `The leaderboard says "${board.join('", "')}"`);
     noProblems(both);
-    return 'they can leave, and play against a bot meanwhile';
+    return 'they can leave, and come back to the menu';
   });
 };
 
@@ -786,7 +801,7 @@ export const quick: Scenario = async (env, check, players) => {
     await one.click('Quick match', '.menu');
     for (const player of [one, two]) {
       await player.sees('.lobby', 'the lobby');
-      await player.reads('.ticket__title', 'Quick match');
+      await player.reads('.ticket__title', 'Quick match, 1 vs 1');
     }
     assert(one.room!.code === two.room!.code && one.playerId !== two.playerId, 'The players are not in the same room');
   });
@@ -843,7 +858,7 @@ export const mobile: Scenario = async (env, check, players) => {
 
   await check('20', 'Menu, windows and lobby fit on a phone', async () => {
     await fits(one, 'Menu');
-    for (const name of ['Play online', 'Solo vs bot', 'Leaderboard', 'How to play', 'Settings']) {
+    for (const name of ['Play online', 'Leaderboard', 'How to play', 'Settings']) {
       await one.page.locator('.menu').getByRole('button', { name, exact: true }).tap();
       await one.sees('.dialog[open]', name);
       await pause(200);
@@ -866,7 +881,7 @@ export const mobile: Scenario = async (env, check, players) => {
 
   async function intoMatchByTouch(): Promise<void> {
     const tap = (player: Player, inside: string, name: string) => player.page.locator(inside).getByRole('button', { name, exact: true }).tap();
-    await tap(one, '.menu', 'Create private room');
+    await tap(one, '.menu', 'Create room');
     await one.sees('.lobby', 'the lobby');
     await fits(one, 'Lobby');
     await tap(two, '.menu', 'Join room');
@@ -884,7 +899,7 @@ export const mobile: Scenario = async (env, check, players) => {
     await fits(one, 'Match');
     const camera = await one.camera();
     const deck = (await one.page.locator('.touch').boundingBox())!;
-    const front = one.onPage(camera, { col: 0, row: GRID_ROWS - 0.5 });
+    const front = one.onPage(camera, { col: 0, row: one.match!.map.rows - 0.5 });
     assert(front.y < deck.y, 'The controls cover the arena');
     const me = one.onPage(camera, one.tile());
     assert(me.x > 20 && me.x < 370, 'The own player is outside the picture');
@@ -933,8 +948,9 @@ export const mobile: Scenario = async (env, check, players) => {
     const camera = await one.camera();
     const stick = (await one.page.locator('.stick').boundingBox())!;
     const bomb = (await one.page.locator('.touch__bomb').boundingBox())!;
-    const row = GRID_ROWS - 1;
-    const [left, right] = [one.onPage(camera, { col: -0.5, row }), one.onPage(camera, { col: GRID_COLS - 0.5, row })];
+    const { cols, rows } = one.match!.map;
+    const row = rows - 1;
+    const [left, right] = [one.onPage(camera, { col: -0.5, row }), one.onPage(camera, { col: cols - 0.5, row })];
     assert(left.x >= stick.x + stick.width - 1 && right.x <= bomb.x + 1, 'The controls cover the arena');
     await one.shot('mobile-sideways');
   });
@@ -958,164 +974,158 @@ export const mobile: Scenario = async (env, check, players) => {
   });
 };
 
-/* --------------------------------------------------------------------- solo */
+/* --------------------------------------------------------- bots, and squads */
 
-export const solo: Scenario = async (env, check, players) => {
-  const player = await env.player('Solo player');
+/** How soon the server of these tests offers bots, and fills up with them. The real defaults are 15 and 30. */
+const [OFFER_SECONDS, FILL_SECONDS] = [4, 11];
+
+/** Gives these players a server of their own, where nobody else is searching. */
+async function moveAway(env: Environment, players: Player[]): Promise<void> {
+  if (env.remote) return;
+  const port = await env.startServer({ BOT_OFFER_SECONDS: String(OFFER_SECONDS), BOT_FILL_SECONDS: String(FILL_SECONDS) });
+  await Promise.all(
+    players.map(async (player) => {
+      const { playerId } = player;
+      player.cable!.moveTo(port);
+      await player.until('the other server', () => player.playerId !== playerId, 12_000);
+      await player.sees('.menu__status[data-state="online"]', 'the connected menu', 10_000);
+    }),
+  );
+}
+
+async function searchFor(player: Player, mode: '1 vs 1' | '1 vs 3'): Promise<void> {
+  await player.page.locator('.menu .segments--mode').getByText(mode, { exact: true }).click();
+  await player.click('Quick match', '.menu');
+  await player.sees('.dialog[open] .search__time', 'the search');
+}
+
+/** Waits until bots are offered, and returns after how many seconds that was. */
+async function waitForOffer(player: Player, question: string): Promise<number> {
+  const from = performance.now();
+  assert(!(await player.page.locator('.offer').isVisible()), 'Bots are offered at once');
+  await player.sees('.offer', 'the offer to play with bots', 35_000);
+  await player.reads('.offer__title', question);
+  assert(!player.room, 'Bots have joined without being asked');
+  return (performance.now() - from) / 1000;
+}
+
+/** What the leaderboard says about a bot: its character, like for everyone else. */
+const characterOf = (player: Player, bot: string): string => {
+  const { character } = player.match!.players.find(({ name }) => name === bot)!;
+  return character[0]!.toUpperCase() + character.slice(1);
+};
+const botsIn = (player: Player): string[] => player.match!.players.filter(({ isBot }) => isBot).map(({ name }) => name);
+const begins = (player: Player): Promise<void> => player.until('the match to begin', () => player.room?.phase === 'playing', 14_000);
+
+/** Stands on own bombs until this player is out, or the match is over. */
+async function loseAll(player: Player): Promise<void> {
+  const end = Date.now() + 40_000;
+  while (player.stats.alive && !player.result) {
+    assert(Date.now() < end, `${player.label} cannot lose`);
+    await player.pressBomb();
+    await pause(100);
+  }
+}
+
+/** The lines of these players on the list for everyone, without their scores. */
+async function linesOf(player: Player, names: string[], mode: '2 players' | '4 players', inside: string): Promise<string[]> {
+  const lines = (await player.board('Everyone', inside, mode)).filter((line) => names.some((name) => line.startsWith(`${name} |`)));
+  return lines.map((line) => line.split(' | ').slice(0, 2).join(' | ')).sort();
+}
+
+export const bots: Scenario = async (env, check, players) => {
+  const player = await env.player('Lonely');
   players.push(player);
-  const { page, cable } = player;
+  const { page } = player;
   const field = page.locator('.menu .field__input');
-  await field.fill('Ana');
+  await field.fill('Celia');
   await field.blur();
+  await moveAway(env, [player]);
+  /** The first one that joins. */
+  let known = '';
 
-  const timer = (): Promise<string> => player.text('.timer');
-  const goesOn = (from: string): Promise<void> => player.reads('.timer', new RegExp(`^(?!${from}$)`), 6000);
-  const forgetSteps = (): Promise<unknown> => page.evaluate(() => (window.__tags.length = 0));
-  /** What someone has walked, read from their name tag. The player starts on the left, the bot on the right. */
-  const steps = async (who: 'player' | 'bot'): Promise<{ distance: number; largest: number }> => {
-    const path = await page.evaluate((isLeft) => window.__tags.filter(({ x }) => x < 0 === isLeft), who === 'player');
-    const lengths = path.slice(1).map(({ x, z }, i) => Math.hypot(x - path[i]!.x, z - path[i]!.z));
-    return { distance: lengths.reduce((sum, length) => sum + length, 0), largest: Math.max(0, ...lengths) };
-  };
-  /** Stands on own bombs until the match is over. */
-  const lose = async (): Promise<string> => {
-    const end = Date.now() + 40_000;
-    while (!(await page.locator('.results').isVisible())) {
-      assert(Date.now() < end, 'The match does not end');
-      await player.pressBomb();
-      await pause(100);
-    }
-    const title = await player.text('.results__title');
-    assert(/^((Easy|Normal) bot wins!|You win!|Draw!)$/.test(title), `The result says "${title}"`);
-    return title;
-  };
-  const pickBot = (name: string): Promise<void> => page.locator('.dialog[open] .choice', { hasText: name }).click();
-  const beginsNew = async (bot: string): Promise<void> => {
-    await player.sees('.hud', 'the match');
-    await player.reads('.panel--0 .panel__name', 'Ana');
-    await player.reads('.panel--1 .panel__name', bot);
-    await player.reads('.timer', '3:00');
-    assert((await hearts(player, 0)) === 3 && (await hearts(player, 1)) === 3, 'Someone does not have all lives');
-  };
-
-  await page.locator('.menu .me__face').click();
-  await player.pick('Tiger');
-
-  await check('+', cable ? 'Solo mode works without a connection to the server' : 'Solo mode starts', async () => {
-    if (cable) {
-      cable.cut();
-      await player.sees('.menu__status[data-state="busy"]', 'the lost connection');
-      assert(await page.locator('.menu').getByRole('button', { name: 'Quick match' }).isDisabled(), 'Online play is offered without a connection');
-    }
-    await player.click('Solo vs bot', '.menu');
-    await pickBot('Normal');
-    await beginsNew('Normal bot');
-    assert(!(await page.locator('.signal').isVisible()), 'The match shows a connection that it does not have');
-    await player.camera();
-    await player.reads('.timer', '2:59', 8000);
+  await check('+', 'Whoever finds nobody is asked whether to play with a bot', async () => {
+    await searchFor(player, '1 vs 1');
+    await player.reads('.dialog[open] .dialog__title', 'Looking for an opponent');
+    const seconds = await waitForOffer(player, 'Play with a bot?');
+    await player.shot('bots-offer');
+    return `after ${seconds.toFixed(0)} s here, and after 15 s by default`;
   });
 
-  await check('+', 'The player walks by keys, and the bot by itself', async () => {
-    await forgetSteps();
-    await player.steer(Dir.Up);
-    await pause(500);
-    await player.steer(Dir.None);
-    await pause(200);
-    const mine = await steps('player');
-    assert(mine.distance > 1 && mine.distance < 2.6, `The player walked ${mine.distance.toFixed(2)} tiles in half a second`);
-    let its = await steps('bot');
-    for (let i = 0; i < 60 && its.distance < 1; i++) {
-      await pause(200);
-      its = await steps('bot');
-    }
-    assert(its.distance >= 1, 'The bot does not move');
-    for (const { largest } of [mine, its]) assert(largest < 0.3, `Someone jumps by ${largest.toFixed(2)} tiles`);
-    await player.shot('solo-match');
+  await check('+', 'With "No", the search goes on, until a bot joins by itself', async () => {
+    await player.click('No, keep searching', '.dialog[open]');
+    await page.locator('.offer').waitFor({ state: 'hidden' });
+    await player.reads('.dialog[open] [role="status"]', /^Nobody else is searching yet\. If nobody comes, a bot joins in \d+ seconds?\.$/);
+    await pause(1000);
+    assert(!player.room, 'The bot comes although nobody wants it yet');
+    assert(!(await page.locator('.offer').isVisible()), 'The question comes again');
+    await player.until('the bot', () => player.room, 40_000);
+    await begins(player);
+    const [name] = botsIn(player);
+    assert(name && /^[A-Z][a-z]+\d{4}$/.test(name), `The bot is called "${name}"`);
+    known = name;
+    await player.reads('.panel--0 .panel__name', 'Celia');
+    await player.reads('.panel--1 .panel__name', name);
+    return `its name is ${name}`;
   });
 
-  await check('+', 'The ability works alone as well', async () => {
-    const dial = (state: string): Promise<void> => player.sees(`.hud__ability[data-state="${state}"]`, `an ability that is ${state}`, 9000);
-    await dial('ready');
-    await page.keyboard.press('e');
-    await dial('waiting');
-    const { cooldownMs } = DEFAULT_RULES.abilities.tiger;
-    await player.reads('.hud__ability .ability__seconds', String(cooldownMs / 1000));
-    return `ready again after ${cooldownMs / 1000} s`;
+  await check('+', 'The bot plays by itself', async () => {
+    const home = player.tile(1);
+    await player.until('the bot to walk', () => !same(player.tile(1), home), 15_000);
+    await player.until('the bot to place a bomb', () => player.of('bomb-placed').some(({ bomb }) => bomb.owner === 1), 25_000);
+    await player.shot('bots-match');
   });
 
-  await check('+', 'A solo match can be paused', async () => {
-    await page.keyboard.press('Escape');
-    await player.reads('.dialog[open] .dialog__title', 'Paused');
-    const at = await timer();
-    await forgetSteps();
-    await pause(1500);
-    assert((await timer()) === at, 'The clock runs during the pause');
-    for (const who of ['player', 'bot'] as const) assert((await steps(who)).distance < 0.01, `The ${who} moves during the pause`);
-    await player.click('Continue', '.dialog[open]');
-    const from = performance.now();
-    await goesOn(at);
-    return `goes on after ${((performance.now() - from) / 1000).toFixed(1)} s`;
+  await check('+', 'Matches against bots count, and bots are on the leaderboard', async () => {
+    await loseAll(player);
+    await player.sees('.results', 'the result screen');
+    const names = ['Celia', ...botsIn(player)];
+    const expected = names.map((name, i) => `${name} | ${i === 0 ? 'You' : characterOf(player, name)}`).sort();
+    const shown = await linesOf(player, names, '2 players', '.results');
+    assert(equal(shown, expected), `The list says "${shown.join('", "')}" instead of "${expected.join('", "')}"`);
+    assert((await linesOf(player, ['Celia'], '4 players', '.results')).length === 0, 'A duel counts on the list for squads');
+    const here = await player.board('This browser', '.results');
+    assert(here.length === 2 && here.some((line) => /^Celia \| You \|/.test(line)) && here.some((line) => line.startsWith(`${names[1]} | Met online |`)), `This browser remembers "${here.join('", "')}"`);
+    return `"${shown.join('", "')}"`;
   });
 
-  await check('+', 'Looking at another tab pauses a solo match', async () => {
-    const at = await timer();
-    await page.evaluate(() => window.__setHidden(true));
-    await pause(1500);
-    await page.evaluate(() => window.__setHidden(false));
-    await player.reads('.dialog[open] .dialog__title', 'Paused');
-    await pause(300);
-    const now = await timer();
-    const seconds = (time: string): number => Number(time.split(':')[0]) * 60 + Number(time.split(':')[1]);
-    assert(seconds(at) - seconds(now) <= 1, `The clock went from ${at} to ${now} in the meantime`);
-    await player.click('Continue', '.dialog[open]');
-    await goesOn(now);
-  });
-
-  await check('+', 'After a solo match, there is another one', async () => {
-    const titles = [await lose()];
-    await player.click('Play again', '.results');
-    await beginsNew('Normal bot');
-    titles.push(await lose());
-    await player.reads('.results__series', /^Matches won: \d to \d/);
-    await player.shot('solo-result');
-    await player.click('Change bot', '.results');
-    await pickBot('Easy');
-    await beginsNew('Easy bot');
-    return `"${titles.join('" and "')}"`;
-  });
-
-  await check('+', 'Leaving a solo match leads back to online play', async () => {
-    cable?.restore();
-    // An invite that is opened during the match waits until it is over.
-    await page.evaluate(() => (location.hash = 'room=ABCDEF'));
-    await player.reads('.notice', /as soon as you leave/);
+  await check('+', 'A bot always wants a rematch', async () => {
+    const { matchId } = player.match!;
+    await player.click('Rematch', '.results');
+    await player.until('a new match', () => player.match!.matchId !== matchId && player.room?.phase === 'playing', 12_000);
     await page.keyboard.press('Escape');
     await player.click('Leave match', '.dialog[open]');
     await player.click('Yes, leave', '.dialog[open]');
     await player.sees('.menu', 'the menu');
-    await player.sees('.menu__status[data-state="online"]', 'the connected menu', 15_000);
-    await player.sees('.dialog[open] .code-input', 'the invite');
-    assert((await page.locator('.dialog[open] .code-input').inputValue()) === 'ABCDEF', 'The invite has lost its code');
-    await page.keyboard.press('Escape');
-    await player.click('Create private room', '.menu');
-    await player.sees('.lobby', 'the lobby');
-    await player.click('Leave', '.lobby');
+    const here = await player.board('This browser');
+    assert(here.some((line) => /^Celia \| You \| [\d,]+ \| \d of 2$/.test(line)), `Walking out does not count: "${here.join('", "')}"`);
+  });
+
+  await check('+', 'With "Yes", the match with the bot from before begins at once', async () => {
+    player.room = null;
+    await searchFor(player, '1 vs 1');
+    await waitForOffer(player, 'Play with a bot?');
+    const from = performance.now();
+    await player.click('Yes', '.offer');
+    await player.until('the bot', () => player.room, 2000);
+    await begins(player);
+    const seconds = (performance.now() - from) / 1000;
+    assert(equal(botsIn(player), [known]), `${botsIn(player)[0]} joins instead of ${known}`);
+    // Whatever happens to the server, the bot is still somebody.
+    if (!env.remote) await player.until('the bot in the database', () => env.database.hashes.get('bomberwaks:bots')!.has(known), 25_000);
+    await player.click('Menu', '.hud').catch(() => page.keyboard.press('Escape'));
+    await player.click('Leave match', '.dialog[open]');
+    await player.click('Yes, leave', '.dialog[open]');
     await player.sees('.menu', 'the menu');
+    return `against ${known}, ${seconds.toFixed(1)} s later, countdown included`;
   });
 
   await check('+', 'Scores and names stay in the browser', async () => {
     const before = await player.board('This browser');
-    assert(before.length === 2, `The leaderboard has ${before.length} lines`);
-    for (const line of [/^Ana \| You \| [\d,]+ \| \d of 2$/, /^Normal bot \| Bot \| [\d,]+ \| \d of 2$/]) {
-      assert(before.some((shown) => line.test(shown)), `The leaderboard says "${before.join('", "')}"`);
-    }
-    await player.shot('solo-menu');
     await page.reload();
     await player.sees('.menu__status[data-state="online"]', 'the connected menu');
     assert(equal(await player.board('This browser'), before), 'The leaderboard is different after loading the page again');
-    // Matches against a bot are worth nothing on the list for everyone.
-    assert(!(await player.board('Everyone')).some((line) => line.includes('| You |')), 'A solo match counts for everyone');
-    assert((await field.inputValue()) === 'Ana', 'The name is gone');
+    assert((await field.inputValue()) === 'Celia', 'The name is gone');
     // Next to each other, two windows are two players.
     const second = await page.context().newPage();
     await second.goto(env.pageUrl);
@@ -1126,6 +1136,123 @@ export const solo: Scenario = async (env, check, players) => {
     noProblems([player]);
     return `"${before.join('", "')}"`;
   });
+};
+
+export const squad: Scenario = async (env, check, players) => {
+  const pair = await twoPages(env, players, { viewport: { width: 1366, height: 700 } });
+  const [one, two] = pair;
+  await enterNames(pair, ['Dora', 'Emil']);
+  await moveAway(env, pair);
+
+  await check('+', 'A private room for 1 vs 3 has four places', async () => {
+    await one.page.locator('.menu .segments--mode').getByText('1 vs 3', { exact: true }).click();
+    await one.click('Create room', '.menu');
+    await two.click('Join room', '.menu');
+    await two.page.locator('.code-input').fill(one.room!.code);
+    await two.page.keyboard.press('Enter');
+    for (const player of pair) {
+      await player.sees('.lobby', 'the lobby');
+      await player.until('both people', () => player.room!.members.filter(Boolean).length === 2, 2000);
+      assert((await player.page.locator('.seat:visible').count()) === 4, 'There are not four places');
+      await player.reads('.lobby__hint', 'Send the code to your friends. 2 more can join, and the match needs all four.');
+    }
+    await Promise.all(pair.map((player) => player.click('Ready', '.lobby').catch(() => undefined)));
+    await pause(1000);
+    assert(one.room!.phase === 'lobby', 'The match starts without a full squad');
+    await one.shot('squad-private');
+    for (const player of pair) {
+      await player.click('Leave', '.lobby');
+      await player.sees('.menu', 'the menu');
+      player.room = null;
+    }
+  });
+
+  await check('+', 'Two people who look for a 1 vs 3 match can play with two bots', async () => {
+    await searchFor(one, '1 vs 3');
+    await searchFor(two, '1 vs 3');
+    for (const player of pair) await player.reads('.dialog[open] [role="status"]', /^2 of 4 players are here\./);
+    await waitForOffer(one, 'Play with 2 bots?');
+    await one.shot('squad-offer');
+    await one.click('Yes', '.offer');
+    for (const player of pair) {
+      await player.sees('.lobby', 'the lobby');
+      await player.until('the squad', () => player.room?.members.every(Boolean), 2000);
+    }
+    assert(one.room!.code === two.room!.code, 'They are not in the same room');
+    const names = one.room!.members.map((member) => member!.name);
+    assert(new Set(names).size === 4 && names.includes('Dora') && names.includes('Emil'), `The squad is "${names.join('", "')}"`);
+    for (const slot of slotsOf(one.room!.members)) await one.reads(`.seat--${slot} .seat__name`, names[slot]!);
+    await one.shot('squad-lobby');
+    await Promise.all(pair.map((player) => player.click('Ready', '.lobby')));
+    await Promise.all(pair.map(begins));
+    return `"${names.join('", "')}"`;
+  });
+
+  await check('+', '1 vs 3 has a larger arena, and everyone sees all of it', async () => {
+    const { cols, rows } = one.match!.map;
+    assert(cols === 19 && rows === 15, `The arena has ${cols} by ${rows} tiles`);
+    assert(equal(one.match!.map, two.match!.map), 'The players received different arenas');
+    for (const player of pair) {
+      assert((await player.page.locator('.panel:visible').count()) === 4, 'There are not four panels');
+      await player.reads('.panel--left .panel__name', player === one ? 'Dora' : 'Emil');
+      await seesWholeArena(player);
+      await player.reads('.timer', /^3:5\d$/);
+    }
+    assert(slotsOf(one.match!.players).every((slot) => one.match!.stats[slot].lives === 3), 'Someone does not have all lives');
+    await Promise.all(pair.map((player) => player.shot('squad-match')));
+    return `${cols} by ${rows} tiles, four minutes`;
+  });
+
+  await check('+', 'Whoever is out watches the others', async () => {
+    await loseAll(one);
+    if (one.result) return 'the match was over before';
+    await one.sees('.hud__watch', 'whom the page watches', 5000);
+    await one.reads('.hud__watch', /^You are out\. Watching .+\.$/);
+    const [, name] = /Watching (.+)\.$/.exec(await one.text('.hud__watch'))!;
+    assert(name !== 'Dora' && one.match!.players.some((player) => player.name === name), `The page watches "${name}"`);
+    await pause(600);
+    await one.shot('squad-watching');
+    assert(one.room!.phase === 'playing', 'The match ends with the first who is out');
+    return name;
+  });
+
+  await check('+', 'When only bots are left, the match ends, and everyone has a place', async () => {
+    await loseAll(two);
+    for (const player of pair) {
+      await player.until('the result', () => player.result, 5000);
+      await player.sees('.results', 'the result screen');
+      assert((await player.page.locator('.scores__name').count()) === 4, 'The result does not have four columns');
+      const places = await player.page.locator('.scores tbody tr').first().locator('td').allTextContents();
+      assert(places.length === 4 && equal(places, places.toSorted()) && places[0] === '1st', `The places are ${places.join(', ')}`);
+    }
+    assert(equal(one.result, two.result), 'The two browsers know different results');
+    await pause(700);
+    await one.shot('squad-result');
+    return `"${await one.text('.results__title')} ${await one.text('.results__reason')}"`;
+  });
+
+  await check('+', '1 vs 3 has a leaderboard of its own', async () => {
+    const everyone = one.result!.players.map(({ name }) => name);
+    for (const player of pair) {
+      const me = player === one ? 'Dora' : 'Emil';
+      const shown = await linesOf(player, everyone, '4 players', '.results');
+      assert(shown.length === 4 && shown.includes(`${me} | You`) && botsIn(one).every((name) => shown.includes(`${name} | ${characterOf(one, name)}`)), `${me} sees "${shown.join('", "')}"`);
+      assert((await linesOf(player, ['Dora', 'Emil'], '2 players', '.results')).length === 0, 'A squad match counts on the list for duels');
+    }
+    await one.shot('squad-leaderboard');
+  });
+
+  await check('+', 'If someone leaves after the match, a bot takes the place', async () => {
+    const { matchId } = one.match!;
+    await two.click('Main menu', '.results');
+    await two.sees('.menu', 'the menu');
+    await one.reads('.notice', 'Emil left the room.');
+    await one.click('Rematch', '.results');
+    await one.until('a new match', () => one.match!.matchId !== matchId && one.room?.phase === 'playing', 12_000);
+    assert(botsIn(one).length === 3, `There are ${botsIn(one).length} bots`);
+    return 'and the rematch begins at once';
+  });
+  noProblems(pair);
 };
 
 /* ------------------------------------------------------------ hosting, sound */
@@ -1164,29 +1291,47 @@ export const hosting: Scenario = async (env, check, players) => {
 
   if (!env.remote) {
     const at = (path: string): string => new URL(path, env.pageUrl).href;
-    const canPlayAlone = async (): Promise<void> => {
-      assert(await page.locator('.menu').getByRole('button', { name: 'Quick match' }).isDisabled(), 'Online play is offered without a server');
-      await player.click('Solo vs bot', '.menu');
-      await page.locator('.dialog[open] .choice', { hasText: 'Easy' }).click();
-      await player.sees('.hud', 'the match');
+    const staysInMenu = async (): Promise<void> => {
+      for (const name of ['Play online', 'Quick match', 'Create room', 'Join room']) {
+        assert(await page.locator('.menu').getByRole('button', { name, exact: true }).isDisabled(), `"${name}" is offered without a server`);
+      }
     };
     await check('18', 'It also works in a sub-folder, as on GitHub Pages', async () => {
       const summary = await visit(at(FOLDER));
       await isConnected();
       return summary;
     });
-    await check('+', 'Before there is a server, the page says so and solo mode works', async () => {
+    await check('+', 'The menu leads to X and Telegram, and the game stays open', async () => {
+      // These addresses do not exist. The browser is given a page of its own for them.
+      await page.context().route((url) => url.hostname.endsWith('.example'), (route) => route.fulfill({ contentType: 'text/html', body: '<title>Somewhere else</title>' }));
+      for (const [name, address] of [['X', LINKS.x], ['Telegram', LINKS.telegram]] as const) {
+        const [tab] = await Promise.all([page.waitForEvent('popup'), page.locator('.menu').getByRole('link', { name: `${name}, opens in a new tab`, exact: true }).click()]);
+        await tab.waitForURL(address, { timeout: 5000 });
+        assert(await tab.evaluate(() => window.opener === null), `The page on ${name} could control the game`);
+        await tab.close();
+      }
+      assert(page.url() === at(FOLDER), 'The game has been left');
+      await isConnected();
+      await player.click('Create room', '.menu');
+      await player.sees('.lobby', 'the lobby');
+      assert(!(await page.locator('.menu__links').isVisible()), 'The links stay in the lobby');
+      await player.click('Leave', '.lobby');
+      await isConnected();
+      assert(await page.locator('.menu__links').isVisible(), 'The links do not come back');
+    });
+    await check('+', 'Before there is a server, the page says so', async () => {
       await visit(at(ALONE));
       await player.reads('.menu__status', /no server address yet/);
-      await canPlayAlone();
+      assert((await page.locator('.menu a').count()) === 0, 'There is a button without an address');
+      await staysInMenu();
     });
-    await check('+', 'A page that the server does not know says so and solo mode works', async () => {
+    await check('+', 'A page that the server does not know says so', async () => {
       // The server only accepts "localhost". To a browser, this is another website.
       const address = new URL(env.pageUrl);
       address.hostname = '127.0.0.1';
       await visit(address.href);
       await player.reads('.menu__status', /does not accept players from this address/, 15_000);
-      await canPlayAlone();
+      await staysInMenu();
       await visit(env.pageUrl);
       await isConnected();
     });

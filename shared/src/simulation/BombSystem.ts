@@ -1,5 +1,5 @@
 import { breathOf, type Breath } from '../abilities';
-import { blastCells, cellIndex } from '../grid';
+import { blastCells } from '../grid';
 import { occupiedCell } from '../movement';
 import type { GameRules } from '../rules';
 import type { BlastState, BombState, GridPos } from '../types';
@@ -81,7 +81,7 @@ export class BombSystem {
   pickUp(bomb: BombState, owner: PlayerEntity): void {
     bomb.active = false;
     this.bombs.delete(bomb.id);
-    this.byCell.delete(cellIndex(bomb.col, bomb.row));
+    this.byCell.delete(this.collision.indexOf(bomb.col, bomb.row));
     this.collision.removeBomb(bomb.col, bomb.row);
     owner.stats.activeBombs--;
     owner.statsChanged = true;
@@ -89,7 +89,7 @@ export class BombSystem {
 
   private putDown(bomb: BombState): void {
     this.bombs.set(bomb.id, bomb);
-    this.byCell.set(cellIndex(bomb.col, bomb.row), bomb);
+    this.byCell.set(this.collision.indexOf(bomb.col, bomb.row), bomb);
     this.collision.addBomb(bomb.col, bomb.row);
   }
 
@@ -113,7 +113,7 @@ export class BombSystem {
     if (due.length === 0) return null;
     this.breaths = [];
 
-    const chain = chainReaction(due, (index) => this.byCell.get(index), this.collision);
+    const chain = chainReaction(due, (col, row) => this.byCell.get(this.collision.indexOf(col, row)), this.collision);
     const blasts = chain.map(
       ({ bomb: { id, owner, col, row, special, ...rest }, arms, corners }): BlastState => ({
         id,
@@ -131,7 +131,7 @@ export class BombSystem {
     const crates = new Map<number, BlastState>();
     for (const blast of blasts) {
       for (const { col, row } of blastCells(blast)) {
-        const index = cellIndex(col, row);
+        const index = this.collision.indexOf(col, row);
         if (this.collision.isCrate(col, row) && !crates.has(index)) crates.set(index, blast);
       }
     }

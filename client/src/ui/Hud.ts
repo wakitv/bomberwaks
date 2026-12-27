@@ -1,4 +1,4 @@
-import type { MatchPlayerInfo, Pair, PlayerSlot, PlayerStats } from '@bomberwaks/shared';
+import { slotsOf, type MatchPlayerInfo, type PerPlayer, type PlayerSlot, type PlayerStats } from '@bomberwaks/shared';
 import type { Covered } from '../camera/FollowCamera';
 import type { PaintPortrait } from '../game/Portraits';
 import type { AbilityState } from '../multiplayer/MatchClient';
@@ -27,7 +27,7 @@ class Stat {
   }
 }
 
-/** Tells both players whether someone's ability is ready, or how long it still takes. */
+/** Tells everyone whether someone's ability is ready, or how long it still takes. */
 class AbilityStat {
   readonly element = h('li', { class: 'stat stat--ability' });
   private readonly picture = h('span', { class: 'stat__ability' });
@@ -68,36 +68,33 @@ class StatusPanel {
   private readonly speed = new Stat('speed', 'Speed');
   private readonly special = new Stat('star', 'Starburst bombs');
   private readonly shield = new Stat('shield', 'Shield');
-  private readonly out = h('span', { class: 'stamp', hidden: true }, 'Out');
+  private readonly out = h('span', { class: 'stamp', hidden: true });
   /** Tells why this player stands still. */
   private readonly silence = warning('No signal', 'panel__silence');
   private shownLives = -1;
 
   constructor(
     readonly slot: PlayerSlot,
-    private readonly paint: PaintPortrait,
+    { name, character }: MatchPlayerInfo,
+    { isLocal, look, lives, paint }: { isLocal: boolean; look: 'left' | 'right' | 'small'; lives: number; paint: PaintPortrait },
   ) {
     this.element = h(
       'section',
-      { class: `panel panel--${slot}`, attrs: { 'aria-label': `Player ${slot + 1}` } },
+      { class: `panel panel--${slot} panel--${look}`, attrs: { 'aria-label': `Player ${slot + 1}`, 'data-slot': String(slot) } },
       h('span', { class: 'panel__face' }, this.face),
       h('div', { class: 'panel__who' }, h('div', { class: 'panel__line' }, this.name, this.you), h('div', { class: 'panel__line' }, this.lives, this.score)),
       h('ul', { class: 'panel__stats' }, this.ability.element, this.bombs.element, this.range.element, this.speed.element, this.special.element, this.shield.element),
       this.out,
       this.silence,
     );
-  }
-
-  begin({ name, character }: MatchPlayerInfo, isLocal: boolean, lives: number): void {
     setText(this.name, name);
-    this.paint(this.face, character, this.slot);
+    paint(this.face, character, slot);
     this.ability.begin(character);
     show(this.you, isLocal);
-    this.lives.replaceChildren(...Array.from({ length: lives }, () => icon('heart')));
-    this.shownLives = -1;
+    this.lives.append(...Array.from({ length: lives }, () => icon('heart')));
   }
 
-  update(stats: PlayerStats, ability: AbilityState, clock: number, isSilent: boolean): void {
+  update({ stats, ability, isSilent, hasLeft }: HudPlayer, clock: number): void {
     this.ability.update(ability);
     show(this.silence, isSilent);
     if (stats.lives !== this.shownLives) {
@@ -118,6 +115,7 @@ class StatusPanel {
     if (shield > 0) this.shield.set(`${shield}s`);
     this.element.classList.toggle('panel--out', !stats.alive);
     show(this.out, !stats.alive);
+    setText(this.out, hasLeft ? 'Left' : 'Out');
   }
 }
 
@@ -126,16 +124,23 @@ function warning(text: string, place: string): HTMLElement {
   return h('p', { class: `warning ${place}`, hidden: true, attrs: { role: 'status' } }, icon('nosignal'), text);
 }
 
+export interface HudPlayer {
+  stats: PlayerStats;
+  ability: AbilityState;
+  /** The server hears nothing from them. */
+  isSilent: boolean;
+  hasLeft: boolean;
+}
+
 export interface HudFrame {
-  stats: Pair<PlayerStats>;
-  abilities: Pair<AbilityState>;
+  players: PerPlayer<HudPlayer>;
   clock: number;
   matchMs: number;
   /** Round-trip time, or null while there is no connection. */
   ping: number | null;
   signal: SignalState;
-  /** The server hears nothing from the opponent. */
-  isOpponentSilent: boolean;
+  /** Whom the camera follows after we are out. */
+  watched: string | null;
 }
 
 /** Everything on top of the arena during a match. */
@@ -147,7 +152,14 @@ export class Hud {
   readonly ability = new AbilityButton('hud__ability');
   /** About our own line. */
   readonly warning = warning('Your signal is weak', 'hud__warning');
-  private readonly panels: Pair<StatusPanel>;
+  /** Whoever is out can watch the others. */
+  private readonly watch = h('p', { class: 'hud__watch', hidden: true, attrs: { role: 'status' } });
+  /** What is special about the place, while the match begins. */
+  private readonly note = h('p', { class: 'hud__note', hidden: true, attrs: { role: 'status' } });
+  private panels: StatusPanel[] = [];
+  /** A duel has one player on each side of the timer. In a squad, everyone else is on the right. */
+  private readonly left = h('div', { class: 'hud__side hud__side--left' });
+  private readonly right = h('div', { class: 'hud__side hud__side--right' });
   /** Burns down as the match time runs out. */
   private readonly fuse = h('div', { class: 'fuse', attrs: { 'aria-hidden': 'true' } }, h('i', { class: 'fuse__cord' }), h('i', { class: 'fuse__spark' }));
   private readonly timer = h('output', { class: 'timer', attrs: { role: 'timer', 'aria-label': 'Time left' } });
@@ -159,19 +171,21 @@ export class Hud {
   private readonly bannerText = h('span', { class: 'banner__text' });
   private readonly count = h('div', { class: 'count', hidden: true, attrs: { 'aria-live': 'assertive' } });
   private countHidesAt = 0;
-  private localSlot: PlayerSlot = 0;
-  /** Points at the opponent while they are outside the picture. */
-  private readonly finder = h('div', { class: 'finder', hidden: true, attrs: { 'aria-hidden': 'true' } }, icon('arrow'));
+  /** They point at everyone who is outside the picture. */
+  private readonly finders = ([0, 1, 2, 3] as const).map((slot) => h('div', { class: `finder finder--${slot}`, hidden: true, attrs: { 'aria-hidden': 'true', 'data-slot': String(slot) } }, icon('arrow')));
   /** The page, and the part of it that nothing covers. */
   private page = { width: 0, height: 0 };
   private free = { left: 0, right: 0, top: 0, bottom: 0 };
 
-  constructor(openMenu: () => void, soundButton: HTMLElement, paint: PaintPortrait) {
-    this.panels = [new StatusPanel(0, paint), new StatusPanel(1, paint)];
+  constructor(
+    openMenu: () => void,
+    soundButton: HTMLElement,
+    private readonly paint: PaintPortrait,
+  ) {
     this.bar = h(
       'header',
       { class: 'hud__bar' },
-      this.panels[0].element,
+      this.left,
       h(
         'div',
         { class: 'cluster' },
@@ -185,23 +199,32 @@ export class Hud {
         ),
         this.fuse,
       ),
-      this.panels[1].element,
+      this.right,
     );
     this.banner.append(this.bannerTitle, this.bannerText);
-    this.element = h('div', { class: 'hud screen' }, this.finder, this.bar, this.ability.element, this.warning, this.count, this.banner);
+    this.element = h('div', { class: 'hud screen' }, ...this.finders, this.bar, this.ability.element, this.warning, this.watch, this.note, this.count, this.banner);
   }
 
-  begin(players: Pair<MatchPlayerInfo>, localSlot: PlayerSlot, lives: number, isOnline: boolean): void {
-    this.localSlot = localSlot;
-    for (const panel of this.panels) panel.begin(players[panel.slot], panel.slot === localSlot, lives);
-    show(this.link, isOnline);
+  begin(players: PerPlayer<MatchPlayerInfo>, localSlot: PlayerSlot, lives: number): void {
+    const isSquad = players.length > 2;
+    this.panels = slotsOf(players).map((slot) => {
+      const isLocal = slot === localSlot;
+      const look = isSquad ? (isLocal ? 'left' : 'small') : slot === 0 ? 'left' : 'right';
+      return new StatusPanel(slot, players[slot], { isLocal, look, lives, paint: this.paint });
+    });
+    const isLeft = ({ slot }: StatusPanel): boolean => (isSquad ? slot === localSlot : slot === 0);
+    this.left.replaceChildren(...this.panels.filter(isLeft).map(({ element }) => element));
+    this.right.replaceChildren(...this.panels.filter((panel) => !isLeft(panel)).map(({ element }) => element));
+    this.bar.classList.toggle('hud__bar--squad', isSquad);
     show(this.warning, false);
-    this.finder.classList.toggle('finder--1', localSlot === 0);
+    show(this.watch, false);
+    show(this.note, false);
+    for (const finder of this.finders) show(finder, false);
     show(this.banner, false);
     show(this.count, false);
   }
 
-  /** Keeps messages and the pointer to the opponent within the visible part of the arena. */
+  /** Keeps messages and pointers within the visible part of the arena. */
   setView(width: number, height: number, { top, bottom, side }: Covered): void {
     this.page = { width, height };
     this.free = { left: side, right: width - side, top, bottom: height - bottom };
@@ -209,19 +232,23 @@ export class Hud {
     this.element.style.setProperty('--middle', `${(this.free.top + this.free.bottom) / 2}px`);
   }
 
-  /** Where the opponent is on the page, in pixels. */
-  pointAt({ x, y }: { x: number; y: number }): void {
+  /** Where the others are on the page, in pixels. Those who are out are not on the list. */
+  pointAt(others: readonly { slot: PlayerSlot; x: number; y: number }[]): void {
     const { left, right, top, bottom } = this.free;
-    // The touch controls are see-through, the strip at the top is not.
-    const outside = x < 0 || x > this.page.width || y < top || y > this.page.height;
-    show(this.finder, outside);
-    if (!outside) return;
-    const [atX, atY] = [Math.max(left + 24, Math.min(right - 24, x)), Math.max(top + 24, Math.min(bottom - 24, y))];
-    this.finder.style.transform = `translate(${atX}px, ${atY}px) rotate(${Math.atan2(y - atY, x - atX)}rad)`;
+    this.finders.forEach((finder, slot) => {
+      const other = others.find((each) => each.slot === slot);
+      // The touch controls are see-through, the strip at the top is not.
+      const isOutside = !!other && (other.x < 0 || other.x > this.page.width || other.y < top || other.y > this.page.height);
+      show(finder, isOutside);
+      if (!isOutside) return;
+      const { x, y } = other;
+      const [atX, atY] = [Math.max(left + 24, Math.min(right - 24, x)), Math.max(top + 24, Math.min(bottom - 24, y))];
+      finder.style.transform = `translate(${atX}px, ${atY}px) rotate(${Math.atan2(y - atY, x - atX)}rad)`;
+    });
   }
 
-  update({ stats, abilities, clock, matchMs, ping, signal, isOpponentSilent }: HudFrame, now: number): void {
-    for (const panel of this.panels) panel.update(stats[panel.slot], abilities[panel.slot], clock, isOpponentSilent && panel.slot !== this.localSlot);
+  update({ players, clock, matchMs, ping, signal, watched }: HudFrame, now: number): void {
+    for (const panel of this.panels) panel.update(players[panel.slot], clock);
     const left = Math.max(0, matchMs - clock);
     const seconds = Math.ceil(left / 1000);
     setText(this.timer, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
@@ -231,7 +258,9 @@ export class Hud {
     const quality = ping === null || signal === 'lost' ? 0 : signal === 'weak' || ping >= 180 ? 1 : ping < 90 ? 3 : 2;
     if (this.signal.dataset.quality !== String(quality)) this.signal.dataset.quality = String(quality);
     setText(this.ping, quality === 0 ? 'no signal' : `${Math.round(ping!)} ms`);
-    show(this.warning, signal === 'weak');
+    show(this.warning, signal === 'weak' && !watched);
+    show(this.watch, !!watched);
+    if (watched) setText(this.watch, `You are out. Watching ${watched}.`);
     if (!this.count.hidden && now > this.countHidesAt) show(this.count, false);
   }
 
@@ -243,6 +272,11 @@ export class Hud {
     this.count.textContent = text;
     this.count.classList.toggle('count--word', text.length > 1);
     replay(this.count, 'count--hit');
+  }
+
+  setNote(text: string | null): void {
+    show(this.note, text !== null);
+    if (text !== null) setText(this.note, text);
   }
 
   setBanner(title: string | null, text = ''): void {

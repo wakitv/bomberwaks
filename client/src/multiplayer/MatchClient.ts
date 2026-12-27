@@ -11,8 +11,10 @@ import {
   encodeInput,
   inBounds,
   occupiedCell,
+  slotsOf,
   speedOf,
   stepBody,
+  terrainOf,
   type AbilityScene,
   type AbilityWorld,
   type BlastState,
@@ -25,11 +27,12 @@ import {
   type MatchState,
   type MotionBody,
   type MotionWire,
-  type Pair,
+  type PerPlayer,
   type PlayerSlot,
   type PlayerStats,
   type PowerUpState,
   type Snapshot,
+  type Terrain,
 } from '@bomberwaks/shared';
 import { Signal, type SignalState } from './Signal';
 import { Timeline } from './Timeline';
@@ -62,7 +65,7 @@ export interface Pose {
   speed: number;
   /** Milliseconds for which the ability still goes on: a sprint, a charge, a deep breath, or digging. */
   busy: number;
-  /** The opponent has slowed this player down. */
+  /** Someone has slowed this player down. */
   slowed: boolean;
 }
 
@@ -107,8 +110,8 @@ const CORRECTION_RATE = 14;
 const HEARTBEAT_MS = 500;
 /** If the page did not draw anything for this long, it was busy itself. That says nothing about the line. */
 const FROZEN_MS = 250;
-/** The opponent is not heard of for this long before we are told. Pages in the background speak up less often. */
-const OPPONENT_SILENCE_MS = HEARTBEAT_MS + 300;
+/** Someone is not heard of for this long before we are told. Pages in the background speak up less often. */
+const SILENCE_MS = HEARTBEAT_MS + 300;
 /** How far our own time may be ahead of the clock on the screen, and how quickly it adapts, per second. */
 const MAX_LEAD_MS = 1000;
 const LEAD_RATE = 5;
@@ -123,18 +126,20 @@ const isJump = (a: { x: number; y: number }, b: { x: number; y: number }): boole
  *
  * Our own player is predicted: every input is applied at once with the same code
  * the server uses, and sent. When the server answers, we take its position and
- * apply the inputs it has not seen yet on top. The opponent is shown a moment in
+ * apply the inputs it has not seen yet on top. Everyone else is shown a moment in
  * the past, gliding between positions the server has confirmed. The server is
  * always right. Nothing here decides anything.
  */
 export class MatchClient {
-  readonly stats: Pair<PlayerStats>;
+  readonly stats: PerPlayer<PlayerStats>;
+  /** Those who have left the match, as far as we have seen it. */
+  readonly left = new Set<PlayerSlot>();
   readonly powerUps = new Map<number, PowerUpState>();
   private readonly cells: Cell[];
   private readonly bombs = new Map<number, BombState>();
   /** Everything that has gone off, until its fire is out. */
   private blasts: BlastState[];
-  private readonly world: AbilityWorld;
+  private readonly world: AbilityWorld & Terrain;
   private readonly timeline = new Timeline();
   private readonly signal = new Signal();
 
@@ -149,8 +154,9 @@ export class MatchClient {
   /** Crates that are shown as broken, and the input that did it, until the server has confirmed it. */
   private readonly shownSmashes = new Map<number, number>();
   private seq: number;
-  private motion: Pair<MotionWire>;
-  private remote: RemoteSample[] = [];
+  private motion: PerPlayer<MotionWire>;
+  /** Where everyone else has been lately. */
+  private readonly remote: PerPlayer<RemoteSample[]>;
 
   private tick: number;
   private shownClock: number;
@@ -160,7 +166,8 @@ export class MatchClient {
   /** Nothing comes from the server at the moment. Until it does, we stand still. */
   private isCutOff = false;
   private silentTicks = 0;
-  private opponentHeardAt = 0;
+  /** When the server has last heard something new from each player. */
+  private readonly heardAt: PerPlayer<number>;
   private lastInputAt = 0;
   private lastUpdateAt = 0;
 
@@ -168,10 +175,10 @@ export class MatchClient {
     readonly match: MatchState,
     readonly slot: PlayerSlot,
     private readonly hooks: MatchHooks,
-    /** Against a bot, nothing can get lost. */
-    private readonly isOnline = true,
   ) {
-    this.stats = [{ ...match.stats[0] }, { ...match.stats[1] }];
+    this.stats = match.stats.map((stats) => ({ ...stats })) as PerPlayer<PlayerStats>;
+    this.remote = match.players.map((): RemoteSample[] => []) as PerPlayer<RemoteSample[]>;
+    this.heardAt = match.players.map(() => 0) as PerPlayer<number>;
     this.cells = [...match.map.cells];
     for (const bomb of match.bombs) this.bombs.set(bomb.id, bomb);
     this.blasts = match.blasts;
@@ -184,8 +191,13 @@ export class MatchClient {
     this.previous = { x: this.body.x, y: this.body.y };
     this.remember(match.tick, match.motion);
     this.world = {
-      isWall: (col, row) => !inBounds(col, row) || this.cells[cellIndex(col, row)] === Cell.Wall,
-      isSolid: (col, row) => !inBounds(col, row) || (this.cells[cellIndex(col, row)] !== Cell.Floor && !this.smashed.has(cellIndex(col, row))),
+      ...terrainOf(match.map),
+      isWall: (col, row) => !inBounds(col, row, match.map) || this.cells[cellIndex(col, row, match.map)] === Cell.Wall,
+      isSolid: (col, row) => {
+        if (!inBounds(col, row, match.map)) return true;
+        const index = cellIndex(col, row, match.map);
+        return this.cells[index] !== Cell.Floor && !this.smashed.has(index);
+      },
       hasBomb: (col, row) => {
         for (const bomb of this.bombs.values()) if (bomb.col === col && bomb.row === row) return true;
         return this.predicted.some((bomb) => bomb.col === col && bomb.row === row);
@@ -200,7 +212,7 @@ export class MatchClient {
     this.isCutOff = false;
     this.timeline.reset();
     this.signal.start(now);
-    this.opponentHeardAt = now;
+    this.heardAt.fill(now);
     this.lastInputAt = now;
     if (!running) {
       this.pending = [];
@@ -224,17 +236,23 @@ export class MatchClient {
 
   /** How well we hear the server. `ping` is the time there and back, if it is known. */
   signalAt(now: number, ping: number | null): SignalState {
-    return this.isOnline && this.running ? this.signal.state(now, ping) : 'good';
+    return this.running ? this.signal.state(now, ping) : 'good';
   }
 
-  /** The server hears nothing from the opponent, so their player stands still. */
-  isOpponentSilent(now: number): boolean {
-    return this.isOnline && this.running && !this.isCutOff && !this.isOver && now - this.opponentHeardAt > OPPONENT_SILENCE_MS;
+  /** The server hears nothing from this player, so they stand still. Bots always have something to say. */
+  isSilent(slot: PlayerSlot, now: number): boolean {
+    if (slot === this.slot || this.match.players[slot].isBot || !this.stats[slot].alive) return false;
+    return this.running && !this.isCutOff && !this.isOver && now - this.heardAt[slot] > SILENCE_MS;
   }
 
-  /** The match is decided, so nobody can act any more. */
+  /** Everyone else who is still in the match. */
+  get opponents(): PlayerSlot[] {
+    return slotsOf(this.stats).filter((slot) => slot !== this.slot && this.stats[slot].alive);
+  }
+
+  /** We cannot act any more: the match is decided, or we are out of it. */
   private get isOver(): boolean {
-    return !this.stats[0].alive || !this.stats[1].alive;
+    return !this.stats[this.slot].alive || this.opponents.length === 0;
   }
 
   /* ----------------------------------------------------------- from server */
@@ -242,8 +260,7 @@ export class MatchClient {
   receive(snapshot: Snapshot, now: number): void {
     if (snapshot.tick <= this.tick) return;
     this.tick = snapshot.tick;
-    const opponent = this.slot === 0 ? 1 : 0;
-    if (snapshot.motion[opponent][4] !== this.motion[opponent][4]) this.opponentHeardAt = now;
+    for (const slot of slotsOf(snapshot.motion)) if (snapshot.motion[slot][4] !== this.motion[slot][4]) this.heardAt[slot] = now;
     this.motion = snapshot.motion;
     this.signal.heard(now);
     this.timeline.add(snapshot.tick, now);
@@ -262,8 +279,7 @@ export class MatchClient {
   }
 
   finish(result: MatchResult, now: number): void {
-    this.stats[0] = result.players[0].stats;
-    this.stats[1] = result.players[1].stats;
+    for (const slot of slotsOf(result.players)) this.stats[slot] = result.players[slot].stats;
     this.setRunning(false, now);
   }
 
@@ -294,13 +310,19 @@ export class MatchClient {
       case 'power-up-burned':
         this.powerUps.delete(event.id);
         break;
+      case 'player-left':
+        this.left.add(event.slot);
+        break;
     }
   }
 
-  private remember(tick: number, motion: Pair<MotionWire>): void {
-    const { x, y, facing, moving, busy, slowed } = this.bodyFrom(motion[this.slot === 0 ? 1 : 0]);
-    this.remote.push({ tick, x, y, facing, moving, busy, slowed });
-    if (this.remote.length > 30) this.remote.shift();
+  private remember(tick: number, motion: PerPlayer<MotionWire>): void {
+    for (const slot of slotsOf(motion)) {
+      if (slot === this.slot) continue;
+      const { x, y, facing, moving, busy, slowed } = this.bodyFrom(motion[slot]);
+      this.remote[slot].push({ tick, x, y, facing, moving, busy, slowed });
+      if (this.remote[slot].length > 30) this.remote[slot].shift();
+    }
   }
 
   /** Starts from what the server knows and replays what it has not seen yet. */
@@ -360,8 +382,8 @@ export class MatchClient {
       // What comes out in the end is up to the server.
       endAbility: () => undefined,
       smash: (col, row) => {
-        const index = cellIndex(col, row);
-        if (!inBounds(col, row) || this.cells[index] !== Cell.Crate) return false;
+        const index = cellIndex(col, row, this.match.map);
+        if (!inBounds(col, row, this.match.map) || this.cells[index] !== Cell.Crate) return false;
         smashed.add(index);
         if (hooks) this.shownSmashes.set(index, command.seq);
         hooks?.onPredictedSmash(index);
@@ -393,7 +415,7 @@ export class MatchClient {
       world,
       bombs: this.shownBombs,
       hasBombLeft: this.hasBombLeft,
-      opponent: this.bodyFrom(this.motion[slot === 0 ? 1 : 0]),
+      opponents: this.opponents.map((other) => this.bodyFrom(this.motion[other])),
     };
   }
 
@@ -422,7 +444,7 @@ export class MatchClient {
     const dt = Math.min(0.1, elapsed / 1000);
     this.lastUpdateAt = now;
     if (elapsed > FROZEN_MS) this.signal.start(now);
-    this.isCutOff = this.isOnline && this.running && this.signal.isSilent(now);
+    this.isCutOff = this.running && this.signal.isSilent(now);
     if (!this.isCutOff) this.silentTicks = 0;
     if (this.running) {
       // After a long break, continue from now instead of making up for it.
@@ -448,13 +470,14 @@ export class MatchClient {
   }
 
   pose(slot: PlayerSlot, now: number): Pose {
-    if (slot !== this.slot) return this.remotePose(now);
+    if (slot !== this.slot) return this.remotePose(slot, now);
     return { ...this.localPosition(now), ...this.gait(slot, this.body) };
   }
 
   /** How a player moves right now, wherever they are. */
-  private gait(slot: PlayerSlot, body: Pick<MotionBody, 'facing' | 'moving' | 'busy' | 'slowed'>): Omit<Pose, 'x' | 'y'> {
-    const speed = body.moving && this.running && !this.isCutOff ? speedOf(body, this.traitsOf(slot)) : 0;
+  private gait(slot: PlayerSlot, body: Pick<MotionBody, 'x' | 'y' | 'facing' | 'moving' | 'busy' | 'slowed'>): Omit<Pose, 'x' | 'y'> {
+    const { col, row } = occupiedCell(body);
+    const speed = body.moving && this.running && !this.isCutOff ? speedOf(body, this.traitsOf(slot), this.world.groundAt(col, row)) : 0;
     return { facing: body.facing, speed, busy: body.busy * TICK_MS, slowed: body.slowed > 0 };
   }
 
@@ -469,14 +492,14 @@ export class MatchClient {
     };
   }
 
-  /** The tiles that burn as soon as a dragon breathes out. The warning never comes late, so it is not delayed like the opponent. */
+  /** The tiles that burn as soon as a dragon breathes out. The warning never comes late, so it is not delayed like everyone else. */
   get danger(): GridPos[] {
-    return ([0, 1] as const).flatMap((slot) => {
+    return slotsOf(this.stats).flatMap((slot) => {
       const { character, rules } = this.traitsOf(slot);
       const body = slot === this.slot ? this.body : this.bodyFrom(this.motion[slot]);
-      if (character !== 'dragon' || body.busy === 0) return [];
+      if (character !== 'dragon' || body.busy === 0 || !this.stats[slot].alive) return [];
       const breath = breathOf(slot, occupiedCell(body), body.facing, rules);
-      return blastCells({ ...breath, ...blastReach(breath, { isWall: this.world.isWall, isCrate: () => false }) });
+      return blastCells({ ...breath, ...blastReach(breath, { ...this.world, isCrate: () => false }) });
     });
   }
 
@@ -511,14 +534,14 @@ export class MatchClient {
     };
   }
 
-  private remotePose(now: number): Pose {
-    const slot: PlayerSlot = this.slot === 0 ? 1 : 0;
-    const latest = this.remote.at(-1)!;
+  private remotePose(slot: PlayerSlot, now: number): Pose {
+    const remote = this.remote[slot];
+    const latest = remote.at(-1)!;
     const at = this.running ? Math.min(latest.tick, this.timeline.tickAt(now) - this.timeline.delay) : latest.tick;
     let next = latest;
     let past = latest;
-    for (let i = this.remote.length - 1; i >= 0; i--) {
-      past = this.remote[i]!;
+    for (let i = remote.length - 1; i >= 0; i--) {
+      past = remote[i]!;
       if (past.tick <= at) break;
       next = past;
     }

@@ -6,16 +6,21 @@ import {
   Dir,
   GameSimulation,
   LAYOUTS,
+  PLACES,
   POSITION_SCALE,
   TICK_MS,
   buildArena,
+  modeOf,
   parseInput,
   seededRandom,
+  slotsOf,
   type CharacterId,
   type GameEvent,
   type GameRules,
   type InputWire,
-  type Pair,
+  type MatchPlayerInfo,
+  type PerPlayer,
+  type PlaceId,
   type PlayerSlot,
   type Snapshot,
 } from '@bomberwaks/shared';
@@ -24,24 +29,22 @@ import { MatchClient, type ControlSample, type ShownBomb } from '../src/multipla
 
 const FRAME_MS = 1000 / 60;
 
-/** The real server simulation and two real clients, joined by a slow and uneven network. */
+/** The real server simulation and a real client for everyone, joined by a slow and uneven network. */
 class Network {
   now = 0;
   readonly sim: GameSimulation;
-  readonly clients: [MatchClient, MatchClient];
-  readonly controls: [ControlSample, ControlSample] = [
-    { dir: Dir.None, alt: Dir.None, bomb: false, ability: false },
-    { dir: Dir.None, alt: Dir.None, bomb: false, ability: false },
-  ];
-  readonly events: [GameEvent[], GameEvent[]] = [[], []];
-  readonly early: [ShownBomb[], ShownBomb[]] = [[], []];
-  readonly earlyAbilities: [number, number] = [0, 0];
+  readonly slots: readonly PlayerSlot[];
+  readonly clients: PerPlayer<MatchClient>;
+  readonly controls: PerPlayer<ControlSample>;
+  readonly events: PerPlayer<GameEvent[]>;
+  readonly early: PerPlayer<ShownBomb[]>;
+  readonly earlyAbilities: PerPlayer<number>;
   /** Crates that are shown as broken before the server has said so. */
-  readonly brokenEarly: [Set<number>, Set<number>] = [new Set(), new Set()];
+  readonly brokenEarly: PerPlayer<Set<number>>;
   private readonly toServer: { at: number; slot: PlayerSlot; input: InputWire }[] = [];
-  private readonly toClient: [{ at: number; snapshot: Snapshot }[], { at: number; snapshot: Snapshot }[]] = [[], []];
+  private readonly toClient: PerPlayer<{ at: number; snapshot: Snapshot }[]>;
   /** Until when nothing gets through on the line of each player, in either direction. */
-  private readonly deadUntil: [number, number] = [0, 0];
+  private readonly deadUntil: PerPlayer<number>;
   private nextTick = 0;
   private readonly random = seededRandom(3);
 
@@ -49,13 +52,20 @@ class Network {
     private readonly latency: number,
     private readonly jitter: number,
     rules: Partial<GameRules> = {},
-    [one, two]: Pair<CharacterId> = ['tiger', 'panda'],
+    characters: readonly CharacterId[] = ['tiger', 'panda'],
+    place: PlaceId = 'snow',
   ) {
+    this.slots = slotsOf(characters);
+    const each = <T>(make: () => T): PerPlayer<T> => characters.map(make) as unknown as PerPlayer<T>;
+    this.controls = each(() => ({ dir: Dir.None, alt: Dir.None, bomb: false, ability: false }));
+    [this.events, this.early, this.brokenEarly, this.toClient] = [each(() => []), each(() => []), each(() => new Set<number>()), each(() => [])];
+    [this.earlyAbilities, this.deadUntil] = [each(() => 0), each(() => 0)];
+    const layout = LAYOUTS.find(({ mode }) => mode === modeOf(characters))!;
     this.sim = new GameSimulation({
       matchId: 'm',
-      players: [{ playerId: 'a', name: 'A', character: one }, { playerId: 'b', name: 'B', character: two }],
+      players: characters.map((character, slot) => ({ playerId: 'abcd'[slot]!, name: 'ABCD'[slot]!, character, isBot: false })) as unknown as PerPlayer<MatchPlayerInfo>,
       rules: { ...DEFAULT_RULES, ...rules },
-      arena: buildArena(LAYOUTS[0]!, seededRandom(5)),
+      arena: buildArena(layout, seededRandom(5), place),
       random: seededRandom(5),
     });
     const client = (slot: PlayerSlot): MatchClient =>
@@ -75,8 +85,8 @@ class Network {
         onPredictedSmash: (index) => this.brokenEarly[slot].add(index),
         onSmashRevoked: (index) => this.brokenEarly[slot].delete(index),
       });
-    this.clients = [client(0), client(1)];
-    for (const each of this.clients) each.setRunning(true, 0);
+    this.clients = this.slots.map(client) as unknown as PerPlayer<MatchClient>;
+    for (const one of this.clients) one.setRunning(true, 0);
   }
 
   private arrival(slot: PlayerSlot): number {
@@ -102,12 +112,12 @@ class Network {
           this.toServer.splice(i--, 1);
         }
         const snapshot = JSON.parse(JSON.stringify(this.sim.step())) as Snapshot;
-        for (const slot of [0, 1] as const) {
+        for (const slot of this.slots) {
           const queue = this.toClient[slot];
           queue.push({ at: Math.max(queue.at(-1)?.at ?? 0, this.arrival(slot)), snapshot });
         }
       }
-      for (const slot of [0, 1] as const) {
+      for (const slot of this.slots) {
         const queue = this.toClient[slot];
         while (queue[0] && queue[0].at <= this.now) this.clients[slot].receive(structuredClone(queue.shift()!.snapshot), this.now);
         this.clients[slot].update(this.now);
@@ -332,6 +342,42 @@ describe('abilities', () => {
   });
 });
 
+describe('the specials of the places', () => {
+  it.each(PLACES)('are the same for the page and the server: %s', (place) => {
+    const net = new Network(90, 30, { startingLives: 1000 }, ['tiger', 'rhino'], place);
+    // Without crates, so that everyone gets everywhere.
+    for (const cells of [net.sim['collision'].cells, ...net.clients.map((client) => client['cells'])]) {
+      cells.forEach((cell, index) => {
+        if (cell === Cell.Crate) cells[index] = Cell.Floor;
+      });
+    }
+    const { ground, cols } = net.sim.state().map;
+    const random = seededRandom(8);
+    let [special, jumps] = [0, 0];
+    let before = net.shown(0, 0);
+    for (let i = 0; i < 140; i++) {
+      for (const slot of net.slots) {
+        net.controls[slot].dir = Math.floor(random() * 5) as Dir;
+        net.controls[slot].alt = Math.floor(random() * 5) as Dir;
+      }
+      net.run(100 + random() * 900, () => {
+        const shown = net.shown(0, 0);
+        const step = distance(shown, before);
+        // Either a normal step, or all the way to the other side. Never through the middle.
+        if (step > 8) jumps++;
+        else expect(step).toBeLessThan(0.35);
+        if (ground[Math.round(shown.y) * cols + Math.round(shown.x)]) special++;
+        before = shown;
+      });
+    }
+    for (const slot of net.slots) net.controls[slot].dir = net.controls[slot].alt = Dir.None;
+    net.run(1500);
+    for (const viewer of net.slots) for (const slot of net.slots) expect(distance(net.shown(viewer, slot), net.real(slot))).toBeLessThan(0.002);
+    if (place === 'lanterns') expect([special, jumps > 0]).toEqual([0, true]);
+    else expect([special > 100, jumps]).toEqual([true, 0]);
+  });
+});
+
 describe('a bad line', () => {
   it.each([0, 60, 150, 300])('never makes a bomb go off sooner than it looks (%i ms)', (latency) => {
     /** Walks away from an own bomb and steps out of its reach at some time before the fuse has burned down. */
@@ -391,13 +437,13 @@ describe('a bad line', () => {
     net.run(300);
     net.controls[0].dir = Dir.None;
     net.run(1300, () => expect(net.shown(0, 0)).toEqual(stopped));
-    expect(other.isOpponentSilent(net.now)).toBe(true);
-    expect(client.isOpponentSilent(net.now)).toBe(false);
+    expect(other.isSilent(0, net.now)).toBe(true);
+    expect(client.isSilent(1, net.now)).toBe(false);
 
     let furthest = 0;
     net.run(1500, () => (furthest = Math.max(furthest, distance(net.shown(0, 0), stopped))));
     expect(client.signalAt(net.now, 120)).toBe('weak');
-    expect(other.isOpponentSilent(net.now)).toBe(false);
+    expect(other.isSilent(0, net.now)).toBe(false);
     expect(net.earlyAbilities[0]).toBe(0);
     // The server only makes up for the last half second, so the first steps do not count.
     expect(furthest).toBeLessThan(1.4);
@@ -408,15 +454,9 @@ describe('a bad line', () => {
     expect(client.pose(0, net.now).speed).toBeGreaterThan(3);
   });
 
-  it('does not matter in a match against a bot, nor when the page itself was held up', () => {
+  it('does not matter when the page itself was held up', () => {
     const net = new Network(0, 0);
     const [client] = net.clients;
-    const alone = new MatchClient(net.sim.state(), 0, { ...client['hooks'], send: () => undefined }, false);
-    alone.setRunning(true, 0);
-    for (let now = 0; now < 5000; now += FRAME_MS) alone.update(now);
-    expect(alone.signalAt(5000, null)).toBe('good');
-    expect(alone['isCutOff']).toBe(false);
-
     net.run(1000);
     client.update(net.now + 2000);
     expect(client.signalAt(net.now + 2000, 40)).toBe('good');
@@ -459,6 +499,47 @@ describe('the opponent', () => {
     // 3.6 tiles a second is 0.06 per frame.
     expect(steps.length).toBeGreaterThan(20);
     expect(Math.max(...steps)).toBeLessThan(0.13);
+  });
+});
+
+describe('a squad', () => {
+  it('sees the same everywhere after random play over uneven lines', () => {
+    const net = new Network(70, 40, { startingLives: 1000 }, ['rhino', 'gorilla', 'alien', 'lion']);
+    const random = seededRandom(21);
+    for (let i = 0; i < 60; i++) {
+      for (const slot of net.slots) {
+        net.controls[slot].dir = Math.floor(random() * 5) as Dir;
+        net.controls[slot].alt = Math.floor(random() * 5) as Dir;
+        net.controls[slot].bomb = random() < 0.3;
+        net.controls[slot].ability = random() < 0.4;
+      }
+      net.run(80 + random() * 300);
+    }
+    for (const slot of net.slots) net.controls[slot].dir = net.controls[slot].alt = Dir.None;
+    net.run(4500);
+    const real = net.sim.state();
+    for (const viewer of net.slots) {
+      for (const slot of net.slots) expect(distance(net.shown(viewer, slot), net.real(slot))).toBeLessThan(0.002);
+      expect(net.clients[viewer].state().map.cells).toEqual(real.map.cells);
+      expect(net.clients[viewer].state().stats).toEqual(real.stats);
+      expect(net.events[viewer]).toEqual(net.events[0]);
+    }
+  });
+
+  it('goes on after someone has left, and only the others count as opponents', () => {
+    const net = new Network(60, 0, {}, ['tiger', 'panda', 'cat', 'dog']);
+    net.run(500);
+    const [client] = net.clients;
+    expect(client.opponents).toEqual([1, 2, 3]);
+    expect(client.isSilent(2, net.now)).toBe(false);
+    net.silence(2, 1500);
+    net.run(1200);
+    expect([1, 2, 3].map((slot) => client.isSilent(slot as PlayerSlot, net.now))).toEqual([false, true, false]);
+    net.sim.withdraw([2]);
+    net.run(400);
+    expect(client.opponents).toEqual([1, 3]);
+    expect([...client.left]).toEqual([2]);
+    expect(client.isSilent(2, net.now)).toBe(false);
   });
 });
 

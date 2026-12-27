@@ -1,24 +1,20 @@
+import type { GameMode } from '@bomberwaks/shared';
 import type { Settings, SettingsStore } from '../settings';
 import { soundControls, toggle } from './controls';
 import { Dialog } from './Dialog';
 import { h, show } from './dom';
 
 type ChoiceKey = 'quality' | 'keys';
-type Place = 'menu' | 'online' | 'solo';
+type Place = 'menu' | GameMode;
 
-const NOTES: Readonly<Record<Place, string>> = {
-  menu: '',
-  online: 'The match goes on while this window is open.',
-  solo: 'The match waits for you.',
-};
 const WARNINGS: Readonly<Record<Place, string>> = {
   menu: '',
-  online: 'Really leave? Your opponent wins.',
-  solo: 'Really leave this match?',
+  duel: 'Really leave? Your opponent wins.',
+  squad: 'Really leave? The others play on without you.',
 };
 
 export class SettingsDialog extends Dialog {
-  private readonly matchNote = h('p', { class: 'settings__note' });
+  private readonly matchNote = h('p', { class: 'settings__note' }, 'The match goes on while this window is open.');
   private readonly warning = h('p', { class: 'settings__warning', attrs: { role: 'alert' } });
   private readonly leave: HTMLButtonElement;
   /** What to do about the match. Always in sight, even when the settings above have to scroll. */
@@ -61,10 +57,9 @@ export class SettingsDialog extends Dialog {
   /** Where the player is when opening this window. */
   setPlace(place: Place): void {
     this.place = place;
-    this.matchNote.textContent = NOTES[place];
     show(this.matchNote, place !== 'menu');
     show(this.foot, place !== 'menu');
-    this.setTitle({ menu: 'Settings', online: 'Menu', solo: 'Paused' }[place]);
+    this.setTitle(place === 'menu' ? 'Settings' : 'Menu');
   }
 
   override open(): void {

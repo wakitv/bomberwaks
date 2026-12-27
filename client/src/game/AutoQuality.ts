@@ -3,6 +3,10 @@ import type { Quality } from './Stage';
 const LOWER: Record<Quality, Quality | null> = { high: 'medium', medium: 'low', low: null };
 const WINDOW_SECONDS = 2.5;
 const GOOD_FPS = 50;
+/** Seconds between two frames that are more than just slow. */
+const GAP_SECONDS = 0.25;
+/** This many gaps in a row come from switching tabs or from loading. If there are more, drawing takes that long. */
+const GAPS_IGNORED = 4;
 
 /**
  * Lowers the graphics when frames take too long, but only if that helps. Some
@@ -12,6 +16,7 @@ const GOOD_FPS = 50;
 export class AutoQuality {
   private seconds = 0;
   private frames = 0;
+  private gaps = 0;
   private trial: { from: Quality; fps: number } | null = null;
   private settled = false;
 
@@ -25,12 +30,12 @@ export class AutoQuality {
     this.level = level;
     this.settled = false;
     this.trial = null;
-    this.seconds = this.frames = 0;
+    this.seconds = this.frames = this.gaps = 0;
   }
 
   frame(seconds: number): void {
-    // Gaps this long come from switching tabs, not from drawing.
-    if (this.settled || seconds > 0.25) return;
+    this.gaps = seconds > GAP_SECONDS ? this.gaps + 1 : 0;
+    if (this.settled || (this.gaps > 0 && this.gaps <= GAPS_IGNORED)) return;
     this.seconds += seconds;
     this.frames++;
     if (this.seconds < WINDOW_SECONDS) return;

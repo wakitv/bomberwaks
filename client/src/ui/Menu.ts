@@ -1,25 +1,27 @@
-import { MAX_NAME_LENGTH, ROOM_CODE_LENGTH, parseRoomCode } from '@bomberwaks/shared';
+import { MAX_NAME_LENGTH, ROOM_CODE_LENGTH, parseRoomCode, withScheme } from '@bomberwaks/shared';
 import type { Account } from '../accounts';
 import type { PaintPortrait } from '../game/Portraits';
+import { LINKS } from '../links';
 import type { Connection } from '../multiplayer/Connection';
-import { choice } from './controls';
+import type { SettingsStore } from '../settings';
+import { choice, modeSwitch } from './controls';
 import { Dialog } from './Dialog';
 import { freeAreaAround, h, setText, show } from './dom';
+import { icon } from './icons';
 import { points } from './Leaderboard';
 import { logo } from './Logo';
 import { REFUSALS } from './messages';
 import { portraitCanvas } from './portrait';
 
 export interface MenuActions {
+  /** These two are about the mode in the settings. */
   quickMatch(): void;
-  cancelQuickMatch(): void;
   createRoom(): void;
   /** Resolves to a message if the room cannot be joined. */
   joinRoom(code: string): Promise<string | null>;
   /** Someone has typed a name. */
   rename(name: string): void;
   chooseCharacter(): void;
-  solo(): void;
   leaderboard(): void;
   howToPlay(): void;
   settings(): void;
@@ -55,7 +57,7 @@ class ProfileField {
     );
   }
 
-  set({ name, character, best }: Account): void {
+  set({ name, character }: Account, best: number): void {
     if (document.activeElement !== this.input) this.input.value = name;
     this.paint(this.face, character, 0);
     show(this.best, best > 0);
@@ -117,11 +119,11 @@ export class JoinDialog extends Dialog {
   }
 }
 
-/** The way in for new players: a name, and three ways to find an opponent. */
+/** The way in for new players: a name, a mode, and three ways to find someone to play with. */
 class PlayDialog extends Dialog {
   readonly profile: ProfileField;
 
-  constructor(actions: MenuActions, join: () => void, paint: PaintPortrait) {
+  constructor(actions: MenuActions, store: SettingsStore, join: () => void, paint: PaintPortrait) {
     super('Play online', 'dialog--play');
     const then = (run: () => void) => () => {
       this.close();
@@ -130,15 +132,29 @@ class PlayDialog extends Dialog {
     this.profile = new ProfileField((name) => actions.rename(name), then(() => actions.chooseCharacter()), paint);
     this.body.append(
       this.profile.element,
+      modeSwitch(store, 'mode-play'),
       h(
         'div',
         { class: 'choices' },
-        choice('Quick match', 'Play the next person who is looking for a game.', 'red', 'bomb', then(() => actions.quickMatch())),
-        choice('Create private room', 'Get a code and send it to a friend.', 'blue', 'crown', then(() => actions.createRoom())),
+        choice('Quick match', 'Play whoever is looking for a game right now.', 'red', 'bomb', then(() => actions.quickMatch())),
+        choice('Create private room', 'Get a code and send it to your friends.', 'blue', 'crown', then(() => actions.createRoom())),
         choice('Join room', 'Enter the code a friend sent you.', 'gold', 'door', then(join)),
       ),
     );
   }
+}
+
+/** The buttons to the pages in links.ts. They open a new tab, so the game stays where it is. */
+function socialLinks(): HTMLElement | null {
+  const sites = ([['x', 'X'], ['telegram', 'Telegram']] as const).filter(([site]) => LINKS[site]);
+  if (sites.length === 0) return null;
+  return h(
+    'nav',
+    { class: 'menu__links', attrs: { 'aria-label': 'Social media' } },
+    ...sites.map(([site, name]) =>
+      h('a', { class: `btn btn--icon menu__link menu__link--${site}`, href: withScheme(LINKS[site]), target: '_blank', rel: 'noopener', title: name, attrs: { 'aria-label': `${name}, opens in a new tab` } }, icon(site)),
+    ),
+  );
 }
 
 /** The start screen. */
@@ -150,13 +166,10 @@ export class Menu {
   private readonly status = h('p', { class: 'menu__status', attrs: { role: 'status' } });
   private readonly statusText = h('span');
   private readonly buttons: HTMLButtonElement[];
-  private readonly searching: Dialog;
-  private readonly searchTime = h('p', { class: 'search__time' });
-  private searchStartedAt = 0;
 
-  constructor(actions: MenuActions, paint: PaintPortrait) {
+  constructor(actions: MenuActions, store: SettingsStore, paint: PaintPortrait) {
     this.join = new JoinDialog(actions);
-    this.play = new PlayDialog(actions, () => this.join.openWith(), paint);
+    this.play = new PlayDialog(actions, store, () => this.join.openWith(), paint);
     this.profile = new ProfileField((name) => actions.rename(name), () => actions.chooseCharacter(), paint);
 
     const button = (text: string, tone: string, run: () => void) => h('button', { class: `btn ${tone}`, type: 'button', onclick: run }, text);
@@ -164,7 +177,7 @@ export class Menu {
       button('Play online', 'btn--red btn--big', () => this.play.open()),
       button('Quick match', 'btn--blue', () => actions.quickMatch()),
       button('Join room', 'btn--blue', () => this.join.openWith()),
-      button('Create private room', 'btn--blue btn--wide', () => actions.createRoom()),
+      button('Create room', 'btn--blue', () => actions.createRoom()),
     ];
     this.buttons = online;
     this.status.append(h('i', { class: 'dot' }), this.statusText);
@@ -180,10 +193,10 @@ export class Menu {
           'div',
           { class: 'menu__actions' },
           this.profile.element,
+          modeSwitch(store, 'mode-menu'),
           online[0]!,
-          h('div', { class: 'pair' }, online[1]!, online[2]!),
-          online[3]!,
-          h('div', { class: 'pair' }, button('Solo vs bot', 'btn--gold', () => actions.solo()), button('Leaderboard', 'btn--gold', () => actions.leaderboard())),
+          h('div', { class: 'pair' }, online[1]!, button('Leaderboard', 'btn--gold', () => actions.leaderboard())),
+          h('div', { class: 'pair' }, online[2]!, online[3]!),
           h(
             'div',
             { class: 'pair' },
@@ -193,39 +206,13 @@ export class Menu {
         ),
         this.status,
       ),
+      socialLinks(),
     );
-
-    this.searching = new (class extends Dialog {
-      constructor(time: HTMLElement, cancel: () => void) {
-        super('Looking for an opponent', 'dialog--small');
-        this.body.append(
-          h('div', { class: 'search__fuse' }, h('i')),
-          time,
-          h('p', {}, 'You will be paired with the next player who searches too.'),
-          h('button', { class: 'btn btn--paper btn--wide', type: 'button', onclick: () => this.close() }, 'Cancel'),
-        );
-        this.onClose = cancel;
-      }
-    })(this.searchTime, () => {
-      if (this.searchStartedAt) actions.cancelQuickMatch();
-      this.searchStartedAt = 0;
-    });
-  }
-
-  setSearching(on: boolean): void {
-    if (on) {
-      this.searchStartedAt = Date.now();
-      this.searching.open();
-    } else {
-      this.searchStartedAt = 0;
-      this.searching.close();
-    }
   }
 
   closeDialogs(): void {
     this.play.close();
     this.join.close();
-    this.setSearching(false);
   }
 
   /** The free part of the page, where the 3D scene should show the characters. */
@@ -233,15 +220,16 @@ export class Menu {
     return freeAreaAround(this.element.firstElementChild!, width, height);
   }
 
-  setAccount(account: Account): void {
-    this.profile.set(account);
-    this.play.profile.set(account);
+  /** `best` is their highest score. */
+  setAccount(account: Account, best: number): void {
+    this.profile.set(account, best);
+    this.play.profile.set(account, best);
   }
 
   update(connection: Connection): void {
     const { state, playersOnline } = connection;
     const online = state === 'online';
-    const isTrying = navigator.onLine ? 'Connection lost. Trying again.' : 'No internet. You can still play against a bot.';
+    const isTrying = navigator.onLine ? 'Connection lost. Trying again.' : 'No internet. Trying again.';
     for (const button of this.buttons) if (button.disabled === online) button.disabled = !online;
     this.status.dataset.state = online ? 'online' : state === 'refused' || state === 'unconfigured' ? 'error' : 'busy';
     const text = {
@@ -254,10 +242,6 @@ export class Menu {
       unconfigured: 'This copy of the game has no server address yet. See the README.',
     }[state];
     setText(this.statusText, text);
-    if (this.searchStartedAt) {
-      const seconds = Math.floor((Date.now() - this.searchStartedAt) / 1000);
-      setText(this.searchTime, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
-    }
   }
 
   setVisible(visible: boolean): void {

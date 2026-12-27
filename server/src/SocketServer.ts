@@ -3,18 +3,21 @@ import { Server, type Socket } from 'socket.io';
 import {
   PROTOCOL_VERSION,
   parseInput,
+  parseMode,
   parseProfile,
   parseRoomCode,
   type ClientToServerEvents,
   type ConnectRefusal,
+  type GameMode,
   type Profile,
   type Reply,
   type ServerToClientEvents,
 } from '@bomberwaks/shared';
+import type { BotRoster } from './bot/BotRoster';
 import type { ServerConfig } from './config';
 import { log } from './logger';
+import type { Leaderboards } from './Leaderboards';
 import { Matchmaking } from './Matchmaking';
-import type { Ranking } from './Ranking';
 import { KeyedRateLimiter, RateLimiter } from './RateLimiter';
 import { RoomManager } from './RoomManager';
 import { SessionStore, accountKey, type Session } from './SessionStore';
@@ -33,6 +36,7 @@ const SWEEP_MS = 5000;
 /** Input messages refused in a row before the connection is closed. */
 const MAX_FLOOD = 300;
 
+const modeIn = (payload: unknown): GameMode | null => parseMode((payload as { mode?: unknown } | null)?.mode);
 const channelName = (code: string): string => `room:${code}`;
 
 /** The network edge. Checks everything that comes in, and passes it to the right room. */
@@ -51,7 +55,8 @@ export class SocketServer {
   constructor(
     http: HttpServer,
     private readonly config: ServerConfig,
-    private readonly ranking: Ranking,
+    private readonly leaderboards: Leaderboards,
+    roster: BotRoster,
   ) {
     this.io = new Server(http, {
       cors: { origin: config.origins },
@@ -73,9 +78,14 @@ export class SocketServer {
           socket?.leave(channelName(code));
         }
       },
-      onMatchEnd: (result, accounts) => ranking.record(result, accounts),
+      onMatchEnd: (mode, result, accounts) => leaderboards.record(mode, result, accounts),
+    }, roster);
+    this.matchmaking = new Matchmaking({
+      offerMs: config.botOfferMs,
+      fillMs: config.botFillMs,
+      onFound: (mode, playerIds) => this.bringTogether(mode, playerIds),
+      onChange: (playerId, search) => this.socketOf(playerId)?.emit('queue:state', search),
     });
-    this.matchmaking = new Matchmaking((first, second) => this.pair(first, second));
 
     this.io.use((socket, next) => {
       const refusal = this.admit(socket);
@@ -83,7 +93,10 @@ export class SocketServer {
     });
     this.io.on('connection', (socket) => this.welcome(socket));
 
-    this.loop = new TickLoop(() => this.rooms.tick());
+    this.loop = new TickLoop(() => {
+      this.matchmaking.tick(Date.now());
+      this.rooms.tick();
+    });
     this.loop.start();
     this.sweeper = setInterval(() => {
       this.sessions.sweep((playerId) => this.rooms.roomOf(playerId) !== undefined);
@@ -156,8 +169,8 @@ export class SocketServer {
       previous.disconnect(true);
     }
 
-    // A new page starts at the menu, so it is not waiting for an opponent.
-    this.matchmaking.leave(playerId);
+    // A page that searches says so itself.
+    this.matchmaking.interrupt(playerId, Date.now());
     const room = this.rooms.roomOf(playerId);
     // Before this socket joins the channel, so its first message is the welcome.
     room?.setProfile(playerId, session);
@@ -180,7 +193,7 @@ export class SocketServer {
   /** Remembers what a page says about who is playing. */
   private identify(session: Session, profile: Partial<Profile>, account: unknown): void {
     Object.assign(session, profile, { account: accountKey(account) });
-    this.ranking.rename(session.account, session.name);
+    this.leaderboards.rename(session.account, session.name);
   }
 
   private goodbye(socket: GameSocket): void {
@@ -192,7 +205,7 @@ export class SocketServer {
     if (session.socketId !== socket.id) return;
     session.socketId = null;
     session.lastSeenAt = Date.now();
-    this.matchmaking.leave(session.playerId);
+    this.matchmaking.interrupt(session.playerId, Date.now());
     this.rooms.roomOf(session.playerId)?.connectionLost(session.playerId, Date.now());
   }
 
@@ -215,8 +228,10 @@ export class SocketServer {
       this.rooms.roomOf(playerId)?.setProfile(playerId, session);
       return ok(null);
     });
-    this.handle(socket, 'room:create', actions, () => {
-      const reply = this.rooms.create(playerId, session, 'private');
+    this.handle(socket, 'room:create', actions, (payload) => {
+      const mode = modeIn(payload);
+      if (!mode) return fail('bad-request');
+      const reply = this.rooms.create(playerId, session, 'private', mode);
       if (reply.ok) this.enter(socket, reply.data.code);
       return reply;
     });
@@ -246,16 +261,19 @@ export class SocketServer {
       if (typeof want !== 'boolean') return fail('bad-request');
       return this.rooms.roomOf(playerId)?.rematch(playerId, want, Date.now()) ?? fail('not-in-room');
     });
-    this.handle(socket, 'ranking:get', looks, () => ok(this.ranking.view(session.account)));
-    this.handle(socket, 'queue:join', actions, () => {
+    this.handle(socket, 'ranking:get', looks, (payload) => {
+      const mode = modeIn(payload);
+      return mode ? ok(this.leaderboards.view(mode, session.account)) : fail('bad-request');
+    });
+    this.handle(socket, 'queue:join', actions, (payload) => {
+      const mode = modeIn(payload);
+      if (!mode) return fail('bad-request');
       if (this.rooms.roomOf(playerId)) return fail('already-in-room');
       if (this.rooms.isFull) return fail('server-full');
-      // Answer first, so the client knows it is waiting before it is matched.
-      queueMicrotask(() => {
-        if (session.socketId === socket.id && !this.rooms.roomOf(playerId)) this.matchmaking.join(playerId);
-      });
-      return ok(null);
+      // Nobody is matched before this answer is on its way.
+      return ok(this.matchmaking.join(playerId, mode, Date.now()));
     });
+    this.handle(socket, 'queue:bots', actions, () => this.matchmaking.takeBots(playerId, Date.now()));
     this.handle(socket, 'queue:leave', actions, () => {
       this.matchmaking.leave(playerId);
       return ok(null);
@@ -301,18 +319,23 @@ export class SocketServer {
     void socket.join(channelName(code));
   }
 
-  private pair(first: string, second: string): void {
-    const players = [first, second].map((playerId) => ({ session: this.sessions.find(playerId), socket: this.socketOf(playerId) }));
-    const [host, guest] = players;
-    if (!host?.session || !host.socket || !guest?.session || !guest.socket) return;
-    const room = this.rooms.create(first, host.session, 'quick');
-    if (!room.ok) {
-      for (const { socket } of players) socket!.emit('room:closed', { reason: 'server-full' });
+  /** A quick match has been found. Bots take the places for which there is nobody. */
+  private bringTogether(mode: GameMode, playerIds: string[]): void {
+    const players = playerIds.flatMap((playerId) => {
+      const [session, socket] = [this.sessions.find(playerId), this.socketOf(playerId)];
+      return session && socket ? [{ session, socket }] : [];
+    });
+    const [host, ...others] = players;
+    if (!host) return;
+    const created = this.rooms.create(host.session.playerId, host.session, 'quick', mode);
+    if (!created.ok) {
+      for (const { socket } of players) socket.emit('room:closed', { reason: 'server-full' });
       return;
     }
-    this.enter(host.socket, room.data.code);
-    this.enter(guest.socket, room.data.code);
-    this.rooms.join(second, guest.session, room.data.code);
+    const { code } = created.data;
+    for (const { socket } of players) this.enter(socket, code);
+    for (const { session } of others) this.rooms.join(session.playerId, session, code);
+    this.rooms.roomOf(host.session.playerId)!.fillWithBots(Date.now());
   }
 
   private socketOf(playerId: string): GameSocket | undefined {

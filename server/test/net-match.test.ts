@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Dir, type RoomView } from '@bomberwaks/shared';
-import { FAST, TestClient, openRoom, sleep, startMatch, startServer, until } from './network';
+import { FAST, TestClient, openRoom, openSquad, sleep, startMatch, startServer, until } from './network';
 
 describe('rooms over the network', () => {
   it('creates a room, and lets a second player in with the code', async () => {
@@ -16,7 +16,7 @@ describe('rooms over the network', () => {
     const { url } = await startServer();
     const host = await TestClient.connect(url);
     const guest = await TestClient.connect(url);
-    const created = await host.ask<RoomView>('room:create');
+    const created = await host.ask<RoomView>('room:create', { mode: 'duel' });
     if (!created.ok) throw new Error(created.error);
     const { code } = created.data;
     expect((await guest.ask('room:join', { code: ` ${code.slice(0, 3).toLowerCase()}-${code.slice(3).toLowerCase()}` })).ok).toBe(true);
@@ -135,5 +135,27 @@ describe('matches over the network', () => {
     await until('the next match', () => host.match!.matchId !== first && host.snapshots.length > 0);
     expect(host.match).toEqual(guest.match);
     expect(host.room!.series.wins).toEqual([0, 1]);
+  });
+
+  it('plays a squad to the end, although one of them leaves', async () => {
+    const { url, leaderboards } = await startServer({}, { ...FAST, startingLives: 1 });
+    const [ana, ben, cy, dee] = (await openSquad(url, ['ana', 'ben', 'cy', 'dee'].map((name) => `the-secret-of-${name}`))) as [TestClient, TestClient, TestClient, TestClient];
+    await startMatch(ana, ben, cy, dee);
+    expect(dee.match).toEqual(ana.match);
+    expect(ana.match).toMatchObject({ map: { cols: 19, rows: 15 }, rules: { matchMs: 240_000 } });
+    await dee.ask('room:leave');
+    await until('the news', () => ana.of('player-left').length === 1);
+    expect(ana.result).toBeNull();
+    ben.bomb = true;
+    await until('the first one to be out', () => ana.of('player-eliminated').length === 1);
+    expect(ana.result).toBeNull();
+    cy.bomb = true;
+    await until('the result', () => ana.result && ben.result && cy.result);
+    expect(ana.result).toMatchObject({ winner: 0, reason: 'elimination' });
+    expect(ana.result!.players.map(({ name, place, hasLeft }) => [name, place, hasLeft])).toEqual([['Ana', 1, false], ['Ben', 3, false], ['Cy', 2, false], ['Dee', 4, true]]);
+    expect(dee.result).toBeNull();
+    // Leaving counts as well, and only for the leaderboard of squads.
+    expect(leaderboards.view('squad', null)).toMatchObject({ mode: 'squad', total: 4, top: [{ name: 'Ana', wins: 1 }, {}, {}, {}] });
+    expect(leaderboards.view('duel', null).total).toBe(0);
   });
 });

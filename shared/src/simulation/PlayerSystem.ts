@@ -24,7 +24,7 @@ export function createPlayer(slot: PlayerSlot, character: CharacterId, spawn: Gr
   return {
     slot,
     character,
-    body: createBody(spawn, slot === 0 ? Dir.Right : Dir.Left, rules),
+    body: createBody(spawn, slot % 2 === 0 ? Dir.Right : Dir.Left, rules),
     stats: {
       alive: true,
       lives: rules.startingLives,
@@ -50,13 +50,15 @@ export function createPlayer(slot: PlayerSlot, character: CharacterId, spawn: Gr
     queueLow: Infinity,
     queueWindow: 0,
     exposure: 0,
+    outAt: null,
+    hasLeft: false,
   };
 }
 
 /** Applies player input and decides who gets hurt. */
 export class PlayerSystem {
   constructor(
-    readonly players: readonly [PlayerEntity, PlayerEntity],
+    readonly players: readonly PlayerEntity[],
     private readonly rules: GameRules,
     private readonly collision: CollisionSystem,
     private readonly bombs: BombSystem,
@@ -65,7 +67,7 @@ export class PlayerSystem {
 
   /** Accepts an input for later. Old and repeated sequence numbers are ignored. */
   enqueue(slot: PlayerSlot, command: InputCommand): void {
-    const player = this.players[slot];
+    const player = this.players[slot]!;
     if (command.seq <= player.lastQueuedSeq) return;
     player.lastQueuedSeq = command.seq;
     player.queue.push(command);
@@ -78,7 +80,7 @@ export class PlayerSystem {
 
   /** Forgets inputs from a connection that is gone. */
   clearQueue(slot: PlayerSlot): void {
-    const player = this.players[slot];
+    const player = this.players[slot]!;
     player.queue.length = 0;
     player.lastQueuedSeq = player.lastAppliedSeq;
     player.body.moving = false;
@@ -147,9 +149,9 @@ export class PlayerSystem {
       }
       if (++player.exposure < graceTicks) continue;
       player.exposure = 0;
-      const opponent = this.players[player.slot === 0 ? 1 : 0];
-      const byOpponent = blasts.some((blast) => blast.owner === opponent.slot);
-      this.hurt(player, byOpponent ? opponent : player, clock, events);
+      // If several fires meet here, the first one that somebody else has lit counts.
+      const { owner } = blasts.find((blast) => blast.owner !== player.slot) ?? blasts[0]!;
+      this.hurt(player, this.players[owner]!, clock, events);
     }
   }
 
@@ -175,13 +177,19 @@ export class PlayerSystem {
       events.push({ type: 'player-hurt', slot: player.slot, by: by.slot });
       return;
     }
-    stats.alive = false;
-    player.body.moving = false;
+    this.takeOut(player, clock);
     events.push({ type: 'player-eliminated', slot: player.slot, by: by.slot });
   }
 
-  motion(slot: PlayerSlot): MotionWire {
-    const { body, lastAppliedSeq } = this.players[slot];
+  /** From now on, this player only watches. */
+  takeOut(player: PlayerEntity, clock: number): void {
+    player.stats.alive = false;
+    player.statsChanged = true;
+    player.body.moving = false;
+    player.outAt = clock;
+  }
+
+  motion({ body, lastAppliedSeq }: PlayerEntity): MotionWire {
     return [
       Math.round(body.x * POSITION_SCALE),
       Math.round(body.y * POSITION_SCALE),

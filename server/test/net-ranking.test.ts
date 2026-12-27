@@ -20,16 +20,16 @@ describe('the leaderboard over the network', () => {
     const { url } = await startServer({}, ONE_LIFE);
     const [host, guest] = await openRoom(url, [ANA, BEN]);
     const visitor = await TestClient.connect(url, { name: 'Cy' });
-    expect(await visitor.ranking()).toEqual({ top: [], me: null, total: 0, isKept: false, isComplete: true });
+    expect(await visitor.ranking()).toEqual({ mode: 'duel', top: [], me: null, total: 0, isKept: false, isComplete: true });
 
     const { players, winner } = await finish(host, guest);
     expect(winner).toBe(0);
     const lines = [
-      { rank: 1, name: 'Ana', character: 'tiger', best: players[0].stats.score, wins: 1, matches: 1 },
-      { rank: 2, name: 'Ben', character: 'panda', best: players[1].stats.score, wins: 0, matches: 1 },
+      { rank: 1, isBot: false, name: 'Ana', character: 'tiger', best: players[0].stats.score, wins: 1, matches: 1 },
+      { rank: 2, isBot: false, name: 'Ben', character: 'panda', best: players[1].stats.score, wins: 0, matches: 1 },
     ];
     const [one, two, three] = await Promise.all([host, guest, visitor].map((client) => client.ranking()));
-    expect(one).toEqual({ top: lines, me: lines[0], total: 2, isKept: false, isComplete: true });
+    expect(one).toEqual({ mode: 'duel', top: lines, me: lines[0], total: 2, isKept: false, isComplete: true });
     expect(two).toEqual({ ...one, me: lines[1] });
     expect(three).toEqual({ ...one, me: null });
   });
@@ -89,7 +89,7 @@ describe('the leaderboard over the network', () => {
   });
 
   it('does not count matches of a browser against itself, or against someone who leaves at once', async () => {
-    const { url, ranking } = await startServer({}, ONE_LIFE);
+    const { url, leaderboards } = await startServer({}, ONE_LIFE);
     const [host, guest] = await openRoom(url, [ANA, ANA]);
     await finish(host, guest);
     const [one, two] = await openRoom(url, [ANA, BEN]);
@@ -97,16 +97,16 @@ describe('the leaderboard over the network', () => {
     await two.ask('room:leave');
     await until('the result', () => one.result);
     expect(one.result).toMatchObject({ winner: 0, reason: 'forfeit' });
-    expect(ranking.view(null).total).toBe(0);
+    expect(leaderboards.view('duel', null).total).toBe(0);
   });
 
   it('answers a page that asks normally, and slows down one that does not', async () => {
     const { url } = await startServer();
     const client = await TestClient.connect(url);
-    const replies = await Promise.all(Array.from({ length: 12 }, () => client.ask('ranking:get')));
+    const replies = await Promise.all(Array.from({ length: 12 }, () => client.ask('ranking:get', { mode: 'duel' })));
     expect(replies.filter(({ ok }) => ok)).toHaveLength(6);
     expect(replies.at(-1)).toEqual({ ok: false, error: 'rate-limited' });
     await sleep(2200);
-    expect((await client.ask('ranking:get')).ok).toBe(true);
+    expect((await client.ask('ranking:get', { mode: 'duel' })).ok).toBe(true);
   });
 });

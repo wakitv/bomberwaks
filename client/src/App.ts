@@ -1,13 +1,16 @@
 import {
   cleanName,
-  type CharacterId,
+  modeOf,
+  slotsOf,
   type GameEvent,
   type MatchResult,
   type MatchState,
-  type Pair,
+  type MemberView,
+  type PerPlayer,
   type PlayerSlot,
   type RoomClosedReason,
   type RoomView,
+  type SearchView,
   type SessionReady,
   type Snapshot,
 } from '@bomberwaks/shared';
@@ -17,6 +20,7 @@ import { FollowCamera } from './camera/FollowCamera';
 import { Keyboard } from './controls/Keyboard';
 import { TouchControls } from './controls/TouchControls';
 import { AutoQuality } from './game/AutoQuality';
+import { LOOKS } from './game/places';
 import { MatchView } from './game/MatchView';
 import type { PlayerFrame } from './game/PlayerView';
 import { Portraits } from './game/Portraits';
@@ -24,26 +28,25 @@ import { Showcase, type Scene } from './game/Showcase';
 import { Stage } from './game/Stage';
 import { tileX, tileZ } from './game/palette';
 import { Connection, type Answer, type LinkState } from './multiplayer/Connection';
-import { MatchClient, type AbilityState, type ControlSample, type MatchHooks } from './multiplayer/MatchClient';
+import { MatchClient, type ControlSample } from './multiplayer/MatchClient';
 import { SettingsStore } from './settings';
-import { SoloGame } from './solo/SoloGame';
-import type { Level } from './solo/skills';
 import { CharacterSelect } from './ui/CharacterSelect';
 import { Cover } from './ui/Cover';
 import { h, show } from './ui/dom';
 import { HowToPlay } from './ui/HowToPlay';
-import { Hud } from './ui/Hud';
+import { Hud, type HudPlayer } from './ui/Hud';
 import { Leaderboard } from './ui/Leaderboard';
 import { Lobby } from './ui/Lobby';
 import { Menu } from './ui/Menu';
-import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED, timeToReturn } from './ui/messages';
+import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED, listed, timeToReturn } from './ui/messages';
 import { NameDialog } from './ui/NameDialog';
 import { Notices } from './ui/Notices';
 import { Results } from './ui/Results';
+import { SearchDialog } from './ui/SearchDialog';
 import { SettingsDialog } from './ui/SettingsDialog';
-import { SoloDialog } from './ui/SoloDialog';
 import { SoundControl } from './ui/SoundControl';
 import { TurnHint } from './ui/TurnHint';
+import { portraitCanvas } from './ui/portrait';
 
 /** 'choose' is the choice of a character. It covers the menu or the lobby. */
 type Screen = 'menu' | 'choose' | 'lobby' | 'match' | 'results';
@@ -51,8 +54,12 @@ type Screen = 'menu' | 'choose' | 'lobby' | 'match' | 'results';
 /** Time to watch the last moment of a match before the result covers it. */
 const LAST_LOOK_MS = 2300;
 const LATE_SECONDS = 30;
+/** For how long the special of a place is explained once the match has begun. */
+const NOTE_MS = 3500;
 /** Whoever has lost their connection for this long is offered a way out. */
 const WAY_OUT_MS = 5000;
+/** Whoever is out still sees what happened to them, before the camera moves on to someone else. */
+const FAREWELL_MS = 1300;
 
 /** Connects the server, the 3D world, the sound and the interface. */
 export class App {
@@ -80,13 +87,11 @@ export class App {
   private readonly turnHint = new TurnHint();
   private readonly sound: SoundControl;
   private readonly howToPlay = new HowToPlay();
-  private readonly soloDialog = new SoloDialog((level) => this.playSolo(level));
+  private readonly searchDialog: SearchDialog;
   private readonly cover = new Cover();
   private readonly insets = h('div', { class: 'safe-area', attrs: { 'aria-hidden': 'true' } });
 
   private room: RoomView | null = null;
-  /** Set while playing against a bot. Nothing the server says matters then. */
-  private solo: SoloGame | null = null;
   private client: MatchClient | null = null;
   private result: MatchResult | null = null;
   /** When the result may take over the screen. */
@@ -106,6 +111,8 @@ export class App {
   private lastCount = 0;
   private wasLate = false;
   private wasCharging = false;
+  /** When we were taken out of a match that goes on without us. */
+  private outAt: number | null = null;
   private layoutKey = '';
 
   constructor(
@@ -124,20 +131,27 @@ export class App {
     this.menu = new Menu(
       {
         quickMatch: () => void this.quickMatch(),
-        cancelQuickMatch: () => this.stopSearching(),
-        createRoom: () => void this.enterRoom(this.connection.request('room:create')),
+        createRoom: () => void this.enterRoom(this.connection.request('room:create', { mode: this.settings.values.mode })),
         joinRoom: (code) => this.enterRoom(this.connection.request('room:join', { code }), true),
         rename: (name) => this.rename(name),
         chooseCharacter: () => this.setChoosing(true),
-        solo: () => this.soloDialog.open(),
-        leaderboard: () => this.leaderboard.openAt('everyone'),
+        leaderboard: () => this.leaderboard.openAt(this.settings.values.mode),
         howToPlay: () => this.howToPlay.open(),
         settings: () => this.settingsDialog.open(),
       },
+      this.settings,
       paint,
     );
     this.select = new CharacterSelect({ pick: (id) => accounts.setCharacter(id), done: () => this.setChoosing(false) }, paint);
-    this.leaderboard = new Leaderboard(accounts, () => this.connection.request('ranking:get'), paint);
+    this.leaderboard = new Leaderboard(accounts, (mode) => this.connection.request('ranking:get', { mode }), paint);
+    this.searchDialog = new SearchDialog(
+      {
+        takeBots: () => void this.takeBots(),
+        cancel: () => this.stopSearching(),
+        onOffer: () => this.audio.play('join'),
+      },
+      () => this.connection.serverNow(),
+    );
     const tryOutSound = (): void => this.audio.play('powerUp');
     this.sound = new SoundControl(this.settings, tryOutSound);
     this.lobby = new Lobby(
@@ -152,11 +166,10 @@ export class App {
     this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'), paint);
     this.notices = new Notices([this.lobby.ticket, this.hud.bar, this.hud.warning]);
     this.results = new Results({
-      rematch: (want) => (this.solo ? this.nextSoloMatch() : void this.ask(this.connection.request('match:rematch', { want }))),
-      lobby: () => (this.solo ? this.soloDialog.open() : this.returnToLobby()),
+      rematch: (want) => void this.ask(this.connection.request('match:rematch', { want })),
+      lobby: () => this.returnToLobby(),
       menu: () => this.leaveGame(),
-      // Matches against a bot count in this browser only.
-      leaderboard: () => this.leaderboard.openAt(this.solo ? 'browser' : 'everyone'),
+      leaderboard: () => this.leaderboard.openAt(modeOf(this.result!.players)),
     });
     this.settingsDialog = new SettingsDialog(this.settings, () => this.leaveGame(), tryOutSound);
     root.append(
@@ -174,10 +187,11 @@ export class App {
 
     this.connection = new Connection({
       identity: () => accounts.identity,
-      isUrgent: () => this.client !== null && !this.solo,
+      isUrgent: () => this.client !== null,
       onState: (state) => this.onLink(state),
       onReady: (session) => this.onSession(session),
       events: {
+        'queue:state': (search) => this.onSearch(search),
         'room:state': (room) => this.onRoom(room),
         'room:closed': ({ reason }) => this.onRoomClosed(reason),
         'match:start': (match) => this.startMatch(match),
@@ -222,7 +236,7 @@ export class App {
       const target = event.target as Element;
       // Bombs and abilities make a sound of their own.
       if (target.closest('.touch, .ability')) return;
-      if (target.closest('button, summary, label') && !target.matches('[type="range"]')) this.audio.play('click');
+      if (target.closest('a, button, summary, label') && !target.matches('[type="range"]')) this.audio.play('click');
     });
     document.addEventListener('visibilitychange', () => this.onVisibility());
   }
@@ -238,18 +252,15 @@ export class App {
 
   private onLink(state: LinkState): void {
     this.menu.update(this.connection);
-    if (this.solo) return;
-    if (this.connection.isTrying && this.searching) this.menu.setSearching(false);
+    if (this.connection.isTrying && this.searching) this.searchDialog.end();
     this.client?.setRunning(state === 'online' && this.room?.phase === 'playing', performance.now());
   }
 
   /** Stands in front of the game for as long as it cannot go on without the server, and says why. */
   private showLink(now: number): void {
-    const { cover, connection, room, solo } = this;
+    const { cover, connection, room } = this;
     const { state, refusal } = connection;
-    if (solo) {
-      cover.close();
-    } else if (state === 'replaced') {
+    if (state === 'replaced') {
       cover.open('The game is open in another tab. Only one of them can play.', { action: { label: 'Play here instead', run: () => connection.retry() } });
     } else if (state === 'refused' && refusal === 'protocol-mismatch') {
       cover.open(REFUSALS['protocol-mismatch'], { action: { label: 'Reload', run: () => location.reload() } });
@@ -268,12 +279,11 @@ export class App {
 
   /** The server knows us again. Continue exactly where we were. */
   private onSession(session: SessionReady): void {
-    if (session.room && (this.solo || session.room.code === this.leftRoom)) {
+    if (session.room && session.room.code === this.leftRoom) {
       // We left while the line was down, so the server could not know.
       void this.connection.request('room:leave');
       session = { ...session, room: null, match: null, result: null };
     }
-    if (this.solo) return;
     const hadRoom = this.room !== null;
     this.room = session.room;
     this.menu.update(this.connection);
@@ -306,18 +316,27 @@ export class App {
       return;
     }
     this.room = room;
-    if (this.searching && room.members[1]) {
-      this.searching = false;
-      this.menu.closeDialogs();
-      this.announce('Opponent found.');
+    const isMe = (member: MemberView | null): boolean => member?.playerId === this.connection.playerId;
+    /** Everyone else who is a person. */
+    const peopleIn = (from: RoomView | null): MemberView[] => (from?.members ?? []).filter((member) => member !== null && !member.isBot && !isMe(member)).map((member) => member!);
+    const [people, previous] = [peopleIn(room), peopleIn(before)];
+    const missingIn = (from: MemberView[], { playerId }: MemberView): boolean => !from.some((member) => member.playerId === playerId);
+    if (this.searching && room.members.every(Boolean)) {
+      this.endSearch();
+      const others = room.members.filter((member) => !isMe(member)).map((member) => member!.name);
+      if (people.length === 0) this.announce(`${listed(others)} ${others.length === 1 ? 'plays' : 'play'} with you.`);
+      else this.announce(room.mode === 'duel' ? 'Opponent found.' : 'All opponents found.');
+    } else if (before && room.phase === 'lobby') {
+      const joined = people.filter((member) => missingIn(previous, member)).map(({ name }) => name);
+      if (joined.length > 0 && !this.searching) this.announce(`${listed(joined)} joined your room.`);
     }
-    const opponent = this.opponentIn(room);
-    const previous = before && this.opponentIn(before);
-    if (opponent && !previous && before && room.phase === 'lobby') this.announce(`${opponent.name} joined your room.`);
-    if (previous && !opponent && !this.result) this.notices.say(`${previous.name} left the room.`);
-    if (before && room.members.some((member, slot) => member?.ready && !before.members[slot]?.ready)) this.audio.play('ready');
+    const gone = previous.filter((member) => missingIn(people, member)).map(({ name }) => name);
+    // After a duel, the result says so itself.
+    if (gone.length > 0 && (!this.result || room.mode === 'squad')) this.notices.say(`${listed(gone)} left the ${this.client && !this.result ? 'match' : 'room'}.`);
+    const isNew = (what: 'ready' | 'wantsRematch', { playerId, [what]: is }: MemberView): boolean => is && !before!.members.some((member) => member?.playerId === playerId && member[what]);
+    if (before && [...people, ...room.members.filter(isMe).map((member) => member!)].some((member) => isNew('ready', member))) this.audio.play('ready');
     if (before && before.phase !== 'playing' && room.phase === 'playing') this.sayGo(performance.now());
-    if (opponent?.wantsRematch && !previous?.wantsRematch) this.audio.play('join');
+    if (before && people.some((member) => isNew('wantsRematch', member))) this.audio.play('join');
     this.client?.setRunning(room.phase === 'playing', performance.now());
     this.route();
   }
@@ -326,8 +345,7 @@ export class App {
     if (!this.room && !this.searching) return;
     this.room = null;
     this.client = null;
-    this.searching = false;
-    this.menu.closeDialogs();
+    this.endSearch();
     this.notices.say(ROOM_CLOSED[reason], 'error');
     this.route();
   }
@@ -338,43 +356,46 @@ export class App {
     if (document.hidden) this.client?.heartbeat();
   }
 
+  /** Shows a match from its current state. */
   private startMatch(match: MatchState): void {
-    const slot = match.players.findIndex((player) => player.playerId === this.connection.playerId);
-    if (!this.room || (slot !== 0 && slot !== 1)) return;
-    this.openMatch(match, slot, (input) => this.connection.sendInput(input));
-  }
-
-  /** Shows a match from its current state, whoever runs it. */
-  private openMatch(match: MatchState, slot: PlayerSlot, send: MatchHooks['send']): void {
     const { players, rules } = match;
+    const slot = slotsOf(players).find((each) => players[each].playerId === this.connection.playerId);
+    if (!this.room || slot === undefined) return;
     const { character } = players[slot];
     this.result = null;
     this.isChoosing = false;
     this.wasLate = false;
     this.wasCharging = false;
     this.lastCount = 0;
+    this.outAt = match.stats[slot].alive ? null : -Infinity;
     this.client = new MatchClient(match, slot, {
       sample: () => this.sampleControls(),
-      send,
+      send: (input) => this.connection.sendInput(input),
       onEvent: (event) => this.onEvent(event),
       onPredictedBomb: (bomb) => this.view.showPlacing(bomb.owner, bomb.col),
       onPredictedAbility: () => this.view.showAbility(slot),
       onPredictedSmash: (index) => this.view.showSmash(index),
       onSmashRevoked: (index) => this.view.undoSmash(index),
-    }, this.solo === null);
+    });
     this.client.setRunning(this.isPlaying, performance.now());
     this.notices.clear();
-    this.menu.closeDialogs();
-    for (const dialog of [this.settingsDialog, this.howToPlay, this.soloDialog, this.leaderboard, this.nameDialog, this.turnHint]) dialog.close();
+    this.endSearch();
+    for (const dialog of [this.settingsDialog, this.howToPlay, this.leaderboard, this.nameDialog, this.turnHint]) dialog.close();
     (document.activeElement as HTMLElement | null)?.blur();
     this.keyboard.clear();
     this.touch.clear();
     this.showcase.close();
     this.view.load(match, slot);
-    this.hud.begin(players, slot, rules.startingLives, !this.solo);
+    this.hud.begin(players, slot, rules.startingLives);
     this.hud.ability.begin(character);
     this.touch.ability.begin(character);
+    const faces = slotsOf(players).map((each) => {
+      const face = portraitCanvas();
+      this.portraits.paint(face, players[each].character, each);
+      return face;
+    });
     this.portraits.takeAll();
+    this.view.showFaces(faces);
     this.accounts.settle();
     this.route();
     this.placeCamera();
@@ -388,7 +409,7 @@ export class App {
     this.client.finish(result, now);
     this.resultAt = now + (result.reason === 'forfeit' ? 900 : LAST_LOOK_MS);
     this.settingsDialog.close();
-    const isBest = result.reason !== 'abandoned' && this.accounts.record(result, slot, this.solo !== null);
+    const isBest = result.reason !== 'abandoned' && this.accounts.record(modeOf(result.players), result, slot);
     this.results.show(result, slot, isBest);
     this.audio.setSong(null);
     const sound = result.winner === null ? 'draw' : result.winner === slot ? 'victory' : 'defeat';
@@ -401,36 +422,12 @@ export class App {
     if (!document.hidden) this.view.handle(event);
   }
 
-  /* ------------------------------------------------------------------- solo */
-
-  private playSolo(level: Level): void {
-    if (this.room) this.leaveGame();
-    this.solo = new SoloGame(level, this.accounts.current);
-    this.nextSoloMatch();
-  }
-
-  private nextSoloMatch(): void {
-    const { solo } = this;
-    if (!solo) return;
-    this.openMatch(solo.begin(performance.now()), 0, (input) => solo.send(input));
-  }
-
-  /** What the server does for an online match. Any open window pauses the match. */
-  private runSolo(solo: SoloGame, client: MatchClient, now: number): void {
-    if (solo.update(now, this.isDialogOpen)) this.sayGo(now);
-    client.setRunning(solo.isPlaying, now);
-    client.update(now);
-    for (const snapshot of solo.play()) client.receive(snapshot, now);
-    const result = solo.takeResult();
-    if (result) this.endMatch(result);
-  }
-
   /* --------------------------------------------------------------- accounts */
 
   /** Someone else plays now, or the same person has another name, face or record. */
   private onAccount(): void {
     const { current } = this.accounts;
-    this.menu.setAccount(current);
+    this.menu.setAccount(current, this.accounts.best);
     const identity = JSON.stringify(this.accounts.identity);
     if (this.identity && this.identity !== identity) void this.connection.updateProfile();
     this.identity = identity;
@@ -444,7 +441,7 @@ export class App {
     const name = cleanName(typed);
     const known = name ? accounts.find(name) : current;
     if (!name || name === current.name) {
-      this.menu.setAccount(current);
+      this.menu.setAccount(current, accounts.best);
     } else if (known && known.id !== current.id) {
       accounts.switchTo(known.id);
       this.notices.say(`Welcome back, ${known.name}!`);
@@ -454,7 +451,7 @@ export class App {
       this.nameDialog.ask(current.name, name, {
         isNew: () => accounts.add(name),
         isSame: () => accounts.rename(name),
-        cancel: () => this.menu.setAccount(current),
+        cancel: () => this.menu.setAccount(current, accounts.best),
       });
     }
   }
@@ -465,25 +462,45 @@ export class App {
     if (on) this.select.focus();
   }
 
-  /** Walking out of a match online is a defeat, and nobody else can tell this browser. */
+  /** Walking out of a match is a defeat, and nobody else can tell this browser. */
   private countAsDefeat(): void {
     const { client } = this;
-    if (!client || this.solo || this.result) return;
+    if (!client || this.result) return;
     const { match, slot, stats } = client;
-    const [one, two] = match.players;
-    this.accounts.record({ matchId: match.matchId, winner: slot === 0 ? 1 : 0, players: [{ ...one, stats: stats[0] }, { ...two, stats: stats[1] }] }, slot, false);
+    const mode = modeOf(match.players);
+    // A duel is over with that. A squad plays on, and we will not hear how it ends.
+    const other = mode === 'duel' ? (slot === 0 ? 1 : 0) : null;
+    const players = slotsOf(match.players).map((each) => ({ ...match.players[each], stats: stats[each], place: each === other ? 1 : each === slot ? match.players.length : null }));
+    this.accounts.record(mode, { matchId: match.matchId, winner: other, players }, slot);
   }
 
   /* ---------------------------------------------------------------- actions */
 
   private async quickMatch(): Promise<void> {
+    const { mode } = this.settings.values;
     this.searching = true;
-    this.menu.setSearching(true);
-    const answer = await this.connection.request('queue:join');
-    if (answer.ok) return;
-    this.searching = false;
-    this.menu.setSearching(false);
+    this.menu.closeDialogs();
+    this.searchDialog.begin(mode);
+    const answer = await this.connection.request('queue:join', { mode });
+    if (answer.ok) {
+      this.onSearch(answer.data);
+      return;
+    }
+    // The search goes on as soon as the connection is back.
+    if (answer.error === 'offline' && this.connection.state !== 'online') return;
+    this.endSearch();
     this.complain(answer.error);
+  }
+
+  private onSearch(search: SearchView): void {
+    if (this.searching) this.searchDialog.set(search);
+  }
+
+  /** Plays with bots instead of waiting for more people. */
+  private async takeBots(): Promise<void> {
+    const answer = await this.connection.request('queue:bots');
+    // Someone may have been found in the same moment.
+    if (!answer.ok && this.searching) this.complain(answer.error);
   }
 
   private stopSearching(): void {
@@ -492,16 +509,17 @@ export class App {
     void this.connection.request('queue:leave');
   }
 
+  private endSearch(): void {
+    this.searching = false;
+    this.searchDialog.end();
+    this.menu.closeDialogs();
+  }
+
   /** Returns a message instead of showing it when `quiet` is set. */
   private async enterRoom(request: Promise<Answer<RoomView>>, quiet = false): Promise<string | null> {
     this.entering = true;
     const answer = await request;
     this.entering = false;
-    if (answer.ok && this.solo) {
-      // Started to play against a bot in the meantime.
-      void this.connection.request('room:leave');
-      return null;
-    }
     if (answer.ok) {
       this.leftRoom = null;
       this.isChoosing = false;
@@ -520,23 +538,17 @@ export class App {
     if (!answer.ok) this.complain(answer.error);
   }
 
-  /** Back to the main menu, from a room or from a match against a bot. */
+  /** Back to the main menu. */
   private leaveGame(): void {
     if (this.room) {
       this.countAsDefeat();
       this.leftRoom = this.room.code;
       void this.connection.request('room:leave');
     }
-    const wasSolo = this.solo !== null;
     this.room = null;
-    this.solo = null;
     this.client = null;
     this.result = null;
     this.route();
-    if (!wasSolo) return;
-    // Catch up on what happened to the connection in the meantime.
-    this.onLink(this.connection.state);
-    if (this.connection.state === 'online') this.useInvite();
   }
 
   private returnToLobby(): void {
@@ -566,8 +578,7 @@ export class App {
     this.invite = code;
     // Used once. Reloading the page should not ask again.
     history.replaceState(null, '', location.pathname + location.search);
-    if (this.solo) this.notices.say('The invite opens as soon as you leave this match.');
-    else if (this.connection?.state === 'online') this.useInvite();
+    if (this.connection?.state === 'online') this.useInvite();
   }
 
   private useInvite(): void {
@@ -579,17 +590,13 @@ export class App {
 
   /* ---------------------------------------------------------------- screens */
 
-  private opponentIn(room: RoomView) {
-    return room.members.find((member) => member && member.playerId !== this.connection.playerId) ?? null;
-  }
-
   private get isDialogOpen(): boolean {
     return document.querySelector('dialog[open]') !== null;
   }
 
-  /** Whether the match is running. Online the server decides, against a bot we do. */
+  /** Whether the match is running. */
   private get isPlaying(): boolean {
-    return this.solo ? this.solo.isPlaying : this.room?.phase === 'playing';
+    return this.room?.phase === 'playing';
   }
 
   private get wantedScreen(): Screen {
@@ -609,9 +616,9 @@ export class App {
       case 'choose':
         return { kind: 'choose', character, slot: this.ownPlace };
       case 'lobby':
-        return { kind: 'lobby', characters: room!.members.map((member) => member?.character ?? null) as Pair<CharacterId | null> };
+        return { kind: 'lobby', characters: room!.members.map((member) => member?.character ?? null) };
       case 'results':
-        return { kind: 'results', characters: [result!.players[0].character, result!.players[1].character], winner: result!.winner };
+        return { kind: 'results', players: result!.players, winner: result!.winner };
       default:
         return null;
     }
@@ -619,7 +626,8 @@ export class App {
 
   /** Where we sit in the room. Alone, everyone is Player 1. */
   private get ownPlace(): PlayerSlot {
-    return this.room?.members[1]?.playerId === this.connection.playerId ? 1 : 0;
+    const { room, connection } = this;
+    return (room && slotsOf(room.members).find((slot) => room.members[slot]?.playerId === connection.playerId)) ?? 0;
   }
 
   /** Shows the right screen for the current state, and keeps it up to date. */
@@ -636,7 +644,7 @@ export class App {
       this.lobby.setVisible(wanted === 'lobby');
       this.hud.setVisible(wanted === 'match');
       this.results.setVisible(wanted === 'results');
-      this.settingsDialog.setPlace(wanted !== 'match' ? 'menu' : this.solo ? 'solo' : 'online');
+      this.settingsDialog.setPlace(wanted === 'match' ? modeOf(this.client!.match.players) : 'menu');
       if (wanted === 'match') this.audio.setSong('battle');
       else if (wanted !== 'results') this.audio.setSong('menu');
     }
@@ -645,16 +653,11 @@ export class App {
     if (scene && (isNew || wanted !== 'results')) this.showcase.open(scene);
     if (wanted === 'choose') this.select.update(this.accounts.current.character, this.ownPlace);
     if (wanted === 'lobby') this.lobby.update(room!, connection.playerId);
-    if (wanted === 'results' && this.solo) this.results.updateSolo(this.solo.series);
-    else if (wanted === 'results') this.results.update(room, connection.playerId);
+    if (wanted === 'results') this.results.update(room, connection.playerId);
   }
 
   private onVisibility(): void {
-    if (document.hidden) {
-      // Nobody is watching. Coming back, the player decides when the match goes on.
-      if (this.solo && this.client && !this.result) this.settingsDialog.open();
-      return;
-    }
+    if (document.hidden) return;
     document.title = 'Bomberwaks';
     // Nothing was drawn in the meantime, so build the scene from the current state.
     if (this.client && !this.result) {
@@ -693,7 +696,7 @@ export class App {
       this.touch.clear();
       this.hud.ability.take();
     }
-    show(this.touch.element, this.screen === 'match' && this.touch.active);
+    show(this.touch.element, this.screen === 'match' && this.touch.active && this.view.watched === this.client?.slot);
 
     this.portraits.takeNext();
     this.stage.beginFrame();
@@ -714,21 +717,21 @@ export class App {
 
   private drawMatch(dt: number, now: number): void {
     const client = this.client!;
-    if (this.solo) this.runSolo(this.solo, client, now);
-    else client.update(now);
-    const { clock, stats, match } = client;
+    client.update(now);
+    const { clock, stats, match, left, slot } = client;
     const players = this.playerFrames(client, now);
+    this.view.watched = this.whomToWatch(client, players, now);
     this.view.update(dt, { clock: client.ownClock, players, bombs: client.shownBombs, powerUps: client.powerUps.values(), danger: client.danger, fires: client.fires });
     this.layOut();
     this.camera.update(dt);
     this.stage.draw(this.camera.camera, { x: 0, y: 0, ...this.stage.size });
-    const opponent = players[client.slot === 0 ? 1 : 0];
-    this.hud.pointAt(this.camera.locate(opponent.x, 0.5, opponent.z));
-    const abilities: Pair<AbilityState> = [client.ability(0), client.ability(1)];
+    const { watched } = this.view;
+    this.hud.pointAt(client.opponents.filter((each) => each !== watched).map((each) => ({ slot: each, ...this.camera.locate(players[each].x, 0.5, players[each].z) })));
     const { ping } = this.connection;
     const signal = client.signalAt(now, ping);
-    this.hud.update({ stats, abilities, clock, matchMs: match.rules.matchMs, ping, signal, isOpponentSilent: client.isOpponentSilent(now) }, now);
-    const own = abilities[client.slot];
+    const lines = slotsOf(players).map((each): HudPlayer => ({ stats: stats[each], ability: client.ability(each), isSilent: client.isSilent(each, now), hasLeft: left.has(each) })) as PerPlayer<HudPlayer>;
+    this.hud.update({ players: lines, clock, matchMs: match.rules.matchMs, ping, signal, watched: watched === slot ? null : match.players[watched].name }, now);
+    const own = lines[slot].ability;
     this.hud.ability.update(own);
     this.touch.ability.update(own);
     if (this.wasCharging && own.wait === 0) this.audio.play('charged');
@@ -743,8 +746,21 @@ export class App {
     }
   }
 
-  private playerFrames(client: MatchClient, now: number): Pair<PlayerFrame> {
-    return ([0, 1] as const).map((slot): PlayerFrame => {
+  /** Ourselves, or once we are out, whoever is closest and still plays. */
+  private whomToWatch(client: MatchClient, players: PerPlayer<PlayerFrame>, now: number): PlayerSlot {
+    const { slot, stats, opponents } = client;
+    if (stats[slot].alive) return slot;
+    this.outAt ??= now;
+    const before = this.view.watched ?? slot;
+    const isStillIn = before !== slot && stats[before].alive;
+    // With only one left, the match is decided.
+    if (isStillIn || opponents.length < 2 || now < this.outAt + FAREWELL_MS) return before;
+    const distance = (other: PlayerSlot): number => Math.hypot(players[other].x - players[before].x, players[other].z - players[before].z);
+    return opponents.reduce((best, other) => (distance(other) < distance(best) ? other : best));
+  }
+
+  private playerFrames(client: MatchClient, now: number): PerPlayer<PlayerFrame> {
+    return slotsOf(client.stats).map((slot): PlayerFrame => {
       const { x, y, facing, speed, busy, slowed } = client.pose(slot, now);
       const { shieldUntil, protectedUntil } = client.stats[slot];
       const clock = slot === client.slot ? client.ownClock : client.clock;
@@ -759,7 +775,7 @@ export class App {
         shieldLeft: shieldUntil - clock,
         protected: protectedUntil > clock,
       };
-    }) as Pair<PlayerFrame>;
+    }) as PerPlayer<PlayerFrame>;
   }
 
   private sayGo(now: number): void {
@@ -768,22 +784,23 @@ export class App {
   }
 
   /** Milliseconds until play begins or goes on, if that is decided. */
-  private timeToGo(now: number): number | null {
-    const { room, solo } = this;
-    if (solo) return solo.goesOnAt === null ? null : solo.goesOnAt - now;
+  private timeToGo(): number | null {
+    const { room } = this;
     const goesOnAt = room?.countdownEndsAt ?? room?.pause?.resumesAt ?? null;
     return goesOnAt === null ? null : goesOnAt - this.connection.serverNow();
   }
 
-  /** The countdown before play, and the reason why nothing moves. */
+  /** The countdown before play, what is new at this place, and the reason why nothing moves. */
   private showWaiting(now: number, isCutOff: boolean): void {
     const { room } = this;
-    const wait = this.timeToGo(now);
+    const wait = this.timeToGo();
+    const { clock, match } = this.client!;
+    this.hud.setNote(clock < NOTE_MS && !this.result && room?.phase !== 'paused' ? LOOKS[match.map.place].special.text : null);
     if (wait !== null) {
       const count = Math.ceil(wait / 1000);
       if (count !== this.lastCount && count > 0) {
         this.lastCount = count;
-        this.hud.showCount(count > 3 ? this.client!.match.map.name : String(count), 1100, now);
+        this.hud.showCount(count > 3 ? LOOKS[match.map.place].name : String(count), 1100, now);
         if (count <= 3) this.audio.play('countdown');
       }
     } else {
@@ -798,7 +815,7 @@ export class App {
       return;
     }
     const { waitingFor, forfeitAt } = room.pause!;
-    const missing = waitingFor.map((slot) => room.members[slot]?.name).join(' and ');
+    const missing = listed(waitingFor.map((slot) => room.members[slot]?.name ?? ''));
     if (waitingFor.length === 0) this.hud.setBanner('Everyone is back', 'Get ready, the match goes on.');
     else {
       const seconds = Math.max(0, Math.ceil(((forfeitAt ?? 0) - this.connection.serverNow()) / 1000));
@@ -811,7 +828,8 @@ export class App {
     const { width, height } = this.stage.size;
     const touch = this.touch.active;
     const top = this.hud.bar.offsetHeight;
-    const key = `${width} ${height} ${touch} ${top}`;
+    const { map } = this.client!.match;
+    const key = `${width} ${height} ${touch} ${top} ${map.cols}`;
     if (key === this.layoutKey) return;
     this.layoutKey = key;
 
@@ -832,14 +850,14 @@ export class App {
     }
     this.touch.element.dataset.layout = portrait ? 'below' : 'beside';
     this.hud.setView(width, height, covered);
-    this.camera.setView(width, height, covered);
+    this.camera.setView(width, height, covered, map);
   }
 
   /** Points the camera at the player without gliding there. */
   private placeCamera(): void {
     if (!this.client) return;
     this.layOut();
-    const { x, z } = this.playerFrames(this.client, performance.now())[this.client.slot];
+    const { x, z } = this.playerFrames(this.client, performance.now())[this.view.watched ?? this.client.slot];
     this.camera.follow(x, z);
     this.camera.snap();
   }

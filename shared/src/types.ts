@@ -1,12 +1,22 @@
 import type { CharacterId } from './characters';
 import type { GameRules } from './rules';
+import type { PlaceId } from './places';
 
-/** 0 is Player 1 (blue, bottom-left). 1 is Player 2 (red, top-right). */
-export type PlayerSlot = 0 | 1;
-export type Pair<T> = [T, T];
+/**
+ * A place in a match: 0 is blue and starts bottom-left, 1 is red and starts
+ * top-right. In a squad, 2 is green and starts top-left, 3 is violet and starts
+ * bottom-right.
+ */
+export type PlayerSlot = 0 | 1 | 2 | 3;
+/** One thing for every place, in order. How many there are depends on the mode. */
+export type PerPlayer<T> = T[] & Record<PlayerSlot, T>;
 
 export const Cell = { Floor: 0, Wall: 1, Crate: 2 } as const;
 export type Cell = (typeof Cell)[keyof typeof Cell];
+
+/** What a floor is like. Ice makes everyone faster. Water makes them slower, and no fire gets past it. */
+export const Ground = { Plain: 0, Ice: 1, Water: 2 } as const;
+export type Ground = (typeof Ground)[keyof typeof Ground];
 
 export const Dir = { None: 0, Up: 1, Down: 2, Left: 3, Right: 4 } as const;
 export type Dir = (typeof Dir)[keyof typeof Dir];
@@ -16,17 +26,27 @@ export interface GridPos {
   row: number;
 }
 
+export interface GridSize {
+  cols: number;
+  rows: number;
+}
+
 export type PowerUpKind = 'bomb' | 'fire' | 'speed' | 'shield' | 'special';
 export const POWER_UP_KINDS: readonly PowerUpKind[] = ['bomb', 'fire', 'speed', 'shield', 'special'];
 
-/** The arena as both clients receive it. `cells` is row-major. */
-export interface MapData {
+/** The arena as every client receives it. `cells` is row-major. */
+export interface MapData extends GridSize {
+  /** The layout. */
   id: string;
   name: string;
-  cols: number;
-  rows: number;
+  place: PlaceId;
   cells: Cell[];
-  spawns: Pair<GridPos>;
+  /** The floor, also below the crates. */
+  ground: Ground[];
+  /** Whoever walks out of the arena along one of these comes in again on the other side. */
+  tunnels: { rows: number[]; cols: number[] };
+  /** Where everyone starts, by slot. */
+  spawns: GridPos[];
   /** Tiles where the server drops a power-up from time to time. */
   pads: GridPos[];
 }
@@ -89,7 +109,7 @@ export interface PlayerStats {
   shieldUntil: number;
   protectedUntil: number;
   score: number;
-  /** Times this player's blasts hurt the opponent. */
+  /** Times this player's blasts hurt someone else. */
   hits: number;
   /** Times this player was hurt by their own blast. */
   selfHits: number;
@@ -106,12 +126,19 @@ export interface Profile {
 
 export interface MatchPlayerInfo extends Profile {
   playerId: string;
+  /** The server plays for them. */
+  isBot: boolean;
 }
 
-export type MatchEndReason = 'elimination' | 'time' | 'forfeit' | 'abandoned';
+/** 'only-bots' means that every person was out, so the bots did not play on. */
+export type MatchEndReason = 'elimination' | 'time' | 'forfeit' | 'abandoned' | 'only-bots';
 
 export interface ResultLine extends MatchPlayerInfo {
   stats: PlayerStats;
+  /** 1 for the winner. After a draw, several players share the first place. */
+  place: number;
+  /** They were gone before the match was over. */
+  hasLeft: boolean;
 }
 
 export interface MatchResult {
@@ -120,12 +147,12 @@ export interface MatchResult {
   winner: PlayerSlot | null;
   reason: MatchEndReason;
   durationMs: number;
-  players: Pair<ResultLine>;
+  players: PerPlayer<ResultLine>;
 }
 
 /** Matches won in this room so far, by slot. */
 export interface SeriesScore {
-  wins: Pair<number>;
+  wins: PerPlayer<number>;
   draws: number;
 }
 
@@ -135,9 +162,9 @@ export interface MatchState {
   rules: GameRules;
   map: MapData;
   tick: number;
-  players: Pair<MatchPlayerInfo>;
-  motion: Pair<MotionWire>;
-  stats: Pair<PlayerStats>;
+  players: PerPlayer<MatchPlayerInfo>;
+  motion: PerPlayer<MotionWire>;
+  stats: PerPlayer<PlayerStats>;
   bombs: BombState[];
   blasts: BlastState[];
   powerUps: PowerUpState[];
