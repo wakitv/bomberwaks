@@ -14,6 +14,7 @@ import {
 import type { CharacterId, Dir, PlayerSlot } from '@bomberwaks/shared';
 import { Character } from './Character';
 import { shieldMaterial } from './Fire';
+import type { ArmorLevel } from './might';
 import { TEAM } from './palette';
 
 /** What the view needs to know about a player each frame. Positions are in world units. */
@@ -31,6 +32,8 @@ export interface PlayerFrame {
   busy: number;
   /** Someone has slowed them down. */
   slowed: boolean;
+  /** What they wear, now that they are strong. */
+  armor: ArmorLevel;
 }
 
 /** The ring of someone who has been slowed down. */
@@ -73,6 +76,8 @@ export class PlayerView {
   private isLocal = false;
   private time = 0;
   private shieldPop = 0;
+  /** False until the first picture. What someone wears by then is nothing new. */
+  private isDressed = false;
 
   constructor(
     readonly slot: PlayerSlot,
@@ -122,11 +127,13 @@ export class PlayerView {
 
   reset(): void {
     this.character.reset();
+    this.isDressed = false;
     this.shieldPop = 0;
     this.shield.visible = false;
   }
 
-  update(dt: number, frame: PlayerFrame): void {
+  /** Tells whether they have just put on better armor. */
+  update(dt: number, frame: PlayerFrame): boolean {
     this.time += dt;
     this.group.position.set(frame.x, 0, frame.z);
     this.character.face(frame.facing);
@@ -134,6 +141,8 @@ export class PlayerView {
     const isCharging = this.character.id === 'rhino' && frame.busy > 0;
     this.character.setFlicker(frame.protected && !frame.shielded && !isCharging);
     this.character.setBusy(frame.busy > 0);
+    const isStronger = this.character.wear(frame.armor, this.isDressed) && this.isDressed;
+    this.isDressed = true;
     this.character.update(dt, frame.speed);
     this.ring.rotation.y += dt * (frame.slowed ? -0.5 : 1.6);
     this.ring.material.color.setHex(frame.slowed ? SLOWED : TEAM[this.slot].bright);
@@ -142,11 +151,12 @@ export class PlayerView {
 
     this.shieldPop = Math.max(0, this.shieldPop - dt * 4);
     this.shield.visible = frame.shielded || this.shieldPop > 0;
-    if (!this.shield.visible) return;
+    if (!this.shield.visible) return isStronger;
     // Flickers during its last two seconds.
     const ending = frame.shielded && frame.shieldLeft < 2000 ? 0.45 + 0.55 * Math.abs(Math.sin(this.time * 9)) : 1;
     this.shieldSkin.uniforms.uTime!.value = this.time;
     this.shieldSkin.uniforms.uStrength!.value = frame.shielded ? ending : this.shieldPop * 2;
     this.shield.scale.setScalar(frame.shielded ? 1 + Math.sin(this.time * 4) * 0.02 : 1.6 - this.shieldPop * 0.5);
+    return isStronger;
   }
 }

@@ -1,6 +1,8 @@
 import { Color, Group, MeshStandardMaterial, type Mesh } from 'three';
 import { Dir, type CharacterId, type PlayerSlot } from '@bomberwaks/shared';
 import { BODY_CENTER, buildCharacter, type CharacterRig } from './characters';
+import { buildArmor } from './characters/armor';
+import type { ArmorLevel } from './might';
 
 export type Mood = 'play' | 'victory' | 'defeat';
 
@@ -15,6 +17,7 @@ const YAW: Record<Dir, number> = {
 const PLACE_SECONDS = 0.32;
 const HURT_SECONDS = 0.55;
 const FALL_SECONDS = 0.75;
+const DRESS_SECONDS = 0.45;
 /** How long the gesture for each ability takes. A tiger and a rhino have none, they are busy running. */
 const GESTURE_SECONDS: Readonly<Record<CharacterId, number>> = {
   tiger: 0,
@@ -43,7 +46,9 @@ export class Character {
   mood: Mood = 'play';
   private rig: CharacterRig;
   private readonly material: MeshStandardMaterial;
+  private readonly metal: MeshStandardMaterial;
   private readonly flash = new Color(0xffffff);
+  private armor: { level: ArmorLevel; pieces: Group[]; age: number } = { level: 0, pieces: [], age: 0 };
 
   private time = Math.random() * 10;
   private yaw = 0;
@@ -71,8 +76,27 @@ export class Character {
       emissive: 0xffffff,
       emissiveIntensity: 0,
     });
+    this.metal = new MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.4, emissive: 0xffffff, emissiveIntensity: 0 });
     this.rig = buildCharacter(id, slot, this.material);
     this.root.add(this.rig.body);
+  }
+
+  /** Puts armor on, or takes it off. Returns true if it is better than before. */
+  wear(level: ArmorLevel, animated = false): boolean {
+    const before = this.armor.level;
+    if (level === before) return false;
+    this.removeArmor();
+    const pieces = level === 0 ? [] : buildArmor(this.id, this.slot, level, this.rig, this.metal);
+    this.armor = { level, pieces, age: animated ? 0 : Infinity };
+    return level > before;
+  }
+
+  private removeArmor(): void {
+    for (const piece of this.armor.pieces) {
+      piece.removeFromParent();
+      piece.traverse((node) => (node as Mesh).geometry?.dispose());
+    }
+    this.armor = { level: 0, pieces: [], age: 0 };
   }
 
   /** Turns into another character, in the middle of whatever this one was doing. Returns false if it was the same. */
@@ -94,9 +118,11 @@ export class Character {
   dispose(): void {
     this.removeModel();
     this.material.dispose();
+    this.metal.dispose();
   }
 
   private removeModel(): void {
+    this.removeArmor();
     this.root.remove(this.rig.body);
     this.rig.body.traverse((node) => (node as Mesh).geometry?.dispose());
   }
@@ -138,6 +164,7 @@ export class Character {
     this.place = this.hurt = this.gesture = Infinity;
     this.walk = this.effort = 0;
     this.flicker = this.isBusy = false;
+    this.removeArmor();
   }
 
   /** Flashes while the player cannot be hurt. Never hides them, so both players can keep track. */
@@ -173,6 +200,10 @@ export class Character {
       this.addHurt();
     }
     this.updateEyes(dt);
+    this.armor.age += dt;
+    const dressed = clamp01(this.armor.age / DRESS_SECONDS);
+    // Each piece snaps into place from a little further out.
+    for (const piece of this.armor.pieces) piece.scale.setScalar(1 + (1 - dressed) ** 2 * 0.9);
 
     const { material } = this;
     const hit = this.hurt < HURT_SECONDS ? 1 - this.hurt / HURT_SECONDS : 0;
@@ -180,6 +211,8 @@ export class Character {
     this.flash.setHex(flashing ? 0xffffff : 0xff5a3c);
     material.emissive.copy(this.flash);
     material.emissiveIntensity = flashing ? 0.34 + 0.34 * Math.sin(this.time * 30) : hit * hit * 1.3;
+    this.metal.emissive.copy(this.flash);
+    this.metal.emissiveIntensity = material.emissiveIntensity * 0.6;
   }
 
   /** The neutral pose, with breathing. All other poses build on it. */

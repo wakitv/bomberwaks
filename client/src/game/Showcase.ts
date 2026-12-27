@@ -15,6 +15,7 @@ import {
   type PlayerStats,
 } from '@bomberwaks/shared';
 import type { MatchView } from './MatchView';
+import { armorOf } from './might';
 import type { PlayerFrame } from './PlayerView';
 import type { Stage, Viewport } from './Stage';
 import { TEAM } from './palette';
@@ -55,7 +56,7 @@ export type Scene =
   /** A place without a character is still empty. */
   | { kind: 'lobby'; characters: readonly (CharacterId | null)[] }
   /** `winner` is null after a draw between those in the first place. */
-  | { kind: 'results'; players: readonly { character: CharacterId; place: number }[]; winner: PlayerSlot | null };
+  | { kind: 'results'; players: readonly { character: CharacterId; place: number; stats: PlayerStats }[]; winner: PlayerSlot | null };
 
 interface Spot {
   x: number;
@@ -200,8 +201,10 @@ export class Showcase {
     if (this.scene?.kind === 'menu' && (this.nextGuest -= dt) <= 0) this.inviteGuest(true);
     if (this.scene?.kind === 'choose') this.spots[this.scene.slot]!.yaw = Math.sin(this.time * 0.9) * 0.6;
     const spots = this.view.players.map((_, slot) => this.spots[slot] ?? HIDDEN);
+    // After a match, they still wear what they fought in.
+    const fighters = this.scene?.kind === 'results' ? this.scene.players : [];
     const players = spots.map(
-      ({ x, z }): PlayerFrame => ({ x, z, facing: Dir.None, speed: 0, shielded: false, shieldLeft: 0, protected: false, busy: 0, slowed: false }),
+      ({ x, z }, slot): PlayerFrame => ({ x, z, facing: Dir.None, speed: 0, shielded: false, shieldLeft: 0, protected: false, busy: 0, slowed: false, armor: fighters[slot] ? armorOf(fighters[slot].stats) : 0 }),
     ) as PerPlayer<PlayerFrame>;
     this.view.players.forEach(({ character }, slot) => character.turnTo(spots[slot]!.yaw));
     this.view.update(dt, { clock: 0, players, bombs: [], powerUps: [], danger: [], fires: [] });

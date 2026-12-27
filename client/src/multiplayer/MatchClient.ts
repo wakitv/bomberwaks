@@ -52,6 +52,7 @@ export interface ShownBomb {
   owner: PlayerSlot;
   col: number;
   row: number;
+  range: number;
   special: boolean;
   detonatesAt: number;
 }
@@ -375,7 +376,7 @@ export class MatchClient {
       placeBomb: ({ col, row }) => {
         if (!this.hasBombLeft || world.isSolid(col, row) || world.hasBomb(col, row)) return false;
         const special = this.stats[slot].specialCharges > predicted.filter((bomb) => bomb.special).length;
-        const bomb: ShownBomb = { id: null, owner: slot, col, row, special, detonatesAt: clock + this.match.rules.fuseMs };
+        const bomb: ShownBomb = { id: null, owner: slot, col, row, range: this.stats[slot].range, special, detonatesAt: clock + this.match.rules.fuseMs };
         predicted.push(bomb);
         hooks?.onPredictedBomb(bomb);
         return true;

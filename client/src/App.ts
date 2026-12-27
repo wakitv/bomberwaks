@@ -22,6 +22,7 @@ import { TouchControls } from './controls/TouchControls';
 import { AutoQuality } from './game/AutoQuality';
 import { LOOKS } from './game/places';
 import { MatchView } from './game/MatchView';
+import { armorOf } from './game/might';
 import type { PlayerFrame } from './game/PlayerView';
 import { Portraits } from './game/Portraits';
 import { Showcase, type Scene } from './game/Showcase';
@@ -774,6 +775,7 @@ export class App {
         shielded: shieldUntil > clock,
         shieldLeft: shieldUntil - clock,
         protected: protectedUntil > clock,
+        armor: armorOf(client.stats[slot], client.match.rules),
       };
     }) as PerPlayer<PlayerFrame>;
   }

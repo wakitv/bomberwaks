@@ -23,11 +23,12 @@ import { Arena } from './Arena';
 import { BombFactory, BombView } from './BombView';
 import { Debris } from './Debris';
 import { Fire } from './Fire';
+import { fireKind } from './might';
 import { Effects, Shape } from './Particles';
 import { PlayerView, type PlayerFrame } from './PlayerView';
 import { PowerUpFactory, PowerUpView } from './PowerUpView';
 import type { Stage } from './Stage';
-import { POWER_UP_COLOR, TEAM, arena, tileX, tileZ } from './palette';
+import { FIRE, POWER_UP_COLOR, TEAM, arena, tileX, tileZ } from './palette';
 
 /** A bomb to draw. Bombs the server has not confirmed yet have no ID. */
 export interface BombFrame {
@@ -35,6 +36,8 @@ export interface BombFrame {
   owner: PlayerSlot;
   col: number;
   row: number;
+  /** How far it burns, in tiles. */
+  range: number;
   special: boolean;
   detonatesAt: number;
 }
@@ -245,7 +248,7 @@ export class MatchView {
     }
     for (const powerUp of this.powerUps.values()) powerUp.update(dt, this.effects);
     for (const slot of slotsOf(frame.players)) {
-      this.players[slot].update(dt, frame.players[slot]);
+      if (this.players[slot].update(dt, frame.players[slot])) this.showArming(slot);
       this.showSteps(dt, slot, frame.players[slot]);
     }
     this.showLeaps(frame.players);
@@ -303,17 +306,18 @@ export class MatchView {
   private syncBombs(wanted: BombFrame[]): void {
     const seen = new Set<number>();
     for (const bomb of wanted) {
+      const kind = fireKind(bomb);
       const key = cellIndex(bomb.col, bomb.row, arena);
       seen.add(key);
       let view = this.bombs.get(key);
       // A different bomb on the same tile, or the server says it is another kind.
-      const replaced = view && ((view.id != null && bomb.id !== null && view.id !== bomb.id) || view.special !== bomb.special || view.owner !== bomb.owner);
+      const replaced = view && ((view.id != null && bomb.id !== null && view.id !== bomb.id) || view.kind !== kind || view.owner !== bomb.owner);
       if (view && replaced) {
         this.removeBomb(key);
         view = undefined;
       }
       if (!view) {
-        view = new BombView(this.bombFactory, bomb.owner, bomb.col, bomb.row, bomb.special, bomb.detonatesAt, this.rules.fuseMs);
+        view = new BombView(this.bombFactory, bomb.owner, bomb.col, bomb.row, kind, bomb.detonatesAt, this.rules.fuseMs);
         this.bombs.set(key, view);
         this.stage.scene.add(view.group);
         const from = bomb.id !== null && this.throws.get(bomb.id);
@@ -366,7 +370,9 @@ export class MatchView {
       const x = tileX(blast.col);
       const z = tileZ(blast.row);
       const { special } = blast;
-      const ember: [number, number] = special ? [0xffe0ff, 0xa040ff] : [0xfff0b0, 0xff5a14];
+      // The blast itself does not say how strong it is, because walls may have held it back.
+      const kind = this.bombsWith([blast.id])[0]?.kind ?? fireKind({ range: 0, special });
+      const { ember, smoke: haze, flash } = FIRE[kind];
 
       for (const cell of blastCells(blast)) {
         const cx = tileX(cell.col);
@@ -374,10 +380,10 @@ export class MatchView {
         const delay = cell.distance * RIPPLE;
         const core = cell.part === 'core';
         const size = core ? 0.72 : cell.part === 'arm' ? 0.5 : 0.44;
-        this.fire.burst(cx, 0.42, cz, size, between(0.56, 0.68), delay, special);
+        this.fire.burst(cx, 0.42, cz, size, between(0.56, 0.68), delay, kind);
         const extra = light.amount(core ? 4 : 2);
         for (let i = 0; i < extra; i++) {
-          this.fire.burst(cx + between(-0.3, 0.3), between(0.25, 0.75), cz + between(-0.3, 0.3), size * between(0.45, 0.72), between(0.45, 0.62), delay + between(0, 0.05), special);
+          this.fire.burst(cx + between(-0.3, 0.3), between(0.25, 0.75), cz + between(-0.3, 0.3), size * between(0.45, 0.72), between(0.45, 0.62), delay + between(0, 0.05), kind);
         }
         for (let i = light.amount(core ? 16 : 4); i > 0; i--) {
           const angle = Math.random() * Math.PI * 2;
@@ -402,7 +408,7 @@ export class MatchView {
             delay: delay + between(0.2, 0.4),
             life: between(0.55, 1),
             size: [0.4, between(0.9, 1.4)],
-            color: special ? [0x8a68bd, 0x5a4d8c] : [0x8d6a68, 0x5d5268],
+            color: haze,
             opacity: 0.55,
             shape: Shape.Puff,
             spin: between(-0.7, 0.7),
@@ -419,7 +425,7 @@ export class MatchView {
       light.emit({ at: { x, y: 0.7, z }, life: 0.24, size: [2.6, 6], color: [0xffffff, ember[1]], opacity: special ? 0.5 : 0.75 });
       light.emit({ at: { x, y: 0.5, z }, life: 0.45, size: [0.8, 5.6], color: [0xffffff, ember[1]], opacity: 0.7, shape: Shape.Ring });
       this.flash.position.set(x, 1.2, z);
-      this.flash.color.setHex(special ? 0xc07aff : 0xff9a3c);
+      this.flash.color.setHex(flash);
       this.flash.intensity = 20;
 
       if (this.watched !== null) {
@@ -484,6 +490,26 @@ export class MatchView {
       });
     }
     light.emit({ at: { x, y: 0.5, z }, life: 0.45, size: [0.6, 2.4], color: [0xffffff, color], shape: Shape.Ring });
+  }
+
+  /** Someone has become strong enough for armor, or for even better armor. */
+  private showArming(slot: PlayerSlot): void {
+    const { x, z } = this.players[slot].group.position;
+    const { light } = this.effects;
+    for (let i = light.amount(22); i > 0; i--) {
+      const angle = Math.random() * Math.PI * 2;
+      light.emit({
+        at: { x: x + Math.cos(angle) * 0.55, y: between(0.1, 1.1), z: z + Math.sin(angle) * 0.55 },
+        velocity: { x: Math.cos(angle) * -0.6, y: between(0.5, 1.6), z: Math.sin(angle) * -0.6 },
+        life: between(0.4, 0.8),
+        size: [0.24, 0.04],
+        color: [0xffffff, 0xffd25e],
+        shape: Shape.Star,
+        spin: between(-4, 4),
+      });
+    }
+    light.emit({ at: { x, y: 0.6, z }, life: 0.5, size: [2.8, 0.8], color: [0xffffff, 0xffd25e], shape: Shape.Ring });
+    this.sound.play('armor', { pan: panOf(x), volume: slot === this.localSlot ? 1 : 0.6 });
   }
 
   private showBurned(id: number): void {

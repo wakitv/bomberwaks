@@ -154,6 +154,14 @@ export const EFFECTS: Record<SoundName, (synth: Synth, at: number) => void> = {
     synth.noise(at, { filter: 'highpass', from: 4200, length: 0.22, gain: 0.3 });
     synth.tone(at, { type: 'triangle', from: 480, to: 240, length: 0.14, gain: 0.3 });
   },
+  /** Plate by plate, and then it shines. */
+  armor(synth, at) {
+    [0, 0.09, 0.18].forEach((when, i) => {
+      synth.noise(at + when, { filter: 'bandpass', from: 3200 + i * 500, q: 3, length: 0.05, gain: 0.4 });
+      for (const partial of [820, 1370, 2210]) synth.tone(at + when, { type: 'triangle', from: partial * (1 + i * 0.12), length: 0.16, gain: 0.1 });
+    });
+    ['A5', 'D6', 'A6'].forEach((note, i) => synth.tone(at + 0.28 + i * 0.05, { type: 'triangle', from: pitch(note), length: 0.4, gain: 0.16 }));
+  },
   eliminated(synth, at) {
     synth.tone(at, { type: 'triangle', from: 980, to: 110, length: 0.75, gain: 0.4 });
     synth.tone(at, { type: 'square', from: 490, to: 55, length: 0.75, gain: 0.1, cutoff: 1500 });

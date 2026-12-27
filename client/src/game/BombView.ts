@@ -20,8 +20,9 @@ import {
 } from 'three';
 import type { GridPos, PlayerSlot } from '@bomberwaks/shared';
 import { block, merge, place, solid } from './kit';
+import type { FireKind } from './might';
 import { Shape, type Effects } from './Particles';
-import { TEAM, WORLD, tileX, tileZ } from './palette';
+import { FIRE, TEAM, WORLD, tileX, tileZ } from './palette';
 
 const FUSE = new CatmullRomCurve3([
   new Vector3(0, 0.42, 0),
@@ -33,28 +34,32 @@ const FUSE = new CatmullRomCurve3([
 /** Shapes and materials shared by all bombs. */
 export class BombFactory {
   readonly glow: Texture;
-  readonly shell: Record<'normal' | 'special', BufferGeometry>;
-  readonly lamps: Record<'normal' | 'special', BufferGeometry>;
+  readonly shell: Record<FireKind, BufferGeometry>;
+  readonly lamps: Record<'pot' | 'star', BufferGeometry>;
   readonly cord: BufferGeometry;
   readonly shellMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.45 });
   readonly cordMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
 
   constructor(glow: Texture) {
     this.glow = glow;
-    const { iron, brass } = WORLD;
+    const { brass } = WORLD;
 
-    // A riveted iron pot with a brass belt. The four lamps glow in the owner's colour.
+    // A riveted pot with a brass belt. The four lamps glow in the owner's colour.
     const lampSpots = [0, 1, 2, 3].map((i) => (i / 4) * Math.PI * 2 + Math.PI / 4);
-    this.shell = {
-      normal: merge([
-        solid(new IcosahedronGeometry(0.34, 3), iron),
+    const pot = (kind: FireKind): BufferGeometry =>
+      merge([
+        solid(new IcosahedronGeometry(0.34, 3), FIRE[kind].shell),
         solid(new TorusGeometry(0.335, 0.05, 6, 24), brass, { rotate: [Math.PI / 2, 0, 0] }),
         solid(new CylinderGeometry(0.13, 0.17, 0.12, 12), brass, { at: [0, 0.345, 0] }),
         ...lampSpots.map((a) => solid(new CylinderGeometry(0.1, 0.1, 0.06, 10), brass, { at: [Math.cos(a) * 0.335, 0, Math.sin(a) * 0.335], rotate: [Math.PI / 2, 0, -a + Math.PI / 2] })),
-      ]),
+      ]);
+    this.shell = {
+      plain: pot('plain'),
+      green: pot('green'),
+      blue: pot('blue'),
       // The Starburst: a spiked star instead of a pot, so nobody mistakes it.
       special: merge([
-        solid(new OctahedronGeometry(0.42, 0), 0x6d35d8),
+        solid(new OctahedronGeometry(0.42, 0), FIRE.special.shell),
         solid(new OctahedronGeometry(0.36, 0), 0xe7a93a, { rotate: [0, Math.PI / 4, 0] }),
         ...lampSpots.map((a) => place(block({ size: [0.24, 0.24, 0.24], color: 0x8b52f0, bevel: 0.03 }), { rotate: [Math.PI / 4, a, Math.PI / 4] })),
         solid(new CylinderGeometry(0.09, 0.13, 0.12, 10), brass, { at: [0, 0.37, 0] }),
@@ -62,12 +67,14 @@ export class BombFactory {
     };
     const lamp = (radius: number, size: number) =>
       merge(lampSpots.map((a) => solid(new CylinderGeometry(size, size, 0.075, 10), 0xffffff, { at: [Math.cos(a) * radius, 0, Math.sin(a) * radius], rotate: [Math.PI / 2, 0, -a + Math.PI / 2] })));
-    this.lamps = { normal: lamp(0.342, 0.068), special: lamp(0.3, 0.06) };
+    this.lamps = { pot: lamp(0.342, 0.068), star: lamp(0.3, 0.06) };
     this.cord = merge([solid(new TubeGeometry(FUSE, 10, 0.022, 5), WORLD.cream)]);
   }
 }
 
 const RING_SEGMENTS = 48;
+/** Stronger bombs are a little larger. */
+const SIZE: Readonly<Record<FireKind, number>> = { plain: 1, green: 1.07, blue: 1.14, special: 1 };
 /** How long a thrown bomb is in the air. */
 const FLIGHT_SECONDS = 0.45;
 
@@ -94,26 +101,26 @@ export class BombView {
     readonly owner: PlayerSlot,
     readonly col: number,
     readonly row: number,
-    readonly special: boolean,
+    readonly kind: FireKind,
     /** Match-clock time of the explosion. */
     public detonatesAt: number,
     private readonly fuseMs: number,
   ) {
-    const kind = special ? 'special' : 'normal';
+    const special = kind === 'special';
     this.team.setHex(special ? 0xf2b4ff : TEAM[owner].bright);
     this.skin = factory.shellMaterial.clone();
-    this.skin.emissive.setHex(0xff3a14);
+    this.skin.emissive.setHex(FIRE[kind].alarm);
     this.lamps = new MeshBasicMaterial({ color: this.team });
     const shell = new Mesh(factory.shell[kind], this.skin);
     shell.castShadow = true;
     const cord = new Mesh(factory.cord, factory.cordMaterial);
-    this.body.add(shell, new Mesh(factory.lamps[kind], this.lamps), cord);
+    this.body.add(shell, new Mesh(factory.lamps[special ? 'star' : 'pot'], this.lamps), cord);
     this.body.position.y = 0.37;
     this.body.rotation.y = ((col * 7 + row * 3) % 8) * 0.4;
 
     const glow = (color: number, opacity: number) =>
       new Sprite(new SpriteMaterial({ map: factory.glow, color, blending: AdditiveBlending, transparent: true, opacity, depthWrite: false }));
-    this.spark = glow(0xffd27a, 1);
+    this.spark = glow(kind === 'green' || kind === 'blue' ? FIRE[kind].flames[1] : 0xffd27a, 1);
     this.halo = glow(special ? 0xb04dff : TEAM[owner].main, 0.35);
     this.halo.position.y = 0.36;
     this.halo.scale.setScalar(1.7);
@@ -145,7 +152,7 @@ export class BombView {
     const pulse = 0.5 - 0.5 * Math.cos(beats * Math.PI * 2);
     const drop = Math.min(1, this.age / 0.22);
     const settle = 1 + Math.sin(drop * Math.PI) * 0.22;
-    const swell = 1 + pulse * (0.05 + burned * 0.12);
+    const swell = SIZE[this.kind] * (1 + pulse * (0.05 + burned * 0.12));
     this.body.scale.set((swell * drop * 0.4 + swell * 0.6) * settle, swell / settle, (swell * drop * 0.4 + swell * 0.6) * settle);
     this.body.position.set(0, 0.37 * swell + (1 - drop) * 0.25, 0);
     this.body.rotation.x = 0;
@@ -193,7 +200,7 @@ export class BombView {
         gravity: 6,
         life: 0.22 + Math.random() * 0.22,
         size: [0.07, 0.02],
-        color: [0xfff2b8, 0xff7a1a],
+        color: FIRE[this.kind].ember,
         shape: Shape.Spark,
       });
       if (Math.random() < 0.35) {

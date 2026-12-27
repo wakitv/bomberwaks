@@ -134,6 +134,12 @@ Each place has a special (`SPECIALS`). `MapGenerator.ts` turns it into two parts
 
 `client/src/game/places.ts` describes each place: sky, light, ground, colours of walls and floor, and what stands and floats around. `scenery.ts` builds the trees and other things. To add a place, add its ID to `PLACES`, its special to `SPECIALS` and its look to `LOOKS`. `Specials.ts` draws gates, water and ice. The page builds a place when it is first needed, during the countdown.
 
+## How strength looks
+
+`client/src/game/might.ts` decides what a strong bomb and a strong player look like: `fireKind` from the reach of a bomb, `armorOf` from the lasting power-ups of a player. The rules and the server know nothing about it, so armor protects nobody and none of it changes the balance.
+
+`FIRE` in `palette.ts` has the colours of each kind of fire. A blast does not say how far it could have reached, so `MatchView` asks the bomb it came from. `characters/armor.ts` builds the plates and the shield, and hangs each of them on the arm, leg or chest it belongs to. `FITS` has the measurements of each character. A new character needs a line there.
+
 ## Counting visitors
 
 When Vercel builds the page, `visitorCount` in `client/vite.config.ts` adds the script of its Web Analytics. Other builds do not have it, because no other host serves that script. The room code in an invite link is cut off before anything is sent.

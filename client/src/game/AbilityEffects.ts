@@ -265,7 +265,7 @@ export class AbilityEffects {
       // The fire gets wider on its way.
       const size = 0.34 + distance * 0.05;
       for (let i = light.amount(4); i > 0; i--) {
-        this.fire.burst(x + between(-0.26, 0.26), between(0.3, 0.75), z + between(-0.26, 0.26), size * between(0.75, 1.15), between(0.4, 0.56), delay + between(0, 0.09), false);
+        this.fire.burst(x + between(-0.26, 0.26), between(0.3, 0.75), z + between(-0.26, 0.26), size * between(0.75, 1.15), between(0.4, 0.56), delay + between(0, 0.09), 'plain');
       }
       for (let i = light.amount(6); i > 0; i--) {
         light.emit({
@@ -296,7 +296,7 @@ export class AbilityEffects {
       for (const { col, row, distance } of blastCells(blast)) {
         const [x, z] = [tileX(col), tileZ(row)];
         const size = 0.3 + distance * 0.03;
-        this.fire.burst(x + between(-0.3, 0.3), between(0.18, 0.4), z + between(-0.3, 0.3), size * between(0.8, 1.2), between(0.38, 0.5), 0, false);
+        this.fire.burst(x + between(-0.3, 0.3), between(0.18, 0.4), z + between(-0.3, 0.3), size * between(0.8, 1.2), between(0.38, 0.5), 0, 'plain');
         if (Math.random() < 0.3 * light.density) {
           light.emit({
             at: { x: x + between(-0.3, 0.3), y: 0.4, z: z + between(-0.3, 0.3) },

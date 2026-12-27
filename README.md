@@ -67,6 +67,19 @@ I-click ang mukha sa tabi ng pangalan mo para pumili ng character. Puwede ka rin
 - Kapag walang magagawa ang ability sa sandaling iyon, halimbawa kapag walang bombang malapit sa Lion, hindi ito nababawas.
 - Habang mas malaki ang tulong ng isang ability, mas mahaba ang cooldown nito. Pinili ang mga cooldown gamit ang libo-libong match ng mga bot. Nasa [docs/TEST_REPORT.md](docs/TEST_REPORT.md) ang resulta.
 
+### Itsura kapag lumalakas
+
+![Tatlong itsura ng tiger, at ang berde at asul na apoy](docs/strength.jpg)
+
+| Kailan | Ano ang makikita |
+| --- | --- |
+| Umaabot sa 4 o 5 tile ang bomba | Berde ang bomba at apoy |
+| Umaabot sa 6 o 7 tile ang bomba | Asul ang bomba at apoy |
+| Nakakuha ng 4 na pampalakas | Pilak na armor |
+| Nakakuha ng 8 pampalakas | Gintong armor at kalasag |
+
+Pampalakas ang dagdag na bomba, apoy at bilis. Lila pa rin ang Starburst. Itsura lang ang armor at kalasag para makita ng lahat kung sino ang malakas, kaya tinatamaan pa rin ang may suot nito. Ang power-up na **Shield** lang ang sumasalo ng isang tama.
+
 ## Controls at tunog
 
 | Device | Galaw | Bomba | Ability |

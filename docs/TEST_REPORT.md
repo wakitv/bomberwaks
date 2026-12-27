@@ -60,6 +60,11 @@ For the balance, equally good bots played 3,600 matches for two, 80 for each pai
 
 With this many matches, plus or minus 4 points is chance. All ten are between 45 and 54 %. These matches were played with the specials of all three places. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. The balance of 1 vs 3 was not measured. `npm.cmd run balance` repeats the test.
 
+## How strength looks
+
+- Both kinds of armor were looked at on all ten characters, from the front, from behind and from above, and green and blue fire in real matches.
+- In 40 matches of each mode between bots of the level that people meet, about 90 % of the players had green fire at the end, 34 % (1 vs 1) and 47 % (1 vs 3) had blue fire, nearly all wore armor, and 55 % and 68 % had golden armor with a shield.
+
 ## Bad connections
 
 Two players played for 15 seconds while both lines were slow and uneven. One of them had 170 ms each way. The signal of the other one was gone about ten times, for up to 0.7 seconds each. The match never stopped, and in the end both pages showed the same arena, bombs, lives and positions.
@@ -116,7 +121,7 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
 
 ## Also tested
 
-- 368 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 68 checks ran in real browsers.
+- 370 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 68 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.

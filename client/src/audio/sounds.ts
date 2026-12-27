@@ -24,6 +24,7 @@ export type SoundName =
   | 'powerUp'
   | 'hurt'
   | 'shieldBreak'
+  | 'armor'
   | 'eliminated'
   | 'victory'
   | 'defeat'

@@ -1716,6 +1716,14 @@ kbd {
   color: #ffe08a;
 }
 
+.stat[data-fire='green'] {
+  color: #a6ff8f;
+}
+
+.stat[data-fire='blue'] {
+  color: #9fe6ff;
+}
+
 .stat--changed {
   animation: jump 320ms;
 }

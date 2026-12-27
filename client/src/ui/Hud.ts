@@ -5,6 +5,7 @@ import type { AbilityState } from '../multiplayer/MatchClient';
 import type { SignalState } from '../multiplayer/Signal';
 import { AbilityButton } from './AbilityButton';
 import { CAST } from './cast';
+import { fireKind } from '../game/might';
 import { h, replay, setText, show } from './dom';
 import { icon, type IconName } from './icons';
 import { portraitCanvas } from './portrait';
@@ -107,6 +108,8 @@ class StatusPanel {
     setText(this.score, String(stats.score));
     this.bombs.set(`${Math.max(0, stats.maxBombs - stats.activeBombs)}/${stats.maxBombs}`);
     this.range.set(String(stats.range));
+    // In the colour of their fire.
+    this.range.element.dataset.fire = fireKind({ range: stats.range, special: false });
     this.speed.set(String(stats.speedLevel));
     show(this.special.element, stats.specialCharges > 0);
     this.special.set(String(stats.specialCharges));
