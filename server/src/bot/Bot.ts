@@ -8,6 +8,7 @@ import {
   inBounds,
   slotsOf,
   type BombState,
+  type GridPos,
   type GridSize,
   type MatchState,
   type PlayerSlot,
@@ -48,6 +49,8 @@ interface Memory {
   known: BombState | null;
   news: BombState;
   noticeAt: number;
+  /** Takes its fire for shorter than it is. */
+  isMisjudged: boolean;
 }
 
 const NOTHING: Press = { dir: Dir.None, alt: Dir.None, bomb: false, ability: false };
@@ -55,6 +58,8 @@ const NOTHING: Press = { dir: Dir.None, alt: Dir.None, bomb: false, ability: fal
 const MAX_CHECKS = 10;
 /** How many places for an attack are worked out in full. */
 const MAX_ATTACKS = 6;
+/** How long it keeps to its decision to spare people, or not to. */
+const MERCY_MS = 4000;
 /** Attacks further away than this are guesswork, in milliseconds. */
 const ATTACK_HORIZON = 2200;
 /** An opponent further away than this cannot lock anyone in, in tiles. */
@@ -123,6 +128,9 @@ export class Bot {
   /** It has placed a bomb, and rests as soon as it is safe. */
   private isTired = false;
   private restUntil = 0;
+  /** Its bombs are not meant for people at the moment. It thinks about that again from time to time. */
+  private isMerciful = false;
+  private mercyUntil = 0;
   private readonly memory = new Map<number, Memory>();
   /** From when on it reckons with the deep breath of each dragon. */
   private readonly breathNoticedAt = new Map<PlayerSlot, number>();
@@ -199,7 +207,7 @@ export class Bot {
     for (const bomb of bombs) {
       const { id, owner, col, row, detonatesAt } = bomb;
       let entry = memory.get(id);
-      if (!entry) memory.set(id, (entry = { known: null, news: bomb, noticeAt: owner === slot ? now : now + reaction() }));
+      if (!entry) memory.set(id, (entry = { known: null, news: bomb, noticeAt: owner === slot ? now : now + reaction(), isMisjudged: this.random() < this.skill.careless }));
       const { news } = entry;
       if (news.col !== col || news.row !== row || news.detonatesAt !== detonatesAt) {
         entry.news = bomb;
@@ -229,7 +237,7 @@ export class Bot {
   }
 
   private get knownBombs(): BombState[] {
-    return [...this.memory.values()].flatMap(({ known }) => known ?? []);
+    return [...this.memory.values()].flatMap(({ known, isMisjudged }) => (known && isMisjudged ? { ...known, range: known.range - 1 } : known ?? []));
   }
 
   private walker(view: MatchState, slot: PlayerSlot, care: number): Walker {
@@ -269,6 +277,10 @@ export class Bot {
   private think(view: MatchState, now: number): void {
     const { skill, slot } = this;
     this.thinkAt = now + skill.thinkMs;
+    if (now >= this.mercyUntil) {
+      this.mercyUntil = now + MERCY_MS;
+      this.isMerciful = this.random() < skill.mercy;
+    }
     const bombs = this.knownBombs;
     const forecast = this.forecast(view, bombs);
 
@@ -325,6 +337,15 @@ export class Bot {
     this.plan = { route: routeTo(goal), next: 0, plants };
   }
 
+  /** Whether a person is in one of these places, or right next to it. Bots do not spare each other. */
+  private couldHit(view: MatchState, burned: readonly GridPos[]): boolean {
+    return this.opponentsIn(view).some((foe) => {
+      if (view.players[foe].isBot) return false;
+      const { x, y } = bodyOf(view, foe);
+      return burned.some(({ col, row }) => Math.abs(col - x) + Math.abs(row - y) < 1.5);
+    });
+  }
+
   private changeMood(): void {
     this.mood = Array.from({ length: this.size.cols * this.size.rows }, () => this.random() * 2 - 1);
   }
@@ -359,6 +380,8 @@ export class Bot {
     const { skill, slot, plan, mood } = this;
     const own = view.stats[slot];
     const { foe } = this;
+    // Whoever is to be spared is not chased either.
+    const aggression = this.isMerciful && !view.players[foe].isBot ? 0 : skill.aggression;
     const chaser = this.walker(view, foe, 0);
     const foeTile = this.tileOf(chaser.x, chaser.y);
     const foeStops = explore(forecast, chaser, now);
@@ -391,7 +414,7 @@ export class Bot {
       const powerUp = view.powerUps.find((each) => each.col === col && each.row === row);
       if (powerUp && !forecast.fires[tile]?.some(({ from }) => from > now && from < at)) {
         const late = (foeAt[tile] ?? Infinity) < at - 100;
-        ideas.push({ stop, plantAt: null, score: score(tile, worth(powerUp.kind, own, view, at) * (late ? 0.35 : 1), at, false) });
+        ideas.push({ stop, plantAt: null, score: score(tile, worth(powerUp.kind, own, view, at) * skill.greed * (late ? 0.35 : 1), at, false) });
       }
 
       const plantAt = Math.max(at, readyAt);
@@ -399,19 +422,20 @@ export class Bot {
         planted.add(tile);
         const charge = this.bombOf(view, slot, tile, plantAt);
         const burned = blastCells({ col, row, ...blastReach(charge, forecast.world) });
+        if (this.isMerciful && this.couldHit(view, burned)) continue;
         let gain = 0;
         let near = Infinity;
         for (const cell of burned) {
           const index = cellIndex(cell.col, cell.row, this.size);
-          if (forecast.world.isCrate(cell.col, cell.row)) gain += index === gate ? 1 + 1.5 * skill.aggression : 1;
+          if (forecast.world.isCrate(cell.col, cell.row)) gain += index === gate ? 1 + 1.5 * aggression : 1;
           near = Math.min(near, Math.abs(cell.col - this.colOf(foeTile)) + Math.abs(cell.row - this.rowOf(foeTile)));
         }
         const idea: Idea = { stop, plantAt, score: score(tile, gain, plantAt, true) };
-        if (near <= 1 && plantAt - now < ATTACK_HORIZON) attacks.push({ idea, tile, plantAt, gain: gain + (near === 0 ? 2 : 0.8) * skill.aggression });
+        if (near <= 1 && plantAt - now < ATTACK_HORIZON) attacks.push({ idea, tile, plantAt, gain: gain + (near === 0 ? 2 : 0.8) * aggression });
         if (gain > 0 || near <= 1) ideas.push(idea);
       }
 
-      if (isRefuge(stop)) ideas.push({ stop, plantAt: null, score: 0.22 * skill.aggression * closeness(tile) - 0.004 * ((at - now) / 1000) });
+      if (isRefuge(stop)) ideas.push({ stop, plantAt: null, score: 0.22 * aggression * closeness(tile) - 0.004 * ((at - now) / 1000) });
     }
 
     attacks.sort((a, b) => a.plantAt - b.plantAt);
@@ -422,7 +446,7 @@ export class Bot {
         const left = explore(after, chaser, now).filter(isRefuge).length;
         threat = left === 0 ? 10 : 4 * (1 - left / foeRefuges) ** 2;
       }
-      idea.score = score(tile, gain + threat * skill.aggression, plantAt, true);
+      idea.score = score(tile, gain + threat * aggression, plantAt, true);
     });
     return ideas;
   }
@@ -556,10 +580,12 @@ export class Bot {
     const { activeBombs, maxBombs } = view.stats[this.slot];
     if (activeBombs >= maxBombs || view.bombs.some(({ col, row }) => cellIndex(col, row, this.size) === here)) return this.standStill(me, pace);
     if (offCentre(me) > BOMB_PRECISION) return this.standStill(me, pace);
-    const after = this.forecast(view, [...this.knownBombs, this.bombOf(view, this.slot, here, now)]);
+    const bomb = this.bombOf(view, this.slot, here, now);
+    const after = this.forecast(view, [...this.knownBombs, bomb]);
     const isSafe = isRefuge(explore(after, me, now, isRefuge).at(-1)!);
+    const isUnkind = this.isMerciful && this.couldHit(view, blastCells({ ...bomb, ...blastReach(bomb, after.world) }));
     this.thinkAt = now;
-    if (!isSafe && this.random() >= this.skill.careless) {
+    if (isUnkind || !isSafe) {
       // Something has changed on the way here.
       plan.plants = false;
       return this.standStill(me, pace);

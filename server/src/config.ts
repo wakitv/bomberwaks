@@ -22,6 +22,8 @@ export interface ServerConfig {
   resumeMs: number;
   /** A lobby nobody touches for this long is closed. */
   roomIdleMs: number;
+  /** How long everyone has to accept a rematch. After that, the room is closed. */
+  rematchMs: number;
   /** How long a quick match looks for people before it offers bots, and before they come anyway. */
   botOfferMs: number;
   botFillMs: number;
@@ -104,6 +106,7 @@ export function loadConfig(env: Env): ServerConfig {
     stallMs: 1200,
     resumeMs: 3000,
     roomIdleMs: number(env, 'ROOM_IDLE_MINUTES', 10, 1, 1440) * 60_000,
+    rematchMs: number(env, 'REMATCH_SECONDS', 15, 3, 600) * 1000,
     botOfferMs: offerSeconds * 1000,
     botFillMs: Math.max(offerSeconds, number(env, 'BOT_FILL_SECONDS', 30, 1, 600)) * 1000,
     botAloneMs: number(env, 'BOT_ALONE_SECONDS', 10, 1, 600) * 1000,

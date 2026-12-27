@@ -340,7 +340,9 @@ export class App {
     if (before && before.phase !== 'playing' && room.phase === 'playing') this.sayGo(performance.now());
     if (before && people.some((member) => isNew('wantsRematch', member))) this.audio.play('join');
     this.client?.setRunning(room.phase === 'playing', performance.now());
-    this.route();
+    // Instead of a rematch, someone went back to the lobby. Whoever waited for them goes there as well.
+    if (this.result && room.phase === 'lobby' && before?.phase === 'results' && before.members.some((member) => isMe(member) && member!.wantsRematch)) this.returnToLobby();
+    else this.route();
   }
 
   private onRoomClosed(reason: RoomClosedReason): void {
@@ -348,8 +350,10 @@ export class App {
     this.room = null;
     this.client = null;
     this.endSearch();
-    this.notices.say(ROOM_CLOSED[reason], 'error');
+    // Without a rematch, there is nothing left to wait for. Otherwise, the result stays until someone has read it.
+    if (reason === 'rematch-declined') this.result = null;
     this.route();
+    this.notices.say(ROOM_CLOSED[reason], reason === 'rematch-declined' ? 'info' : 'error');
   }
 
   private onSnapshot(snapshot: Snapshot): void {
@@ -655,7 +659,7 @@ export class App {
     if (scene && (isNew || wanted !== 'results')) this.showcase.open(scene);
     if (wanted === 'choose') this.select.update(this.accounts.current.character, this.ownPlace);
     if (wanted === 'lobby') this.lobby.update(room!, connection.playerId);
-    if (wanted === 'results') this.results.update(room, connection.playerId);
+    if (wanted === 'results') this.results.update(room, connection.playerId, connection.serverNow());
   }
 
   private onVisibility(): void {
@@ -710,7 +714,10 @@ export class App {
     const { width, height } = this.stage.size;
     if (this.screen === 'lobby') this.showcase.drawLobby(this.lobby.windows());
     else if (this.screen === 'choose') this.showcase.drawChoice(this.select.freeArea(width, height));
-    else if (this.screen === 'results') this.showcase.drawResults(this.results.freeArea(width, height));
+    else if (this.screen === 'results') {
+      if (this.room?.rematchEndsAt) this.results.update(this.room, this.connection.playerId, this.connection.serverNow());
+      this.showcase.drawResults(this.results.freeArea(width, height));
+    }
     else {
       this.menu.update(this.connection);
       this.showcase.drawMenu(this.menu.freeArea(width, height));
@@ -850,6 +857,7 @@ export class App {
       covered.side = Math.max(covered.side, Math.min(150, width * 0.155));
       Object.assign(this.touch.element.style, { top: '0', height: `${height}px` });
       this.touch.element.style.setProperty('--side', `${covered.side}px`);
+      this.touch.element.style.setProperty('--bar', `${top}px`);
     }
     this.touch.element.dataset.layout = portrait ? 'below' : 'beside';
     this.hud.setView(width, height, covered);

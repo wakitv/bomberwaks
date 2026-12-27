@@ -484,8 +484,8 @@ export class Player {
     await this.until('the fire to go out', () => this.clock > blast()!.endsAt + 60);
   }
 
-  /** A thumb on the touch screen: put it down, drag it towards a direction, lift it. */
-  async thumb(action: Dir | 'lift'): Promise<void> {
+  /** A thumb on the touch screen: put it down, on the stick or somewhere else, drag it towards a direction, lift it. */
+  async thumb(action: Dir | 'lift', from?: { x: number; y: number }): Promise<void> {
     this.cdp ??= await this.page.context().newCDPSession(this.page);
     if (action === 'lift') {
       this.thumbAt = null;
@@ -494,7 +494,7 @@ export class Player {
     }
     if (!this.thumbAt) {
       const stick = (await this.page.locator('.stick').boundingBox())!;
-      this.thumbAt = { x: stick.x + stick.width / 2, y: stick.y + stick.height / 2 };
+      this.thumbAt = from ?? { x: stick.x + stick.width / 2, y: stick.y + stick.height / 2 };
       await this.cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [this.thumbAt] });
     }
     const [, dx, dy] = STEPS.find(([dir]) => dir === action)!;

@@ -75,7 +75,8 @@ describe('bots and their abilities', () => {
         const view = sim.state();
         const now = view.tick * TICK_MS;
         const [one, two] = bots.map((bot) => bot.act(view));
-        ([one!, two!] as const).forEach((pressed, i) => {
+        // If both do something at the same moment, neither can know what comes of it.
+        if (!one!.ability || !two!.ability) ([one!, two!] as const).forEach((pressed, i) => {
           const slot = i as PlayerSlot;
           if (!pressed.ability) return;
           const trick = tricksOf(view, slot, slot === 0 ? 1 : 0, view.bombs, now).find(({ dir }) => dir === Dir.None || dir === pressed.dir);

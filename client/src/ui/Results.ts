@@ -97,7 +97,7 @@ export class Results {
     );
   }
 
-  update(room: RoomView | null, myId: string | null): void {
+  update(room: RoomView | null, myId: string | null, now: number): void {
     const members = room?.members ?? [];
     const me = members.find((member) => member?.playerId === myId);
     const others = members.filter((member) => member !== null && member.playerId !== myId).map((member) => member!);
@@ -119,13 +119,15 @@ export class Results {
     const away = people.filter(({ online }) => !online).map(({ name }) => name);
     const keen = people.filter(({ wantsRematch }) => wantsRematch).map(({ name }) => name);
     const undecided = people.filter(({ wantsRematch }) => !wantsRematch).map(({ name }) => name);
+    const left = Math.max(1, Math.ceil(((room?.rematchEndsAt ?? now) - now) / 1000));
+    const seconds = `${left} ${left === 1 ? 'second' : 'seconds'}`;
     let hint = '';
     if (!room) hint = 'The room is closed.';
     else if (isDuel && others.length === 0) hint = 'Your opponent has left the room.';
     else if (!isOpen) hint = isDuel ? `${others[0]!.name} is back in the lobby.` : 'The room is back in the lobby.';
     else if (away.length > 0) hint = `${listed(away)} lost connection.`;
-    else if (this.wanted) hint = undecided.length > 0 ? `Waiting for ${listed(undecided)} to accept.` : '';
-    else if (keen.length > 0) hint = `${listed(keen)} ${keen.length === 1 ? 'wants' : 'want'} a rematch!`;
+    else if (this.wanted) hint = undecided.length > 0 ? `Waiting for ${listed(undecided)} to accept. Back to the main menu in ${seconds}.` : '';
+    else if (keen.length > 0) hint = `${listed(keen)} ${keen.length === 1 ? 'wants' : 'want'} a rematch! You have ${seconds} to accept.`;
     setText(this.hint, hint);
     show(this.hint, hint !== '');
   }

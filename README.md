@@ -86,7 +86,9 @@ Pampalakas ang dagdag na bomba, apoy at bilis. Lila pa rin ang Starburst. Itsura
 | --- | --- | --- | --- |
 | Keyboard, kaliwang set | W, A, S, D | Space | E |
 | Keyboard, kanang set | Arrow keys | Enter | / o 0 sa numpad |
-| Phone o tablet | I-drag ang daliri sa kaliwa | I-tap ang bomba sa kanan | I-tap ang button sa tabi ng bomba |
+| Phone o tablet | I-drag ang daliri kahit saan sa kaliwang bahagi ng screen | I-tap ang bomba sa kanan | I-tap ang button sa tabi ng bomba |
+
+Hindi kailangang eksakto ang pagliko. Kahit maaga o huli nang kaunti ang pindot, liliko pa rin ang player sa pinakamalapit na daan.
 
 Kung isang set lang ng keys ang gusto mo, piliin ito sa **Settings**. Nasa **How to play** sa menu ang mga rule at power-up.
 
@@ -119,6 +121,15 @@ Pareho ang layo ng lahat ng manlalaro sa mga special, at marunong ding gumamit n
 
 Sa **1 vs 3**, puwede mong panoorin ang natitirang manlalaro kapag natalo ka na. Natatapos agad ang match kapag puro bot na lang ang natira.
 
+### Rematch
+
+Kapag may pumindot ng **Rematch**, may 15 segundo ang ibang tao para tanggapin ito. Nakikita ng lahat kung ilang segundo na lang ang natitira.
+
+- **Tinanggap ng lahat:** magsisimula agad ang bagong match.
+- **May hindi tumanggap, o umalis ang kalaban sa 1 vs 1:** isasara ang room, at kusang babalik sa main menu ang mga naiwan.
+- **May bumalik sa lobby:** sa lobby rin pupunta ang mga naghihintay.
+- **Bot ang kalaban:** tinatanggap nito agad ang rematch.
+
 ### Kapag walang mahanap na kalaban
 
 Pagkalipas ng 10 segundo sa **Quick match**, tinitingnan ng laro kung may iba pang nakabukas ang laro:
@@ -134,10 +145,11 @@ Ito ang mangyayari kapag may ibang online:
 
 Binibilang na online ang lahat ng nakabukas ang laro, kahit nasa menu o nasa ibang match.
 
-- Random ang pangalan ng bot, na may apat na numero sa dulo, gaya ng `Kulas0321`. Walang nakasulat na "Bot" sa tabi nito sa match at sa leaderboard.
-- Naka-save sa database ang bawat bot: ang pangalan, character at mga score nito. Kapag naghanap ka ulit, ang bot na nakalaban mo na ang unang ibibigay sa iyo.
-- Kapag may kalaro nang iba ang bot na iyon, ibang bakanteng bot ang papasok. Gagawa lang ng bagong bot kapag naglalaro na ang lahat ng naka-save.
-- Medyo madali lang talunin ang lahat ng bot: mas mabagal silang mag-isip at umiwas, at hindi sila gumagawa ng patibong. Pareho ang rules at bilis nila sa tao, at alam lang nila ang nakikita rin sa screen.
+- May 20 bot na nakahanda na, dalawa sa bawat character. May apat na numero sa dulo ng pangalan nila, gaya ng `Kulas0321`. Walang nakasulat na "Bot" sa tabi nito sa match at sa leaderboard.
+- Naka-save sa database ang bawat bot: ang pangalan, character, mga score at bilang ng laro nito.
+- Salitan sila sa paglalaro. Sa bawat bagong paghahanap, ang bakanteng bot na may pinakakaunting laro ang papasok. Sa rematch, pareho pa rin ang kalaban.
+- Kapag naglalaro na ang lahat ng bot at kulang pa ang players, gagawa ang server ng bago. Mase-save rin ito at sasali sa salitan.
+- Madaling talunin ang lahat ng bot. Mabagal silang mag-isip at umiwas, bihira silang umatake sa tao, at minsan ay tinatamaan sila ng sarili nilang bomba. Pareho ang rules at bilis nila sa tao, at alam lang nila ang nakikita rin sa screen.
 - Walang bot sa room na may code. Kailangang kumpleto ang 2 o 4 na tao bago magsimula ang match.
 - Sa game server tumatakbo ang bawat match, kaya kailangan ng internet kahit bot ang kalaban.
 
@@ -328,7 +340,7 @@ $env:E2E_URL = "https://bomberwaks.vercel.app/"; npm.cmd run test:e2e
 | `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog at menu |
 | `e2e/` | Mga test sa totoong browser |
 
-Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan papasok ang bot kapag walang ibang online (`BOT_ALONE_SECONDS`), kung kailan ito iaalok (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
+Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan papasok ang bot kapag walang ibang online (`BOT_ALONE_SECONDS`), kung kailan ito iaalok (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), tagal ng paghihintay sa rematch (`REMATCH_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
 
 Basahin din ang [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para sa loob ng laro at ang [docs/TEST_REPORT.md](docs/TEST_REPORT.md) para sa resulta ng mga test.
 

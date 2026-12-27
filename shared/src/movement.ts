@@ -71,8 +71,11 @@ export interface Actor {
 
 /** How long a press waits until it is possible: for a free tile, a free bomb, or an ability that is ready. */
 const BUFFER_TICKS = 5;
-/** How far a player is nudged sideways to get around a corner, in tiles. */
-const CORNER_ASSIST = 0.7;
+/**
+ * How far a player walks sideways to get around a corner, in tiles. Almost a whole one, so that
+ * whoever turns too early or too late still turns. Next to the middle of a tile, they only look that way.
+ */
+const CORNER_ASSIST = 0.9;
 /** How far into a tunnel a player walks before they come out of the other end, in tiles. Up to here, they still stand on the last tile. */
 const MOUTH = 0.45;
 const EPSILON = 1e-6;

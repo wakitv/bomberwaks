@@ -42,7 +42,7 @@ class TestRoom {
       random: seededRandom(7),
       onMatchEnd: (result) => this.results.push(result),
       onDropped: (playerId) => this.dropped.push(playerId),
-      inviteBot: (table, people, random) => this.roster.invite({ table, people, busy: new Set(this.room.botNames) }, random),
+      inviteBot: (table, random) => this.roster.invite({ table, busy: new Set(this.room.botNames) }, random),
     });
   }
 

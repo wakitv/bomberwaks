@@ -137,6 +137,32 @@ describe('matches over the network', () => {
     expect(host.room!.series.wins).toEqual([0, 1]);
   });
 
+  it('closes the room when a rematch is not accepted in time, or the opponent leaves instead', async () => {
+    const { url } = await startServer({ rematchMs: 400 }, { ...FAST, startingLives: 1 });
+    for (const leaves of [false, true]) {
+      const [host, guest] = await openRoom(url);
+      await startMatch(host, guest);
+      host.bomb = true;
+      await until('the result', () => host.result && guest.result);
+      await sleep(600);
+      expect(host.closed).toBeNull();
+      await host.ask('match:rematch', { want: true });
+      // Changing one's mind stops the clock.
+      await host.ask('match:rematch', { want: false });
+      expect(host.room!.rematchEndsAt).toBeNull();
+      await sleep(500);
+      expect(host.closed).toBeNull();
+      await host.ask('match:rematch', { want: true });
+      expect(host.room!.rematchEndsAt).toBeGreaterThan(Date.now());
+      if (leaves) await guest.ask('room:leave');
+      await until('the end of the room', () => host.closed);
+      expect(host.closed).toBe('rematch-declined');
+      expect(guest.closed).toBe(leaves ? null : 'rematch-declined');
+      // Both are free to play somewhere else.
+      expect(await host.ask('room:create', { mode: 'duel' })).toMatchObject({ ok: true });
+    }
+  });
+
   it('plays a squad to the end, although one of them leaves', async () => {
     const { url, leaderboards } = await startServer({}, { ...FAST, startingLives: 1 });
     const [ana, ben, cy, dee] = (await openSquad(url, ['ana', 'ben', 'cy', 'dee'].map((name) => `the-secret-of-${name}`))) as [TestClient, TestClient, TestClient, TestClient];

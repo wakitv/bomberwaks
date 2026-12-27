@@ -6,6 +6,8 @@ import { icon } from '../ui/icons';
 /** Movement smaller than this is a resting thumb, in pixels. */
 const DEAD_ZONE = 12;
 const RADIUS = 46;
+/** From this slant on, the thumb means the other axis as well: the next turn is taken as soon as it is possible. */
+const SLANT = 0.3;
 
 /** A thumb stick, a bomb button and a button for the ability, for phones and tablets. */
 export class TouchControls {
@@ -35,7 +37,10 @@ export class TouchControls {
       if (event.pointerType === 'touch') this.active = true;
     });
     this.zone.addEventListener('pointerdown', (event) => {
-      if (this.pointer !== null) return;
+      event.preventDefault();
+      // The latest thumb steers. Some browsers forget to say that the one before it is gone.
+      this.dir = this.alt = Dir.None;
+      this.knob.style.transform = '';
       this.pointer = event.pointerId;
       this.zone.setPointerCapture(event.pointerId);
       this.origin = { x: event.clientX, y: event.clientY };
@@ -60,6 +65,10 @@ export class TouchControls {
       this.button.addEventListener(type, () => this.button.classList.remove('touch__bomb--held'));
     }
     this.element.addEventListener('contextmenu', (event) => event.preventDefault());
+    // Two thumbs on the glass are not a pinch, and holding a button does not select anything. iPhones only listen to this.
+    this.element.addEventListener('touchstart', (event) => event.preventDefault(), { passive: false });
+    window.addEventListener('blur', () => this.clear());
+    document.addEventListener('visibilitychange', () => this.clear());
   }
 
   clear(): void {
@@ -103,7 +112,7 @@ export class TouchControls {
     const isHorizontal = Math.abs(x) * bias > Math.abs(y);
     const [main, side, share] = isHorizontal ? [horizontal, vertical, Math.abs(y / (x || 1))] : [vertical, horizontal, Math.abs(x / (y || 1))];
     this.dir = this.tapped = main;
-    this.alt = share > 0.45 ? side : Dir.None;
+    this.alt = share > SLANT ? side : Dir.None;
   }
 
   private placeStick(): void {

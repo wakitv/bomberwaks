@@ -205,6 +205,21 @@ export const match: Scenario = async (env, check, players) => {
     }
   });
 
+  await check('7', 'A key that is already down when a menu closes counts at once', async () => {
+    const { keyboard } = one.page;
+    await keyboard.press('Escape');
+    await one.sees('.dialog[open]', 'the menu');
+    await keyboard.down('KeyS');
+    await keyboard.press('Escape');
+    await one.page.locator('.dialog[open]').waitFor({ state: 'hidden' });
+    // Whoever holds a key sees it repeat.
+    await keyboard.down('KeyS');
+    await one.until('its player to walk down', () => one.tile().row === 9, 1500);
+    await keyboard.up('KeyS');
+    await one.walk([{ col: 0, row: 8 }]);
+    await two.until('it to come back', () => same(two.tile(0), { col: 0, row: 8 }), 1000);
+  });
+
   let bombs: Awaited<ReturnType<Player['placeBomb']>>[] = [];
   let before = structuredClone(one.match!.map);
   await check('8', 'Both players can place bombs', async () => {
@@ -354,7 +369,7 @@ export const match: Scenario = async (env, check, players) => {
   await check('17', 'Rematch works', async () => {
     const { matchId, map } = one.match!;
     await one.click('Rematch', '.results');
-    await two.reads('.results__hint', 'Ana wants a rematch!');
+    await two.reads('.results__hint', /^Ana wants a rematch! You have 1[2-5] seconds to accept\.$/);
     await two.click('Rematch', '.results');
     const names = await Promise.all(both.map(async (player) => {
       const name = player.page.locator('.count--word').filter({ hasText: /^(Lantern Island|Sunny Beach|Frosty Peak)$/ });
@@ -507,7 +522,21 @@ export const draw: Scenario = async (env, check, players) => {
       await player.reads('.results__title', 'Draw!');
     }
     await one.shot('draw-result');
+  });
+
+  await check('17', 'Without an answer to a rematch, everyone goes back to the main menu', async () => {
+    const from = performance.now();
+    await one.click('Rematch', '.results');
+    await one.reads('.results__hint', /^Waiting for .+ to accept\. Back to the main menu in 1[2-5] seconds\.$/);
+    await two.reads('.results__hint', /wants a rematch! You have 1[2-5] seconds to accept\.$/);
+    await one.shot('rematch-waiting');
+    for (const player of [one, two]) {
+      await player.sees('.menu', 'the main menu', 20_000);
+      await player.reads('.notice', 'Not everyone accepted the rematch, so you are back in the main menu.');
+    }
+    await one.shot('rematch-declined');
     noProblems([one, two]);
+    return `after ${((performance.now() - from) / 1000).toFixed(0)} s`;
   });
 };
 
@@ -909,9 +938,15 @@ export const mobile: Scenario = async (env, check, players) => {
 
   await check('20', 'Playing by touch', async () => {
     const [{ col, row }] = [one.tile()];
-    const up = 1;
-    await one.thumb(up);
+    const [up, down] = [1, 2] as const;
+    // Not on the stick, but above the strip that belongs to it.
+    const deck = (await one.page.locator('.touch').boundingBox())!;
+    await one.thumb(up, { x: 90, y: deck.y - 60 });
     await one.until('its player to walk up', () => one.tile().row <= row - 2, 3000);
+    await one.thumb(down);
+    await one.until('its player to turn around', () => one.tile().row === row - 1, 1500);
+    await one.thumb(up);
+    await one.until('its player to walk up again', () => one.tile().row <= row - 2, 1500);
     await one.thumb('lift');
     await pause(250);
     const { y } = one.position();
@@ -953,6 +988,13 @@ export const mobile: Scenario = async (env, check, players) => {
     const row = rows - 1;
     const [left, right] = [one.onPage(camera, { col: -0.5, row }), one.onPage(camera, { col: cols - 0.5, row })];
     assert(left.x >= stick.x + stick.width - 1 && right.x <= bomb.x + 1, 'The controls cover the arena');
+    // The stick comes to a thumb that lands on the arena.
+    const at = { x: 270, y: 210 };
+    await one.thumb(1, at);
+    await one.sees('.stick--held', 'the stick under the thumb');
+    const held = (await one.page.locator('.stick').boundingBox())!;
+    assert(Math.hypot(held.x + held.width / 2 - at.x, held.y + held.height / 2 - at.y) < 3, 'The stick is not where the thumb is');
+    await one.thumb('lift');
     await one.shot('mobile-sideways');
   });
 
@@ -1118,7 +1160,7 @@ export const bots: Scenario = async (env, check, players) => {
     assert(here.some((line) => /^Celia \| You \| [\d,]+ \| \d of 2$/.test(line)), `Walking out does not count: "${here.join('", "')}"`);
   });
 
-  await check('+', 'With "Yes", the match with the bot from before begins at once', async () => {
+  await check('+', 'With "Yes", the match begins at once, with the bot whose turn it is', async () => {
     player.room = null;
     await searchFor(player, '1 vs 1');
     await waitForOffer(player, 'Play with a bot?');
@@ -1127,14 +1169,19 @@ export const bots: Scenario = async (env, check, players) => {
     await player.until('the bot', () => player.room, 2000);
     await begins(player);
     const seconds = (performance.now() - from) / 1000;
-    assert(equal(botsIn(player), [known]), `${botsIn(player)[0]} joins instead of ${known}`);
-    // Whatever happens to the server, the bot is still somebody.
-    if (!env.remote) await player.until('the bot in the database', () => env.database.hashes.get('bomberwaks:bots')!.has(known), 25_000);
+    // The bots take turns. On a server with many players, all others may have played more often.
+    const [next] = botsIn(player);
+    if (!env.remote) {
+      assert(next !== known, `${known} joins again, although others have not played yet`);
+      // Whatever happens to the server, it still knows whose turn it is.
+      const matchesOf = (name: string): number => JSON.parse(env.database.hashes.get('bomberwaks:bots')?.get(name) ?? '{}').matches ?? 0;
+      await player.until('both bots in the database', () => matchesOf(known) === 2 && matchesOf(next!) === 1, 25_000);
+    }
     await player.click('Menu', '.hud').catch(() => page.keyboard.press('Escape'));
     await player.click('Leave match', '.dialog[open]');
     await player.click('Yes, leave', '.dialog[open]');
     await player.sees('.menu', 'the menu');
-    return `against ${known}, ${seconds.toFixed(1)} s later, countdown included`;
+    return `${next} after ${known}, ${seconds.toFixed(1)} s later, countdown included`;
   });
 
   if (!env.remote) {

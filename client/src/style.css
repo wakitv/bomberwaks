@@ -93,6 +93,7 @@ ul {
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 #ui {
@@ -2167,6 +2168,8 @@ kbd {
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .touch__zone,
@@ -2177,13 +2180,15 @@ kbd {
   touch-action: none;
 }
 
+/* Wherever the thumb lands on the left, the stick comes to it, also above the strip that belongs to it. */
 .touch__zone {
-  inset: 0 45% 0 0;
+  --above: 24dvh;
+  inset: calc(-1 * var(--above)) 45% 0 0;
 }
 
 .stick {
   position: absolute;
-  top: 50%;
+  top: calc(50% + var(--above) / 2);
   left: 52%;
   width: 124px;
   height: 124px;
@@ -2236,15 +2241,14 @@ kbd {
 }
 
 .touch[data-layout="beside"] .touch__zone {
-  inset: 0 auto 0 0;
-  width: var(--side);
+  inset: var(--bar) 55% 0 0;
 }
 
 /* Small phones leave less than the usual size beside the arena. */
 .touch[data-layout="beside"] .stick {
   --size: min(104px, var(--side) - 8px);
-  top: 66%;
-  left: 50%;
+  top: calc(66dvh - var(--bar));
+  left: calc(var(--side) / 2);
   width: var(--size);
   height: var(--size);
   margin: calc(var(--size) / -2);

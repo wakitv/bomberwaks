@@ -20,7 +20,8 @@ function parseStanding(value: Partial<Record<keyof Standing, unknown>>): Standin
 function parseBot(value: Partial<Record<keyof SavedBot, unknown>>): SavedBot | null {
   const [name, character] = [cleanName(value.name), parseCharacter(value.character)];
   if (!name || !character) return null;
-  return { name, character, met: Array.isArray(value.met) ? value.met.filter((account) => typeof account === 'string') : [] };
+  // Bots that were saved before they took turns have no number.
+  return { name, character, matches: isCount(value.matches) ? value.matches : 0 };
 }
 
 export interface Database {

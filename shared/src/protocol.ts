@@ -86,9 +86,11 @@ export interface RoomView {
   /** Server time at which play starts. Set during the countdown. */
   countdownEndsAt: number | null;
   pause: PauseView | null;
+  /** Server time until which everyone has to accept a rematch. Set as soon as someone wants one. */
+  rematchEndsAt: number | null;
 }
 
-export type RoomClosedReason = 'expired' | 'server-shutdown' | 'server-full';
+export type RoomClosedReason = 'expired' | 'rematch-declined' | 'server-shutdown' | 'server-full';
 
 export type GameEvent =
   | { type: 'bomb-placed'; bomb: BombState }

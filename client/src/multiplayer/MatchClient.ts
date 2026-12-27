@@ -109,7 +109,7 @@ const TELEPORT = 1.5;
 const CATCH_UP = 2;
 const MAX_BEHIND = 30;
 /** How quickly a corrected position is blended in, per second. */
-const CORRECTION_RATE = 14;
+const CORRECTION_RATE = 10;
 /** How often to say "still here" while there is nothing else to say. */
 const HEARTBEAT_MS = 500;
 /** If the page did not draw anything for this long, it was busy itself. That says nothing about the line. */
@@ -119,6 +119,13 @@ const SILENCE_MS = HEARTBEAT_MS + 300;
 /** How far our own time may be ahead of the clock on the screen, and how quickly it adapts, per second. */
 const MAX_LEAD_MS = 1000;
 const LEAD_RATE = 5;
+
+/** For this many inputs, a direction that was let go of still counts, if it leads to the turn that is pressed now. */
+const TURN_MEMORY = 6;
+/** How many more inputs it takes at most to get around the corner after that. */
+const TURN_STEPS = 9;
+
+const isSideways = (dir: Dir): boolean => dir === Dir.Left || dir === Dir.Right;
 
 const STANDING: ControlSample = { dir: Dir.None, alt: Dir.None, bomb: false, ability: false };
 
@@ -152,6 +159,8 @@ export class MatchClient {
   private previous: { x: number; y: number };
   private error = { x: 0, y: 0 };
   private pending: InputCommand[] = [];
+  /** The direction pressed last, the one before it, and for how many more inputs each of them counts. */
+  private readonly course = { dir: Dir.None as Dir, dirLeft: 0, before: Dir.None as Dir, beforeLeft: 0 };
   private predicted: ShownBomb[] = [];
   /** Crates we have run through, as far as the server does not know yet. */
   private smashed = new Set<number>();
@@ -430,11 +439,37 @@ export class MatchClient {
     // Always asked, so that nothing pressed in the meantime is left over for later.
     const pressed = this.hooks.sample();
     if (this.isCutOff && this.silentTicks++ % Math.round(HEARTBEAT_MS / TICK_MS) > 0) return;
-    const command: InputCommand = { seq: ++this.seq, ...(this.isCutOff ? STANDING : pressed) };
+    const command: InputCommand = { seq: ++this.seq, ...(this.isCutOff ? STANDING : { ...pressed, alt: this.wayToTurn(pressed) }) };
     this.hooks.send(encodeInput(command));
     if (this.isOver) return;
     this.pending.push(command);
     this.predict(command, this.clockAt(this.pending.length), this.hooks);
+  }
+
+  /**
+   * Thumbs and fingers let go of the old direction a little before the corner. If going on for
+   * a few more steps leads to the turn, we do that instead of stopping at the wall.
+   */
+  private wayToTurn({ dir, alt }: ControlSample): Dir {
+    const { course } = this;
+    if (course.beforeLeft > 0) course.beforeLeft--;
+    if (dir === Dir.None) {
+      if (course.dirLeft > 0) course.dirLeft--;
+      return alt;
+    }
+    if (dir !== course.dir) Object.assign(course, { before: course.dir, beforeLeft: course.dirLeft });
+    Object.assign(course, { dir, dirLeft: TURN_MEMORY });
+    const { before, beforeLeft } = course;
+    if (alt !== Dir.None || beforeLeft === 0 || before === Dir.None || isSideways(before) === isSideways(dir)) return alt;
+
+    const body = { ...this.body, bombBuffer: 0, abilityBuffer: 0 };
+    const actor = { ...this.traitsOf(this.slot), world: this.world, placeBomb: () => false, useAbility: () => false, endAbility: () => undefined, smash: () => false };
+    const { x, y } = body;
+    for (let i = 0; i < beforeLeft + TURN_STEPS; i++) {
+      stepBody(body, { seq: 0, dir, alt: i < beforeLeft ? before : Dir.None, bomb: false, ability: false }, actor);
+      if (isSideways(dir) ? body.x !== x : body.y !== y) return before;
+    }
+    return alt;
   }
 
   /** Says "still here" without pressing anything, for example from a hidden tab. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanName, seededRandom, type Profile } from '@bomberwaks/shared';
+import { CHARACTERS, cleanName, seededRandom, type Profile } from '@bomberwaks/shared';
 import { BotRoster } from '../src/bot/BotRoster';
 import { botStore } from '../src/UpstashStore';
 import { TestClient, openDatabase, startServer, until } from './network';
@@ -8,90 +8,100 @@ const ANA: Profile = { name: 'Ana', character: 'tiger' };
 const BEN: Profile = { name: 'Ben', character: 'dog' };
 
 describe('the bots', () => {
-  const invite = (roster: BotRoster, person: Profile, account: string | null, busy: string[] = [], seed = 1): Profile =>
-    roster.invite({ table: [person], people: account ? [account] : [], busy: new Set(busy) }, seededRandom(seed));
+  const invite = (roster: BotRoster, person: Profile, busy: string[] = [], seed = 1): Profile =>
+    roster.invite({ table: [person], busy: new Set(busy) }, seededRandom(seed));
 
-  it('have a name with four digits, and a character of their own', () => {
+  it('are twenty from the beginning, two for each character', () => {
+    const roster = new BotRoster();
+    expect(roster.size).toBe(20);
+    const all: Profile[] = [];
+    while (all.length < 20) all.push(invite(roster, { name: 'Ana', character: 'tiger' }, all.map(({ name }) => name), all.length));
+    expect(roster.size).toBe(20);
+    expect(new Set(all.map(({ name }) => name)).size).toBe(20);
+    for (const id of CHARACTERS) expect(all.filter(({ character }) => character === id)).toHaveLength(2);
+  });
+
+  it('have a name with four digits', () => {
     const roster = new BotRoster();
     const random = seededRandom(4);
     const busy = new Set<string>();
     for (let i = 0; i < 100; i++) {
+      const { name } = roster.invite({ table: [ANA], busy }, random);
+      expect(name).toMatch(/^[A-Z][a-z]+\d{4}$/);
+      expect(cleanName(name)).toBe(name);
+      busy.add(name);
+    }
+    // With all twenty in a room, new ones are made up.
+    expect([busy.size, roster.size]).toEqual([100, 100]);
+  });
+
+  it('take turns: whoever has played least is next', () => {
+    const roster = new BotRoster();
+    const played = new Map<string, number>();
+    for (let match = 1; match <= 100; match++) {
+      const { name } = invite(roster, match % 2 ? ANA : BEN, [], match);
+      roster.countMatch([name]);
+      played.set(name, (played.get(name) ?? 0) + 1);
+      const counts = [...played.values()];
+      // Nobody plays again before everyone has had their turn.
+      expect(Math.max(...counts)).toBe(Math.ceil(match / 20));
+    }
+    expect([...played.values()]).toEqual(Array(20).fill(5));
+  });
+
+  it('have four different characters at a table, as long as they have played equally often', () => {
+    for (let seed = 0; seed < 50; seed++) {
+      const roster = new BotRoster();
+      const random = seededRandom(seed);
       const table: Profile[] = [ANA];
-      while (table.length < 4) table.push(roster.invite({ table, people: ['ana'], busy }, random));
-      for (const { name } of table.slice(1)) {
-        expect(name).toMatch(/^[A-Z][a-z]+\d{4}$/);
-        expect(cleanName(name)).toBe(name);
-        busy.add(name);
-      }
+      while (table.length < 4) table.push(roster.invite({ table, busy: new Set() }, random));
       expect(new Set(table.map(({ character }) => character)).size).toBe(4);
     }
-    expect(busy.size).toBe(300);
-    expect(roster.size).toBe(300);
-  });
-
-  it('come back to those who know them', () => {
-    const roster = new BotRoster();
-    const first = invite(roster, ANA, 'ana');
-    const second = invite(roster, BEN, 'ben', [first.name], 2);
-    expect(second.name).not.toBe(first.name);
-    for (let seed = 0; seed < 20; seed++) {
-      expect(invite(roster, ANA, 'ana', [], seed)).toEqual(first);
-      expect(invite(roster, BEN, 'ben', [], seed)).toEqual(second);
-    }
-    expect(roster.size).toBe(2);
-  });
-
-  it('are replaced by another free one, and by a new one only when all are playing', () => {
-    const roster = new BotRoster();
-    const first = invite(roster, ANA, 'ana');
-    const second = invite(roster, BEN, 'ben', [first.name], 2);
-    // Somebody else plays against the one that Ana knows.
-    expect(invite(roster, ANA, 'ana', [first.name])).toEqual(second);
-    expect(roster.size).toBe(2);
-    const third = invite(roster, ANA, 'ana', [first.name, second.name], 3);
-    expect([first.name, second.name]).not.toContain(third.name);
-    expect(roster.size).toBe(3);
   });
 
   it('never sit next to a person who has the same name', () => {
-    const roster = new BotRoster();
-    const { name } = invite(roster, ANA, 'ana');
-    expect(invite(roster, { ...BEN, name: name.toUpperCase() }, 'ana', [], 2).name).not.toBe(name);
+    for (let seed = 0; seed < 100; seed++) expect(invite(new BotRoster(), { ...BEN, name: 'KULAS0321' }, [], seed).name).not.toBe('Kulas0321');
   });
 
-  it('are still there after the server was restarted', async () => {
+  it('still know after a restart whose turn it is', async () => {
     const { url, token, hashes } = await openDatabase();
     const first = new BotRoster(botStore({ url, token }));
-    const bot = invite(first, ANA, 'ana');
+    const { name } = invite(first, ANA);
+    first.countMatch([name]);
     await first.close();
     const saved = hashes.get('bomberwaks:bots')!;
-    expect([...saved]).toEqual([[bot.name, JSON.stringify({ ...bot, met: ['ana'] })]]);
+    expect(saved.size).toBe(20);
+    expect(JSON.parse(saved.get(name)!)).toMatchObject({ name, matches: 1 });
+    // One from before they took turns, and one that makes no sense.
+    saved.set('Waffles0007', '{"name":"Waffles0007","character":"cat","met":["ana"]}');
     saved.set('Broken0001', '{"name":"Broken0001","character":"unicorn"}');
     const second = new BotRoster(botStore({ url, token }));
-    await until('the bots', () => second.size > 0);
-    expect(second.size).toBe(1);
-    expect(invite(second, ANA, 'ana', [], 9)).toEqual(bot);
+    // This match begins before the database has answered.
+    second.countMatch([name]);
+    await until('the bots', () => second.size > 20);
+    expect(second.size).toBe(21);
     await second.close();
+    expect(JSON.parse(saved.get(name)!)).toMatchObject({ matches: 2 });
+    for (let seed = 0; seed < 50; seed++) expect(invite(second, ANA, [], seed).name).not.toBe(name);
   });
 
-  it('are never in two rooms at once', async () => {
+  it('are never in two rooms at once, and a new search brings another one', async () => {
     const { url, roster } = await startServer({ botOfferMs: 30, botFillMs: 60 });
     const people = await Promise.all(['One', 'Two'].map((name) => TestClient.connect(url, { name, account: `the-secret-of-${name}-1234567` })));
     // One after the other, so that they do not find each other.
     const names: string[] = [];
-    for (const person of people) {
+    const meet = async (person: TestClient): Promise<void> => {
       await person.find('duel');
       await until('an opponent', () => person.room?.members.every(Boolean));
       names.push(person.room!.members.find((member) => member!.isBot)!.name);
+    };
+    for (const person of people) await meet(person);
+    for (let i = 0; i < 4; i++) {
+      await people[0]!.ask('room:leave');
+      people[0]!.room = null;
+      await meet(people[0]!);
     }
-    expect(new Set(names).size).toBe(2);
-    expect(roster.size).toBe(2);
-    // Whoever leaves can meet the same one again.
-    await people[0]!.ask('room:leave');
-    people[0]!.room = null;
-    await people[0]!.find('duel');
-    await until('the same opponent', () => people[0]!.room?.members.every(Boolean));
-    expect(people[0]!.room!.members.find((member) => member!.isBot)!.name).toBe(names[0]);
-    expect(roster.size).toBe(2);
+    expect(new Set(names).size).toBe(6);
+    expect(roster.size).toBe(20);
   });
 });

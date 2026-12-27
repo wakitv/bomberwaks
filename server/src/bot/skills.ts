@@ -24,25 +24,31 @@ export interface Skill {
   avoidsTraps: boolean;
   /** How far off its judgement can be, from 0 to 1. */
   error: number;
-  /** How often it places a bomb without looking for a way out first, from 0 to 1. */
+  /** How often it takes the fire of a bomb for shorter than it will be, from 0 to 1. */
   careless: number;
+  /** How often it leaves out a bomb that could hit a person, from 0 to 1. */
+  mercy: number;
+  /** How much it wants power-ups, compared to someone who wants to win. */
+  greed: number;
   /** How often it thinks of its ability when that would be a good idea, from 0 to 1. */
   wit: number;
 }
 
 export const SKILLS: Readonly<Record<Level, Skill>> = {
   easy: {
-    thinkMs: 330,
-    reactionMs: 600,
-    restMs: 1000,
+    thinkMs: 550,
+    reactionMs: 1000,
+    restMs: 3200,
     care: 90,
-    seesChains: true,
-    aggression: 0.65,
+    seesChains: false,
+    aggression: 0.5,
     setsTraps: false,
     avoidsTraps: false,
-    error: 0.4,
-    careless: 0.03,
-    wit: 0.3,
+    error: 0.8,
+    careless: 0.4,
+    mercy: 0.9,
+    greed: 0.4,
+    wit: 0.1,
   },
   normal: {
     thinkMs: 230,
@@ -55,6 +61,8 @@ export const SKILLS: Readonly<Record<Level, Skill>> = {
     avoidsTraps: false,
     error: 0.25,
     careless: 0.01,
+    mercy: 0,
+    greed: 1,
     wit: 0.5,
   },
   hard: {
@@ -68,6 +76,8 @@ export const SKILLS: Readonly<Record<Level, Skill>> = {
     avoidsTraps: true,
     error: 0.06,
     careless: 0,
+    mercy: 0,
+    greed: 1,
     wit: 1,
   },
 };

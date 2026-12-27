@@ -513,18 +513,19 @@ export class Backdrop {
   }
 
   private makeClouds(): InstancedMesh {
-    // Below an island in the sky, and high above one in the sea.
+    // Below an island in the sky. Above one in the sea, but far behind it: they drift
+    // sideways, and must never come between the camera and the arena.
     const isAbove = this.look.sea !== null;
     const random = randomFrom(77);
-    const count = 120;
+    const count = isAbove ? 60 : 120;
     const material = new MeshLambertMaterial({ color: this.look.clouds.color, emissive: this.look.clouds.glow, emissiveIntensity: 0.55 });
     const mesh = new InstancedMesh(chamferBox(1, 1, 1, 0.28), material, count);
     let i = 0;
     while (i < count) {
       const angle = random() * Math.PI * 2;
       const distance = (isAbove ? 62 : 17) + Math.pow(random(), 0.7) * (isAbove ? 45 : 62);
-      const x = Math.cos(angle) * distance;
-      const z = Math.sin(angle) * distance;
+      const x = isAbove ? (random() - 0.5) * 180 : Math.cos(angle) * distance;
+      const z = isAbove ? -distance : Math.sin(angle) * distance;
       const y = isAbove ? 9 + random() * 16 : -10 - random() * 7 - distance * 0.03;
       const size = 3 + random() * 7;
       const speed = 0.12 + random() * 0.2;
@@ -553,10 +554,14 @@ export class Backdrop {
     for (let i = 0; i < count; i++) {
       const angle = random() * Math.PI * 2;
       const distance = within([from, to]);
+      const x = Math.cos(angle) * distance;
+      const z = Math.sin(angle) * distance;
+      // The camera stands in front of the arena, so whatever would float there floats behind it.
+      const isInFront = z > 0 && Math.abs(x) < 20;
       this.floatingPaths.push({
-        x: Math.cos(angle) * distance,
+        x,
         y: random() * range,
-        z: Math.sin(angle) * distance - 6,
+        z: (isInFront ? -z : z) - 6,
         speed: within(speed),
         phase: random() * 6,
         size: within(size),

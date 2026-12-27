@@ -68,7 +68,8 @@ export class RoomManager {
         this.hooks.onMatchEnd(mode, result, accounts);
       },
       onDropped: (id) => this.forget(id, room),
-      inviteBot: (table, people, random) => this.roster.invite({ table, people, busy: this.busyBots }, random),
+      onMatchBegin: (bots) => this.roster.countMatch(bots),
+      inviteBot: (table, random) => this.roster.invite({ table, busy: this.busyBots }, random),
     });
     this.rooms.set(code, room);
     this.roomByPlayer.set(playerId, room);
@@ -102,7 +103,8 @@ export class RoomManager {
     for (const room of this.rooms.values()) {
       try {
         room.tick(now);
-        if (room.isExpired(now)) this.close(room, 'expired');
+        if (room.isDeclined(now)) this.close(room, 'rematch-declined');
+        else if (room.isExpired(now)) this.close(room, 'expired');
       } catch (error) {
         log.error('room crashed and was closed', error, { room: room.code });
         this.close(room, 'expired');

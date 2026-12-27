@@ -14,6 +14,10 @@ export class Directions {
     this.tapped = dir;
   }
 
+  isHeld(dir: Dir): boolean {
+    return this.held.includes(dir);
+  }
+
   release(dir: Dir): void {
     this.held = this.held.filter((other) => other !== dir);
   }

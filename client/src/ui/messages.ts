@@ -23,6 +23,7 @@ export const REQUEST_ERRORS: Record<RequestError, string> = {
 
 export const ROOM_CLOSED: Record<RoomClosedReason, string> = {
   expired: 'The room was closed because nobody used it for a while.',
+  'rematch-declined': 'Not everyone accepted the rematch, so you are back in the main menu.',
   'server-shutdown': 'The server is restarting. You can play again in a minute.',
   'server-full': 'All rooms are taken right now. Try again in a minute.',
 };

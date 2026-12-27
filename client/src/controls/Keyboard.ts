@@ -23,9 +23,12 @@ export class Keyboard {
       const action = this.actionFor(event);
       if (action === undefined) return;
       event.preventDefault();
-      if (event.repeat) return;
-      if (typeof action === 'string') this.pressed[action] = true;
-      else this.directions.press(action);
+      if (typeof action === 'string') {
+        if (!event.repeat) this.pressed[action] = true;
+      } else if (!event.repeat || !this.directions.isHeld(action)) {
+        // A key that repeats but is not known as held was already down when the match began, or a menu closed.
+        this.directions.press(action);
+      }
     });
     window.addEventListener('keyup', (event) => {
       const action = this.keys[event.code];

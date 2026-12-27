@@ -54,6 +54,7 @@ class Network {
     rules: Partial<GameRules> = {},
     characters: readonly CharacterId[] = ['tiger', 'panda'],
     place: PlaceId = 'snow',
+    change: (cells: Cell[], cols: number) => Cell[] = (cells) => cells,
   ) {
     this.slots = slotsOf(characters);
     const each = <T>(make: () => T): PerPlayer<T> => characters.map(make) as unknown as PerPlayer<T>;
@@ -61,11 +62,12 @@ class Network {
     [this.events, this.early, this.brokenEarly, this.toClient] = [each(() => []), each(() => []), each(() => new Set<number>()), each(() => [])];
     [this.earlyAbilities, this.deadUntil] = [each(() => 0), each(() => 0)];
     const layout = LAYOUTS.find(({ mode }) => mode === modeOf(characters))!;
+    const arena = buildArena(layout, seededRandom(5), place);
     this.sim = new GameSimulation({
       matchId: 'm',
       players: characters.map((character, slot) => ({ playerId: 'abcd'[slot]!, name: 'ABCD'[slot]!, character, isBot: false })) as unknown as PerPlayer<MatchPlayerInfo>,
       rules: { ...DEFAULT_RULES, ...rules },
-      arena: buildArena(layout, seededRandom(5), place),
+      arena: { ...arena, map: { ...arena.map, cells: change([...arena.map.cells], arena.map.cols) } },
       random: seededRandom(5),
     });
     const client = (slot: PlayerSlot): MatchClient =>
@@ -179,6 +181,47 @@ describe('our own player', () => {
     // At most 5.85 tiles a second is 0.1 a frame. Corrections may add a little.
     expect(biggestStep).toBeLessThan(0.3);
     expect(net.events[0]).toEqual(net.events[1]);
+  });
+});
+
+describe('turning', () => {
+  /** No crates, and a pillar on every second tile of every second row. */
+  const pillars = (cells: Cell[], cols: number): Cell[] => cells.map((_, i) => (i % cols % 2 === 1 && Math.floor(i / cols) % 2 === 1 ? Cell.Wall : Cell.Floor));
+
+  /** Runs along a row, lets go, and presses the turn a moment later. Returns how far that led into the next column. */
+  function turn(runMs: number, gapMs: number): number {
+    const net = new Network(60, 30, {}, ['tiger', 'panda'], 'lanterns', pillars);
+    const me = net.controls[0];
+    const start = net.shown(0, 0).y;
+    me.dir = Dir.Right;
+    net.run(runMs);
+    me.dir = Dir.None;
+    if (gapMs > 0) net.run(gapMs);
+    me.dir = Dir.Up;
+    net.run(1000);
+    const shown = net.shown(0, 0).y;
+    me.dir = Dir.None;
+    net.run(400);
+    expect(net.clients[0].pose(0, net.now)).toMatchObject(net.real(0));
+    return start - shown;
+  }
+
+  it('works wherever it is pressed, also when the old direction was let go of too early', () => {
+    const missed: string[] = [];
+    for (const gap of [0, 50]) for (let run = 300; run < 1500; run += 33) if (turn(run, gap) < 1) missed.push(`${run} ms, then ${gap} ms`);
+    expect(missed).toEqual([]);
+  });
+
+  it('never leads on along a wall where there is no turn', () => {
+    const net = new Network(60, 30, {}, ['tiger', 'panda'], 'lanterns', (cells, cols) => cells.map((_, i) => (Math.floor(i / cols) % 2 === 1 ? Cell.Wall : Cell.Floor)));
+    const me = net.controls[0];
+    me.dir = Dir.Right;
+    net.run(700);
+    me.dir = Dir.Up;
+    net.run(100);
+    const { x } = net.shown(0, 0);
+    net.run(300);
+    expect(net.shown(0, 0).x).toBeCloseTo(x, 5);
   });
 });
 

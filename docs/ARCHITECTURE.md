@@ -55,12 +55,15 @@ To add a character, add its ID to `CHARACTERS`, its ability to `AbilitySystem.ts
 - **Page to server:** one numbered input per step, with the direction keys, the bomb button and the ability button.
 - **Server to page:** one snapshot per step, with all positions and the number of the last input used. What happened (a bomb, an explosion, a hit) travels as events, which always arrive. Snapshots without events may be skipped on a slow connection.
 - **Your own player** moves at once. The page runs the same movement code as the server. When a snapshot arrives, it starts from there and replays the inputs the server has not used yet (`MatchClient.ts`).
+- **Turns** do not have to be exact. `MatchClient.wayToTurn` keeps the old direction for a few steps if that leads into the turn that is pressed, and `CORNER_ASSIST` in `movement.ts` rounds the corner. The server gets the inputs as they were used, so nothing has to be corrected.
 - **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`). After a gap in the line they catch up at twice their speed (`moveOpponents`).
 - **Cheating by speed** does not work: the server uses one input per step on average, however many arrive (`PlayerSystem.ts`).
 
 ## Rooms and lost connections
 
 A room moves from `lobby` to `countdown` as soon as every place is taken and everyone is ready, and then to `playing`. It may switch between `playing` and `paused`, and ends in `results`. From there it goes to a rematch or back to the lobby (`GameRoom.ts`).
+
+The first vote for a rematch starts a clock (`REMATCH_SECONDS`, sent as `rematchEndsAt`). If not everyone has accepted when it runs out, or the opponent leaves a duel, the room closes with the reason `rematch-declined`, and the pages go back to the main menu. The clock stops when nobody wants a rematch any more. If somebody chooses the lobby instead, whoever waited goes there as well.
 
 | What happens | What the server does |
 | --- | --- |
@@ -102,13 +105,7 @@ All settings come from environment variables (`config.ts`). The page contains no
 
 `GameRoom.fillWithBots` gives the open places to bots. A bot is a member of the room like any other, with `isBot`. The search window says when bots join, but no label marks them in the lobby, the match or the leaderboard. Bots are always ready and always want a rematch. Private rooms have no bots.
 
-`bot/BotRoster.ts` knows all bots there are. Each one keeps its name (a word and four digits), its character and its record, and remembers the accounts of the last 20 people it played against. For an open place, the roster takes, in this order:
-
-1. a free bot that someone in the room has met before,
-2. any other free bot,
-3. a new one, if all bots are in a room at the moment.
-
-Within a step, it prefers a character that nobody in the room has. So there are never more bots than were once needed at the same time.
+`bot/BotRoster.ts` knows all bots there are. Each one keeps its name (a word and four digits), its character, its record and the number of its matches. Twenty are there from the beginning, two for each character. They take turns: an open place goes to the free bot with the fewest matches, and among equals to one whose character nobody in the room has. If all bots are in a room at the moment, a new one is made up, saved, and takes turns with the others from then on. A match counts when it begins, and so does a rematch, which keeps its bots.
 
 A bot (`server/src/bot/Bot.ts`) is shown the same state a player sees and answers with key presses. It never learns what is hidden in a crate. A few times per second it makes a plan:
 
@@ -117,7 +114,7 @@ A bot (`server/src/bot/Bot.ts`) is shown the same state a player sees and answer
 3. Everything worth doing there gets a score: a power-up, crates to break, an attack, or just getting closer.
 4. The best idea that leaves a way out is carried out. Right before it places a bomb, the bot checks the way out again.
 
-`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes how well a bot plays: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. Matches use the easy level. The normal and the hard one are there to compare characters. All bots walk as fast as people. To check a change, let bots play each other: `server/test/bot-matches.ts`.
+`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes how well a bot plays: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, how often it spares people and misjudges a fire, and how far off its judgement can be. Matches use the easy level. The normal and the hard one are there to compare characters. All bots walk as fast as people. To check a change, let bots play each other: `server/test/bot-matches.ts`.
 
 Four bots take about 13 ms of computing time for each second of a match.
 

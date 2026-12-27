@@ -32,7 +32,7 @@ Two of them have changed since then, because the owner of the game chose somethi
 | 14 | Simultaneous elimination is a draw | Passed | Both see "Draw!" |
 | 15 | Disconnection is handled | Passed | The match pauses after 1.2 s of silence. A player who stays away forfeits |
 | 16 | Reconnection works | Passed | After a lost signal, a broken connection and a page reload |
-| 17 | Rematch works | Passed | Starts once both agree, at another place |
+| 17 | Rematch works | Passed | Starts once both agree, at another place. Without an answer, both are back in the main menu after 15 seconds |
 | 18 | The page works at its public address | Passed on this computer only | Built files at the root of an address, as on Vercel, and in a sub-folder, as on GitHub Pages. A clean copy was installed and built with exactly the commands from `vercel.json`. **Not yet tested on vercel.app** |
 | 19 | The server works at its production address | Passed on this computer only | Clean install, build and start with the commands from `render.yaml`. **Not yet tested on Render** |
 | 20 | The game works on phones | Passed in simulated phones | 390 × 760 and 760 × 360, played by touch. The controls never cover the arena. **Not yet tested on a real phone** |
@@ -59,6 +59,13 @@ For the balance, equally good bots played 3,600 matches for two, 80 for each pai
 | Dog | 45 % | 48 % | 42 % |
 
 With this many matches, plus or minus 4 points is chance. All ten are between 45 and 54 %. These matches were played with the specials of all three places. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. The balance of 1 vs 3 was not measured. `npm.cmd run balance` repeats the test.
+
+## Controls
+
+- A turn works wherever it is pressed. The test runs along a row of pillars, lets go of the old direction at 37 different moments, and presses the turn at once or 50 ms later. Before, 24 of these 74 turns ended at a wall. Now none does.
+- Nobody is led on along a wall where there is no turn.
+- A key that is already down when the match begins or a menu closes counts as soon as it repeats.
+- On a touch screen, the stick comes to the thumb wherever it lands on the left, also on the arena. This was tried upright and sideways, with a simulated touch screen.
 
 ## How strength looks
 
@@ -97,8 +104,8 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 - Two people who look for a 1 vs 3 match get into the same room, and two bots take the other places.
 - A bot has a name with four digits. It walks, places bombs, uses its ability and always wants a rematch.
 - Matches against bots count, and the bots are on the leaderboard as well.
-- The bots people meet are easier than those of the balance test. They lost 35 of 40 matches against normal bots and won 4, and they beat someone who just stands there in 38 of 40.
-- Bots are saved. After a new search, and after the server was started again with the same database, a player meets the bot they know. If it is playing somewhere else, another free one comes, and a new one is made only when none is free. No bot is ever in two rooms.
+- The bots people meet are easy. A stand-in for someone who plays now and then, a slow bot that makes mistakes, won 74 % of 120 matches for two against them and lost 15 %. In 120 matches against three of them it won 53 %. Against the bots before, it won 23 % and 7 % of 30. These are not real people.
+- Twenty bots are ready, two for each character, and they take turns. In 100 matches, one after the other, each of them played five times, and nobody played again before everyone had their turn. The database keeps the count when the server starts again. With all twenty in a room, new ones are made. No bot is ever in two rooms.
 - A bot does not know what is hidden in crates: in two arenas that differ only in that, it pressed the same keys until the first power-up appeared.
 - The forecast of all fires that bots use matched the simulation on every tile and at every step of many busy arenas.
 
@@ -113,6 +120,7 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 
 - Lantern Island, Sunny Beach and Frosty Peak all came up in matches of both modes, and were looked at in pictures.
 - In 50 matches in a row, every place came up, and never the same one twice in a row.
+- Nothing that drifts through the air comes between the camera and the arena. A unit test follows every cloud, lantern, balloon and snowflake for half an hour in all three places.
 - Every place has its special in both modes. In 60 arenas of each layout and place, it was the same for everyone, never close to a start, and no tunnel was blocked by a wall or a crate.
 - Tunnels work in all four directions, also for a charging rhino. They let no fire through, and a bomb at the other end closes them.
 - Ice makes everyone 1.5 times as fast, and water 0.7 times. Fire stops at the first water, but hurts whoever stands in it.
@@ -122,7 +130,7 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 
 ## Also tested
 
-- 373 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 70 checks ran in real browsers.
+- 381 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 72 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.

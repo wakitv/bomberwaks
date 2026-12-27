@@ -57,12 +57,14 @@ export interface RoomOptions {
   config: ServerConfig;
   channel: RoomChannel;
   now: number;
+  /** `bots` are the names of those that play in it. */
+  onMatchBegin?: (bots: readonly string[]) => void;
   /** `accounts` are those the players had when the match began. */
   onMatchEnd?: (result: MatchResult, accounts: readonly (string | null)[]) => void;
   /** Called when a player is dropped for being away too long. */
   onDropped?: (playerId: string) => void;
-  /** Finds a bot for an open place. `people` are the accounts of those who play against it. */
-  inviteBot: (table: readonly Profile[], people: readonly string[], random: RandomSource) => Profile;
+  /** Finds a bot for an open place. */
+  inviteBot: (table: readonly Profile[], random: RandomSource) => Profile;
   random?: RandomSource;
 }
 
@@ -94,6 +96,7 @@ export class GameRoom {
   private accounts: (string | null)[] = [];
   private countdownEndsAt: number | null = null;
   private resumesAt: number | null = null;
+  private rematchEndsAt: number | null = null;
   /** What the match before this one was played on. */
   private lastMap: MapData | undefined;
   private tickedAt: number;
@@ -173,6 +176,7 @@ export class GameRoom {
               resumesAt: this.resumesAt,
             }
           : null,
+      rematchEndsAt: this.rematchEndsAt,
     };
   }
 
@@ -201,8 +205,7 @@ export class GameRoom {
 
   private takeOpenPlaces(now: number): void {
     while (!this.isFull) {
-      const people = this.people.flatMap(({ account }) => account ?? []);
-      const bot = this.options.inviteBot(this.members.filter((member) => member !== null), people, this.random);
+      const bot = this.options.inviteBot(this.members.filter((member) => member !== null), this.random);
       this.seat({ playerId: randomUUID(), isBot: true, account: accountOfBot(bot.name), ...bot }, now);
     }
   }
@@ -253,8 +256,20 @@ export class GameRoom {
     if (!member) return fail('not-in-room');
     if (this.phase !== 'results') return fail('wrong-phase');
     member.wantsRematch = want;
+    this.timeRematch(now);
     this.beginIfAll('wantsRematch', now);
     return ok(null);
+  }
+
+  /** The time to accept begins with the first vote, and ends when nobody wants a rematch any more. */
+  private timeRematch(now: number): void {
+    const isWanted = this.phase === 'results' && this.people.some(({ wantsRematch }) => wantsRematch);
+    this.rematchEndsAt = isWanted ? (this.rematchEndsAt ?? now + this.config.rematchMs) : null;
+  }
+
+  /** Somebody wanted a rematch, and somebody else did not. */
+  isDeclined(now: number): boolean {
+    return this.rematchEndsAt !== null && now >= this.rematchEndsAt;
   }
 
   returnToLobby(playerId: string, now: number): Reply<null> {
@@ -276,8 +291,11 @@ export class GameRoom {
     this.members[slot] = null;
     if (this.inMatch) this.withdraw([slot], now);
     this.series = this.newSeries();
+    this.timeRematch(now);
     if (this.inMatch) this.goOnIfPossible(now);
     else if (this.phase === 'results' && this.keepsGoing) this.closeRanks(now);
+    // Whoever still waits for an answer has it now.
+    else if (this.mode === 'duel' && this.rematchEndsAt !== null) this.rematchEndsAt = now;
     else this.openLobby(now);
     this.touch(now);
   }
@@ -310,6 +328,7 @@ export class GameRoom {
     if (!this.inMatch) {
       member.ready = false;
       member.wantsRematch = false;
+      this.timeRematch(now);
     } else {
       this.sim!.dropInputs(slot);
       if (this.isAwaited(slot)) {
@@ -399,6 +418,8 @@ export class GameRoom {
           this.options.onDropped?.(playerId);
           break; // Places may have moved. The other one is checked next tick.
         }
+        // Someone who had not accepted has left, and a bot has taken the place.
+        if (this.rematchEndsAt !== null && this.members.every((member) => member?.wantsRematch && member.online)) this.beginMatch(now);
         break;
     }
   }
@@ -459,7 +480,9 @@ export class GameRoom {
       member.patience = (config.reconnectBudgetMs * 2) / MODES[mode].players;
     }
     this.phase = 'countdown';
+    this.rematchEndsAt = null;
     this.countdownEndsAt = now + rules.countdownMs;
+    this.options.onMatchBegin?.(this.botNames);
     this.channel.broadcast('match:start', this.sim.state());
     this.touch(now);
   }
@@ -510,6 +533,7 @@ export class GameRoom {
 
   private openLobby(now: number): void {
     this.phase = 'lobby';
+    this.rematchEndsAt = null;
     this.sim = null;
     this.closeRanks(now);
     for (const member of this.people) member.ready = member.wantsRematch = false;
