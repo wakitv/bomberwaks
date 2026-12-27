@@ -1,5 +1,6 @@
+import type { CharacterId } from '../characters';
 import type { InputCommand, MotionBody } from '../movement';
-import type { BombState, GridPos, MapData, PlayerSlot, PlayerStats, PowerUpKind } from '../types';
+import type { MapData, PlayerSlot, PlayerStats, PowerUpKind } from '../types';
 
 /** A generated arena. Only `map` is ever sent to clients. */
 export interface Arena {
@@ -11,6 +12,7 @@ export interface Arena {
 /** The server's full record of one player in a match. */
 export interface PlayerEntity {
   readonly slot: PlayerSlot;
+  readonly character: CharacterId;
   readonly body: MotionBody;
   readonly stats: PlayerStats;
   /** Set whenever `stats` changes, so the next snapshot includes it. */
@@ -28,11 +30,6 @@ export interface PlayerEntity {
 
   /** Consecutive ticks spent standing in a blast without protection. */
   exposure: number;
-}
-
-export interface BombPlacer {
-  canPlace(player: PlayerEntity, cell: GridPos): boolean;
-  place(player: PlayerEntity, cell: GridPos, clock: number): BombState;
 }
 
 export type RandomSource = () => number;

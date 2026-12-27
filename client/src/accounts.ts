@@ -1,0 +1,346 @@
+import { CHARACTERS, cleanName, parseCharacter, type CharacterId, type Identity, type MatchResult, type PlayerSlot, type Profile, type RandomSource } from '@bomberwaks/shared';
+import { deviceStorage, tabStorage, type SafeStorage } from './multiplayer/storage';
+
+/** What someone did in all the matches that were played in this browser. */
+export interface Totals {
+  matches: number;
+  wins: number;
+  draws: number;
+  /** The highest score in a single match. */
+  best: number;
+}
+
+/** A person who plays in this browser. */
+export interface Account extends Profile, Totals {
+  /**
+   * Known to this browser and to the server only. Whoever has it can add matches to
+   * this player's line on the shared leaderboard, so it is never shown to anyone.
+   */
+  readonly id: string;
+}
+
+/** Someone they played against. */
+export interface Rival extends Profile, Totals {
+  readonly isBot: boolean;
+}
+
+/** A line of the leaderboard. */
+export interface BoardLine extends Profile, Totals {
+  /** Who is playing now, another account in this browser, someone met online, or a bot. */
+  kind: 'me' | 'account' | 'rival' | 'bot';
+  /** Only accounts have one. */
+  id: string | null;
+}
+
+/** What the leaderboard needs to know about a match. */
+export type FinishedMatch = Pick<MatchResult, 'matchId' | 'winner' | 'players'>;
+
+interface Saved {
+  /** The account a new tab starts with. */
+  current: string | null;
+  accounts: Account[];
+  /** Whoever was met last comes last. */
+  rivals: Rival[];
+  /** The latest matches, so that none counts twice. */
+  counted: { match: string; isBest: boolean }[];
+}
+
+const MAX_ACCOUNTS = 100;
+const MAX_RIVALS = 40;
+const MAX_COUNTED = 20;
+
+/* ---------------------------------------------------------------- reading */
+
+// Anything may be in the storage: an older version of the game wrote it, or someone's fingers.
+
+const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {});
+const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.map(record) : []);
+const count = (value: unknown): number => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0);
+
+function parseJson(text: string | null): unknown {
+  try {
+    return JSON.parse(text ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+function parsePlayer(value: Record<string, unknown>): (Profile & Totals) | null {
+  const name = cleanName(value.name);
+  if (!name) return null;
+  const [wins, draws] = [count(value.wins), count(value.draws)];
+  return {
+    name,
+    character: parseCharacter(value.character) ?? CHARACTERS[0],
+    matches: Math.max(count(value.matches), wins + draws),
+    wins,
+    draws,
+    best: count(value.best),
+  };
+}
+
+function parseAccount(value: Record<string, unknown>): Account | null {
+  const player = parsePlayer(value);
+  return player && typeof value.id === 'string' && value.id ? { id: value.id, ...player } : null;
+}
+
+function parseSaved(text: string | null): Saved {
+  const saved = record(parseJson(text));
+  const accounts = new Map<string, Account>();
+  for (const value of list(saved.accounts).slice(-MAX_ACCOUNTS)) {
+    const account = parseAccount(value);
+    if (account) accounts.set(account.id, account);
+  }
+  return {
+    current: typeof saved.current === 'string' ? saved.current : null,
+    accounts: [...accounts.values()],
+    rivals: list(saved.rivals)
+      .slice(-MAX_RIVALS)
+      .flatMap((value) => {
+        const player = parsePlayer(value);
+        return player ? [{ ...player, isBot: value.isBot === true }] : [];
+      }),
+    counted: list(saved.counted)
+      .slice(-MAX_COUNTED)
+      .flatMap(({ match, isBest }) => (typeof match === 'string' ? [{ match, isBest: isBest === true }] : [])),
+  };
+}
+
+/* ------------------------------------------------------------------- seats */
+
+let leaveSeat: (() => void) | null = null;
+let lastSeat = 0;
+
+/**
+ * Tells other tabs that this one plays with an account. Resolves to false if
+ * another tab already does. With `insist` it takes the account in any case.
+ */
+function takeSeat(id: string, insist = false): Promise<boolean> {
+  leaveSeat?.();
+  leaveSeat = null;
+  const seat = ++lastSeat;
+  // Browsers offer locks on secure pages only. Without them, two tabs may share an account.
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    if (insist) resolve(true);
+    locks
+      .request(`bomberwaks.account.${id}`, { ifAvailable: !insist }, (lock) => {
+        resolve(lock !== null);
+        if (!lock || seat !== lastSeat) return undefined;
+        // Held until the tab closes or moves on to another account.
+        return new Promise<void>((done) => (leaveSeat = done));
+      })
+      .catch(() => resolve(true));
+  });
+}
+
+/* ---------------------------------------------------------------- accounts */
+
+const sameName = (a: string, b: string): boolean => a.toLocaleLowerCase() === b.toLocaleLowerCase();
+
+/** The game made this name up, because nobody has typed one yet. */
+const isMadeUp = (name: string): boolean => /^Player \d{3}$/.test(name);
+
+/** Too long to guess: 144 random bits. */
+function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_');
+}
+
+function addMatch(totals: Totals, outcome: 'win' | 'draw' | 'loss', score: number): void {
+  totals.matches++;
+  if (outcome === 'win') totals.wins++;
+  if (outcome === 'draw') totals.draws++;
+  totals.best = Math.max(totals.best, score);
+}
+
+/**
+ * The players of this browser, and everything they have played here, also against
+ * bots. All of it stays in the browser's own storage. The server learns who is
+ * playing, and keeps the leaderboard that everyone shares by itself.
+ */
+export class Accounts {
+  /** Who is playing in this tab. */
+  current!: Account;
+  private readonly listeners: (() => void)[] = [];
+
+  private constructor(
+    private readonly device: SafeStorage,
+    private readonly tab: SafeStorage,
+    private readonly random: RandomSource,
+    private readonly seat: typeof takeSeat,
+  ) {}
+
+  /** Finds out who is playing: the same as before in this tab, or else in this browser. */
+  static async open(device = deviceStorage, tab = tabStorage, random: RandomSource = Math.random, seat = takeSeat): Promise<Accounts> {
+    const store = new Accounts(device, tab, random, seat);
+    const saved = store.load();
+    const mine = parseAccount(record(parseJson(tab.get('account'))));
+    if (mine) {
+      store.current = saved.accounts.find(({ id }) => id === mine.id) ?? mine;
+      void seat(store.current.id, true);
+      return store;
+    }
+    // Two windows next to each other are two players, so each one needs an account of its own.
+    const choices = saved.accounts.sort((a, b) => Number(b.id === saved.current) - Number(a.id === saved.current));
+    for (const account of choices) {
+      if (!(await seat(account.id))) continue;
+      store.use(account);
+      return store;
+    }
+    const isFirst = choices.length === 0;
+    // Before there were accounts, the game only remembered a name.
+    store.current = store.create((isFirst && cleanName(device.get('name'))) || store.freeName());
+    void seat(store.current.id, true);
+    // Further ones are only kept once they have been used, so that extra windows leave nothing behind.
+    if (isFirst) store.keep({ asCurrent: true });
+    else store.use(store.current);
+    return store;
+  }
+
+  /** What the server gets to know about the current player. */
+  get identity(): Identity {
+    const { id, name, character } = this.current;
+    return { name, character, account: id };
+  }
+
+  /** Calls the listener now, and whenever something about the accounts changes. */
+  watch(listener: () => void): void {
+    this.listeners.push(listener);
+    listener();
+  }
+
+  /** Another tab has saved something. */
+  refresh(): void {
+    this.current = this.load().accounts.find(({ id }) => id === this.current.id) ?? this.current;
+    this.announce();
+  }
+
+  /** Whether a new name could mean a new person, because there is a record under the old one. */
+  get isEstablished(): boolean {
+    return this.current.matches > 0 && !isMadeUp(this.current.name);
+  }
+
+  find(name: string): Account | null {
+    return [this.current, ...this.load().accounts].find((account) => sameName(account.name, name)) ?? null;
+  }
+
+  /** Same person, other name. The record stays. */
+  rename(name: string): void {
+    this.current = { ...this.current, name };
+    this.keep({ asCurrent: true });
+  }
+
+  setCharacter(character: CharacterId): void {
+    this.current = { ...this.current, character };
+    this.keep({});
+  }
+
+  /** Someone new sits down in front of this browser. */
+  add(name: string): void {
+    this.current = this.create(name);
+    void this.seat(this.current.id, true);
+    this.keep({ asCurrent: true });
+  }
+
+  switchTo(id: string): void {
+    const account = this.load().accounts.find((each) => each.id === id);
+    if (!account) return;
+    this.current = account;
+    void this.seat(id, true);
+    this.keep({ asCurrent: true });
+  }
+
+  /** Call when a match begins, so that other windows know this player before it ends. */
+  settle(): void {
+    if (!this.load().accounts.some(({ id }) => id === this.current.id)) this.keep({});
+  }
+
+  /**
+   * Adds a match to the records of both players. Returns whether whoever plays
+   * here has beaten their best score, also when asked again about the same match.
+   */
+  record({ matchId, winner, players }: FinishedMatch, slot: PlayerSlot, againstBot: boolean): boolean {
+    const saved = this.load();
+    const match = `${matchId}/${slot}`;
+    const before = saved.counted.find((each) => each.match === match);
+    if (before) return before.isBest;
+
+    const outcome = (who: PlayerSlot): 'win' | 'draw' | 'loss' => (winner === null ? 'draw' : winner === who ? 'win' : 'loss');
+    const { score } = players[slot].stats;
+    // Another tab may have added something since.
+    const me = { ...(saved.accounts.find(({ id }) => id === this.current.id) ?? this.current) };
+    const isBest = me.best > 0 && score > me.best;
+    addMatch(me, outcome(slot), score);
+    this.current = me;
+
+    const other: PlayerSlot = slot === 0 ? 1 : 0;
+    const { name, character, stats } = players[other];
+    // Two windows of this browser against each other: the other window keeps its own record.
+    if (!sameName(name, me.name) && !saved.accounts.some((account) => sameName(account.name, name))) {
+      const known = saved.rivals.find((each) => each.isBot === againstBot && sameName(each.name, name));
+      const rival = { matches: 0, wins: 0, draws: 0, best: 0, ...known, name, character, isBot: againstBot };
+      addMatch(rival, outcome(other), stats.score);
+      saved.rivals = [...saved.rivals.filter((each) => each !== known), rival].slice(-MAX_RIVALS);
+    }
+    saved.counted = [...saved.counted, { match, isBest }].slice(-MAX_COUNTED);
+    this.save(saved, {});
+    return isBest;
+  }
+
+  /** Everyone who has finished a match, the best score first. */
+  get board(): BoardLine[] {
+    const { accounts, rivals } = this.load();
+    const lines: BoardLine[] = [
+      ...accounts.map((account): BoardLine => ({ ...account, kind: account.id === this.current.id ? 'me' : 'account' })),
+      ...rivals.map(({ isBot, ...rival }): BoardLine => ({ ...rival, id: null, kind: isBot ? 'bot' : 'rival' })),
+    ];
+    return lines
+      .filter(({ matches }) => matches > 0)
+      .sort((a, b) => b.best - a.best || b.wins - a.wins || a.matches - b.matches || a.name.localeCompare(b.name));
+  }
+
+  private load(): Saved {
+    return parseSaved(this.device.get('accounts'));
+  }
+
+  private create(name: string): Account {
+    const pick = <T>(from: readonly T[]): T => from[Math.floor(this.random() * from.length)]!;
+    return { id: newId(), name, character: pick(CHARACTERS), matches: 0, wins: 0, draws: 0, best: 0 };
+  }
+
+  private freeName(): string {
+    const { accounts } = this.load();
+    for (;;) {
+      const name = `Player ${100 + Math.floor(this.random() * 900)}`;
+      if (!accounts.some((account) => sameName(account.name, name))) return name;
+    }
+  }
+
+  /** Remembers in this tab who is playing. */
+  private use(account: Account): void {
+    this.current = account;
+    this.tab.set('account', JSON.stringify(account));
+  }
+
+  private keep(options: { asCurrent?: boolean }): void {
+    this.save(this.load(), options);
+  }
+
+  /** Writes the current account into what is saved. */
+  private save(saved: Saved, { asCurrent = false }: { asCurrent?: boolean }): void {
+    const { current } = this;
+    const index = saved.accounts.findIndex(({ id }) => id === current.id);
+    if (index >= 0) saved.accounts[index] = current;
+    else saved.accounts.push(current);
+    if (asCurrent) saved.current = current.id;
+    this.device.set('accounts', JSON.stringify(saved));
+    this.use(current);
+    this.announce();
+  }
+
+  private announce(): void {
+    for (const listener of this.listeners) listener();
+  }
+}

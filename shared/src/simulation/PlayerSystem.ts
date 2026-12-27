@@ -1,10 +1,13 @@
-import { POSITION_SCALE, TICK_RATE } from '../constants';
-import { occupiedCell, stepBody, type InputCommand } from '../movement';
+import type { CharacterId } from '../characters';
+import { POSITION_SCALE, ticksIn } from '../constants';
+import { createBody, occupiedCell, stepBody, type InputCommand } from '../movement';
 import type { GameEvent } from '../protocol';
-import { speedForLevel, type GameRules } from '../rules';
+import type { GameRules } from '../rules';
 import { Dir, type GridPos, type MotionWire, type PlayerSlot } from '../types';
+import type { AbilitySystem } from './AbilitySystem';
+import type { BombSystem } from './BombSystem';
 import type { CollisionSystem } from './CollisionSystem';
-import type { BombPlacer, PlayerEntity } from './types';
+import type { PlayerEntity } from './types';
 
 /** Inputs kept for a player whose connection delivers them in bursts: half a second. */
 const MAX_QUEUE = 15;
@@ -17,16 +20,11 @@ const QUEUE_WINDOW_TICKS = 45;
 
 const HIT_SCORE = 200;
 
-export function createPlayer(slot: PlayerSlot, spawn: GridPos, rules: GameRules): PlayerEntity {
+export function createPlayer(slot: PlayerSlot, character: CharacterId, spawn: GridPos, rules: GameRules): PlayerEntity {
   return {
     slot,
-    body: {
-      x: spawn.col,
-      y: spawn.row,
-      facing: slot === 0 ? Dir.Right : Dir.Left,
-      moving: false,
-      bombBuffer: 0,
-    },
+    character,
+    body: createBody(spawn, slot === 0 ? Dir.Right : Dir.Left, rules),
     stats: {
       alive: true,
       lives: rules.startingLives,
@@ -61,7 +59,8 @@ export class PlayerSystem {
     readonly players: readonly [PlayerEntity, PlayerEntity],
     private readonly rules: GameRules,
     private readonly collision: CollisionSystem,
-    private readonly bombs: BombPlacer,
+    private readonly bombs: BombSystem,
+    private readonly abilities: AbilitySystem,
   ) {}
 
   /** Accepts an input for later. Old and repeated sequence numbers are ignored. */
@@ -117,28 +116,31 @@ export class PlayerSystem {
   private apply(player: PlayerEntity, command: InputCommand, clock: number, events: GameEvent[]): void {
     player.lastAppliedSeq = command.seq;
     if (!player.stats.alive) return;
-    stepBody(
-      player.body,
-      command,
-      speedForLevel(this.rules, player.stats.speedLevel),
-      1 / TICK_RATE,
-      this.collision,
-      (cell) => {
-        if (!this.bombs.canPlace(player, cell)) return false;
-        events.push({ type: 'bomb-placed', bomb: { ...this.bombs.place(player, cell, clock) } });
+    const { rules, collision, bombs, abilities } = this;
+    stepBody(player.body, command, {
+      character: player.character,
+      speedLevel: player.stats.speedLevel,
+      rules,
+      world: collision,
+      placeBomb: (cell) => {
+        if (!bombs.canPlace(player, cell)) return false;
+        events.push({ type: 'bomb-placed', bomb: { ...bombs.place(player, cell, clock) } });
         return true;
       },
-    );
+      useAbility: () => abilities.begin(player, clock, events),
+      endAbility: () => abilities.end(player, events),
+      smash: (col, row) => abilities.smash(player, col, row, events),
+    });
   }
 
   /** Hurts every unprotected player who has stood in a blast for long enough. */
   burn(clock: number, events: GameEvent[]): void {
-    const graceTicks = Math.max(1, Math.round((this.rules.hitGraceMs * TICK_RATE) / 1000));
+    const graceTicks = Math.max(1, ticksIn(this.rules.hitGraceMs));
     for (const player of this.players) {
       const { stats } = player;
       if (!stats.alive) continue;
       const cell = occupiedCell(player.body);
-      const blasts = this.collision.blastsAt(cell.col, cell.row);
+      const blasts = this.collision.blastsAt(cell.col, cell.row).filter(({ isBreath, owner }) => !isBreath || owner !== player.slot);
       if (blasts.length === 0 || clock < stats.protectedUntil) {
         player.exposure = 0;
         continue;
@@ -187,6 +189,10 @@ export class PlayerSystem {
       body.moving ? 1 : 0,
       lastAppliedSeq,
       body.bombBuffer,
+      body.abilityBuffer,
+      body.cooldown,
+      body.busy,
+      body.slowed,
     ];
   }
 }

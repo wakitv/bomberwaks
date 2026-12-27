@@ -10,10 +10,12 @@ import {
   cellIndex,
   seededRandom,
   type Arena,
+  type CharacterId,
   type GameEvent,
   type GameRules,
   type GridPos,
   type MotionWire,
+  type Pair,
   type PlayerSlot,
   type PowerUpKind,
   type Snapshot,
@@ -52,12 +54,13 @@ export class TestMatch {
   last!: Snapshot;
   private readonly held: [Dir, Dir] = [Dir.None, Dir.None];
   private readonly pressed: [boolean, boolean] = [false, false];
+  private readonly wanted: [boolean, boolean] = [false, false];
   private readonly seq: [number, number] = [0, 0];
 
-  constructor(arena: Arena, rules: Partial<GameRules> = {}) {
+  constructor(arena: Arena, rules: Partial<GameRules> = {}, [one, two]: Pair<CharacterId> = ['tiger', 'panda']) {
     this.sim = new GameSimulation({
       matchId: 'test',
-      players: [{ playerId: 'p1', name: 'One' }, { playerId: 'p2', name: 'Two' }],
+      players: [{ playerId: 'p1', name: 'One', character: one }, { playerId: 'p2', name: 'Two', character: two }],
       rules: { ...DEFAULT_RULES, ...rules },
       arena,
       random: seededRandom(1),
@@ -74,6 +77,11 @@ export class TestMatch {
     return this;
   }
 
+  ability(slot: PlayerSlot): this {
+    this.wanted[slot] = true;
+    return this;
+  }
+
   tick(count = 1): this {
     for (let i = 0; i < count; i++) {
       for (const slot of [0, 1] as const) {
@@ -82,8 +90,9 @@ export class TestMatch {
           dir: this.held[slot],
           alt: Dir.None,
           bomb: this.pressed[slot],
+          ability: this.wanted[slot],
         });
-        this.pressed[slot] = false;
+        this.pressed[slot] = this.wanted[slot] = false;
       }
       this.last = this.sim.step();
       this.events.push(...(this.last.events ?? []));

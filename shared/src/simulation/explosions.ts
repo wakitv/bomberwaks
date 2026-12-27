@@ -1,5 +1,5 @@
 import { ARM_DIRS, CORNER_DELTAS, DIR_DELTA, blastCells, cellIndex } from '../grid';
-import type { BlastArms, BlastCorners, BlastState, BombState } from '../types';
+import type { BlastArms, BlastCorners, BlastState, BombState, Dir } from '../types';
 
 /** What stands in the way of fire. */
 export interface BlastWorld {
@@ -7,16 +7,21 @@ export interface BlastWorld {
   isCrate(col: number, row: number): boolean;
 }
 
-type Charge = Pick<BombState, 'col' | 'row' | 'range' | 'special'>;
+/** What a fire comes from: a bomb, or a dragon, whose fire only goes one way, but through crates. */
+export interface Charge extends Pick<BombState, 'col' | 'row' | 'range' | 'special'> {
+  dir?: Dir;
+}
 type Reach = Pick<BlastState, 'arms' | 'corners'>;
 
 /** How far the fire of one bomb gets. */
-export function blastReach({ col, row, range, special }: Charge, world: BlastWorld): Reach {
+export function blastReach({ col, row, range, special, dir: only }: Charge, world: BlastWorld): Reach {
   const arms = ARM_DIRS.map((dir) => {
     const { dx, dy } = DIR_DELTA[dir];
+    if (only !== undefined && dir !== only) return 0;
+    const goesThroughCrates = special || only !== undefined;
     for (let distance = 1; distance <= range; distance++) {
       if (world.isWall(col + dx * distance, row + dy * distance)) return distance - 1;
-      if (world.isCrate(col + dx * distance, row + dy * distance) && !special) return distance;
+      if (world.isCrate(col + dx * distance, row + dy * distance) && !goesThroughCrates) return distance;
     }
     return range;
   }) as BlastArms;
@@ -31,14 +36,14 @@ export function blastReach({ col, row, range, special }: Charge, world: BlastWor
  * All of them are traced against the arena as it was before. Two bombs that
  * reach the same crate therefore both stop at it, whichever comes first.
  */
-export function chainReaction<Bomb extends Charge>(
-  due: readonly Bomb[],
-  bombAt: (index: number) => Bomb | undefined,
+export function chainReaction<Any extends Charge>(
+  due: readonly Any[],
+  bombAt: (index: number) => Any | undefined,
   world: BlastWorld,
-): (Reach & { bomb: Bomb })[] {
+): (Reach & { bomb: Any })[] {
   const queue = [...due];
   const lit = new Set(queue);
-  const chain: (Reach & { bomb: Bomb })[] = [];
+  const chain: (Reach & { bomb: Any })[] = [];
   for (const bomb of queue) {
     const reach = blastReach(bomb, world);
     chain.push({ bomb, ...reach });

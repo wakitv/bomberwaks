@@ -10,25 +10,27 @@ import {
   type MatchState,
   type Reply,
   type RoomView,
+  type CharacterId,
+  type RankingView,
   type SessionReady,
   type Snapshot,
 } from '@bomberwaks/shared';
 import { loadConfig, type ServerConfig } from '../src/config';
-import { MemoryMatchStore } from '../src/MatchStore';
+import { Ranking, type RankingStore } from '../src/Ranking';
 import { SocketServer } from '../src/SocketServer';
 
 /** Short timers, so a whole match takes a few seconds. */
 export const FAST = { countdownMs: 200, fuseMs: 400, blastMs: 300, hurtProtectionMs: 300 };
 
 /** Starts a real server on a free port. It closes by itself when the test ends. */
-export async function startServer(overrides: Partial<ServerConfig> = {}, rules: Partial<ServerConfig['rules']> = FAST) {
+export async function startServer(overrides: Partial<ServerConfig> = {}, rules: Partial<ServerConfig['rules']> = FAST, store: RankingStore | null = null) {
   const config = loadConfig({});
   const http: HttpServer = createServer();
-  const store = new MemoryMatchStore();
-  const server = new SocketServer(http, { ...config, resumeMs: 200, ...overrides, rules: { ...config.rules, ...rules } }, store);
+  const ranking = new Ranking(store);
+  const server = new SocketServer(http, { ...config, resumeMs: 200, ...overrides, rules: { ...config.rules, ...rules } }, ranking);
   await new Promise<void>((done) => http.listen(0, done));
   onTestFinished(() => server.close());
-  return { server, store, url: `http://localhost:${(http.address() as AddressInfo).port}` };
+  return { server, ranking, url: `http://localhost:${(http.address() as AddressInfo).port}` };
 }
 
 export async function until(what: string, check: () => unknown, ms = 5000): Promise<void> {
@@ -43,6 +45,8 @@ export const sleep = (ms: number): Promise<void> => new Promise((done) => setTim
 
 interface ClientOptions {
   name?: string;
+  character?: CharacterId;
+  account?: unknown;
   token?: string | null;
   origin?: string;
   headers?: Record<string, string>;
@@ -65,11 +69,13 @@ export class TestClient {
   readonly received: string[] = [];
   dir: Dir = Dir.None;
   bomb = false;
+  ability = false;
   private seq = 0;
 
   constructor(url: string, options: ClientOptions = {}) {
+    const { protocol = PROTOCOL_VERSION, name, character, account, token = null } = options;
     this.socket = io(url, {
-      auth: { protocol: options.protocol ?? PROTOCOL_VERSION, name: options.name ?? 'Tester', token: options.token ?? null },
+      auth: { protocol, name, character, account, token },
       transports: options.transports ?? ['websocket'],
       reconnection: false,
       forceNew: true,
@@ -113,8 +119,8 @@ export class TestClient {
   }
 
   sendInput(): void {
-    this.socket.emit('match:input', [++this.seq, this.dir, Dir.None, this.bomb ? 1 : 0]);
-    this.bomb = false;
+    this.socket.emit('match:input', [++this.seq, this.dir, Dir.None, this.bomb ? 1 : 0, this.ability ? 1 : 0]);
+    this.bomb = this.ability = false;
   }
 
   async ask<T = unknown>(event: string, ...args: unknown[]): Promise<Reply<T>> {
@@ -122,6 +128,12 @@ export class TestClient {
     // Creating or joining a room answers with the room itself.
     if (reply.ok && (event === 'room:create' || event === 'room:join')) this.room = reply.data as RoomView;
     return reply;
+  }
+
+  async ranking(): Promise<RankingView> {
+    const reply = await this.ask<RankingView>('ranking:get');
+    if (!reply.ok) throw new Error(reply.error);
+    return reply.data;
   }
 
   get slot(): 0 | 1 {
@@ -133,9 +145,9 @@ export class TestClient {
   }
 }
 
-export async function openRoom(url: string): Promise<[TestClient, TestClient, string]> {
-  const host = await TestClient.connect(url, { name: 'Ana' });
-  const guest = await TestClient.connect(url, { name: 'Ben' });
+export async function openRoom(url: string, accounts: [unknown?, unknown?] = []): Promise<[TestClient, TestClient, string]> {
+  const host = await TestClient.connect(url, { name: 'Ana', character: 'tiger', account: accounts[0] });
+  const guest = await TestClient.connect(url, { name: 'Ben', character: 'panda', account: accounts[1] });
   const created = await host.ask<RoomView>('room:create');
   if (!created.ok) throw new Error(created.error);
   const joined = await guest.ask<RoomView>('room:join', { code: created.data.code });
@@ -145,8 +157,6 @@ export async function openRoom(url: string): Promise<[TestClient, TestClient, st
 }
 
 export async function startMatch(host: TestClient, guest: TestClient): Promise<void> {
-  await host.ask('room:ready', { ready: true });
-  await guest.ask('room:ready', { ready: true });
-  expect(await host.ask('room:start')).toEqual({ ok: true, data: null });
+  for (const player of [host, guest]) expect(await player.ask('room:ready', { ready: true })).toEqual({ ok: true, data: null });
   await until('play to begin', () => host.snapshots.length > 0 && guest.snapshots.length > 0);
 }

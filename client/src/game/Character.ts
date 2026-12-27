@@ -1,6 +1,6 @@
 import { Color, Group, MeshStandardMaterial, type Mesh } from 'three';
-import { Dir, type PlayerSlot } from '@bomberwaks/shared';
-import { BODY_CENTER, buildCharacter, type CharacterRig } from './characterModels';
+import { Dir, type CharacterId, type PlayerSlot } from '@bomberwaks/shared';
+import { BODY_CENTER, buildCharacter, type CharacterRig } from './characters';
 
 export type Mood = 'play' | 'victory' | 'defeat';
 
@@ -15,8 +15,24 @@ const YAW: Record<Dir, number> = {
 const PLACE_SECONDS = 0.32;
 const HURT_SECONDS = 0.55;
 const FALL_SECONDS = 0.75;
+/** How long the gesture for each ability takes. A tiger and a rhino have none, they are busy running. */
+const GESTURE_SECONDS: Readonly<Record<CharacterId, number>> = {
+  tiger: 0,
+  lion: 0.85,
+  alien: 0.4,
+  dragon: 0.6,
+  dog: 0.6,
+  robot: 0.75,
+  rhino: 0,
+  cat: 0.6,
+  panda: 1.3,
+  gorilla: 0.5,
+};
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
+const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+/** Up and down again, once. */
+const arc = (t: number): number => Math.sin(clamp01(t) * Math.PI);
 /** Moves a value towards a target at a rate that does not depend on the frame rate. */
 export const damp = (value: number, target: number, rate: number, dt: number): number =>
   target + (value - target) * Math.exp(-rate * dt);
@@ -25,7 +41,7 @@ export const damp = (value: number, target: number, rate: number, dt: number): n
 export class Character {
   readonly root = new Group();
   mood: Mood = 'play';
-  private readonly rig: CharacterRig;
+  private rig: CharacterRig;
   private readonly material: MeshStandardMaterial;
   private readonly flash = new Color(0xffffff);
 
@@ -36,20 +52,53 @@ export class Character {
   private walk = 0;
   private place = Infinity;
   private hurt = Infinity;
+  private gesture = Infinity;
+  /** The ability goes on for a while: a sprint, a charge, a deep breath, or digging. */
+  private isBusy = false;
+  private effort = 0;
   private fall: number | null = null;
   private nextBlink = 2;
   private blink = Infinity;
   private flicker = false;
 
-  constructor(readonly slot: PlayerSlot) {
+  constructor(
+    public id: CharacterId,
+    private readonly slot: PlayerSlot,
+  ) {
     this.material = new MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.58,
       emissive: 0xffffff,
       emissiveIntensity: 0,
     });
-    this.rig = buildCharacter(slot, this.material);
+    this.rig = buildCharacter(id, slot, this.material);
     this.root.add(this.rig.body);
+  }
+
+  /** Turns into another character, in the middle of whatever this one was doing. Returns false if it was the same. */
+  become(id: CharacterId): boolean {
+    if (id === this.id) return false;
+    this.id = id;
+    this.removeModel();
+    this.rig = buildCharacter(id, this.slot, this.material);
+    this.root.add(this.rig.body);
+    return true;
+  }
+
+  /** The neutral pose, for a picture. */
+  holdStill(): void {
+    this.time = 0;
+    this.update(0, 0);
+  }
+
+  dispose(): void {
+    this.removeModel();
+    this.material.dispose();
+  }
+
+  private removeModel(): void {
+    this.root.remove(this.rig.body);
+    this.rig.body.traverse((node) => (node as Mesh).geometry?.dispose());
   }
 
   face(dir: Dir, instantly = false): void {
@@ -73,13 +122,22 @@ export class Character {
     this.fall ??= 0;
   }
 
+  /** The gesture that belongs to the ability of this character. */
+  playAbility(): void {
+    this.gesture = 0;
+  }
+
+  setBusy(busy: boolean): void {
+    this.isBusy = busy;
+  }
+
   /** Back on their feet, for a new match. */
   reset(): void {
     this.mood = 'play';
     this.fall = null;
-    this.place = this.hurt = Infinity;
-    this.walk = 0;
-    this.flicker = false;
+    this.place = this.hurt = this.gesture = Infinity;
+    this.walk = this.effort = 0;
+    this.flicker = this.isBusy = false;
   }
 
   /** Flashes while the player cannot be hurt. Never hides them, so both players can keep track. */
@@ -87,17 +145,13 @@ export class Character {
     this.flicker = on;
   }
 
-  setShadows(on: boolean): void {
-    this.root.traverse((node) => {
-      if ((node as Mesh).isMesh) node.castShadow = on;
-    });
-  }
-
   /** `speed` is in tiles per second. */
   update(dt: number, speed: number): void {
     this.time += dt;
     this.place += dt;
     this.hurt += dt;
+    this.gesture += dt;
+    this.effort = damp(this.effort, this.isBusy ? 1 : 0, 15, dt);
     if (this.fall !== null) this.fall += dt;
 
     const turn = Math.atan2(Math.sin(this.targetYaw - this.yaw), Math.cos(this.targetYaw - this.yaw));
@@ -113,6 +167,8 @@ export class Character {
     else if (this.mood === 'defeat') this.poseDefeat();
     else this.poseWalk();
     if (this.fall === null) {
+      this.addEffort();
+      this.addGesture();
       this.addPlace();
       this.addHurt();
     }
@@ -141,10 +197,11 @@ export class Character {
     rig.legs[0].rotation.set(0, 0, 0);
     rig.legs[1].rotation.set(0, 0, 0);
     rig.tail.forEach((node, i) => {
-      node.rotation.set(0.22 - i * 0.12, Math.sin(time * 2.2 - i * 0.7) * (0.18 + i * 0.1), 0);
+      node.rotation.set(rig.tailLift - i * 0.12, Math.sin(time * 2.2 - i * 0.7) * (0.18 + i * 0.1), 0);
     });
-    rig.flutter.forEach(({ node, side, rest, axis, amount }, i) => {
-      node.rotation[axis] = side * (rest + Math.sin(time * 2.6 + i * 0.8) * amount * (0.4 + this.walk * 0.8));
+    rig.flutter.forEach(({ node, side, rest, axis, amount, lift = 0 }, i) => {
+      const wind = Math.sin(time * 2.6 + i * 0.8) * amount * (0.4 + this.walk * 0.8);
+      node.rotation[axis] = side * (rest + lift * this.walk + wind);
     });
   }
 
@@ -166,6 +223,123 @@ export class Character {
     rig.tail.forEach((node, i) => {
       node.rotation.y += Math.sin(stride - i * 0.6) * 0.25 * walk;
     });
+  }
+
+  /** The whole body at work, for as long as the ability goes on. */
+  private addEffort(): void {
+    const { rig, time, effort } = this;
+    if (effort < 0.01) return;
+    const [left, right] = rig.arms;
+    switch (this.id) {
+      case 'tiger':
+        // Bent forward, with both arms straight back.
+        rig.body.rotation.x += 0.34 * effort;
+        rig.head.rotation.x -= 0.3 * effort;
+        for (const arm of rig.arms) arm.rotation.x = mix(arm.rotation.x, 1.5, effort);
+        break;
+      case 'rhino':
+        // Horn first.
+        rig.body.rotation.x += 0.5 * effort;
+        rig.body.position.y -= 0.04 * effort;
+        rig.head.rotation.x = mix(rig.head.rotation.x, 0.3, effort);
+        for (const arm of rig.arms) arm.rotation.x = mix(arm.rotation.x, 0.9, effort);
+        break;
+      case 'dragon':
+        // The chest swells, the head goes back.
+        rig.torso.scale.multiplyScalar(1 + 0.16 * effort);
+        rig.body.rotation.x -= 0.16 * effort;
+        rig.body.position.x += Math.sin(time * 55) * 0.012 * effort;
+        rig.head.rotation.x -= 0.42 * effort;
+        left.rotation.z += 0.9 * effort;
+        right.rotation.z -= 0.9 * effort;
+        break;
+      case 'dog': {
+        // Nose down, both paws at work, and a happy tail.
+        rig.body.rotation.x += 0.62 * effort;
+        rig.body.position.y -= 0.08 * effort;
+        for (const leg of rig.legs) leg.rotation.x -= 0.55 * effort;
+        const scratch = Math.sin(time * 34) * 0.75;
+        left.rotation.x = mix(left.rotation.x, -1.1 + scratch, effort);
+        right.rotation.x = mix(right.rotation.x, -1.1 - scratch, effort);
+        for (const node of rig.tail) node.rotation.y += Math.sin(time * 30) * 0.4 * effort;
+        break;
+      }
+    }
+  }
+
+  private addGesture(): void {
+    const seconds = GESTURE_SECONDS[this.id];
+    if (this.gesture >= seconds) return;
+    const { rig, time } = this;
+    const [left, right] = rig.arms;
+    const t = this.gesture / seconds;
+    const swell = arc(t);
+    switch (this.id) {
+      case 'lion': {
+        // Rears up, then roars with the whole body.
+        const [back, out] = [arc(t / 0.3), arc((t - 0.2) / 0.8)];
+        rig.body.rotation.x += 0.26 * out - 0.3 * back;
+        rig.body.position.y += 0.1 * back;
+        rig.head.rotation.x -= 0.35 * back + 0.25 * out;
+        rig.head.rotation.z += Math.sin(time * 70) * 0.07 * out;
+        rig.torso.scale.multiplyScalar(1 + 0.1 * out);
+        left.rotation.z += 1.3 * out;
+        right.rotation.z -= 1.3 * out;
+        break;
+      }
+      case 'alien': {
+        // Lands on its feet.
+        const squash = (1 - t) ** 2;
+        rig.body.scale.set(1 + squash * 0.25, 1 - squash * 0.34, 1 + squash * 0.25);
+        rig.body.position.y -= squash * 0.12;
+        left.rotation.z += 1.6 * squash;
+        right.rotation.z -= 1.6 * squash;
+        break;
+      }
+      case 'dragon':
+        rig.body.rotation.x += 0.3 * swell;
+        rig.head.rotation.x += 0.12 * swell;
+        rig.head.rotation.z += Math.sin(time * 60) * 0.04 * swell;
+        left.rotation.x += 0.9 * swell;
+        right.rotation.x += 0.9 * swell;
+        break;
+      case 'dog':
+        // Look what I found!
+        rig.body.position.y += 0.4 * swell;
+        left.rotation.z += 2.2 * swell;
+        right.rotation.z -= 2.2 * swell;
+        break;
+      case 'robot':
+        // Holds up the remote control and presses the button.
+        right.rotation.x = mix(right.rotation.x, -2.5, Math.min(1, swell * 1.8));
+        rig.body.position.y -= 0.05 * arc((t - 0.35) / 0.25);
+        rig.head.rotation.x -= 0.18 * swell;
+        rig.head.rotation.z += 0.16 * swell;
+        break;
+      case 'cat':
+        // A pirouette in the air.
+        rig.body.rotation.y += (1 - (1 - t) ** 2) * Math.PI * 4;
+        rig.body.position.y += 0.34 * swell;
+        left.rotation.z += 1.9 * swell;
+        right.rotation.z -= 1.9 * swell;
+        break;
+      case 'panda': {
+        // One paw on the record, one on the headphones.
+        const on = Math.min(1, t * 7, (1 - t) * 7);
+        left.rotation.x = mix(left.rotation.x, -1.25 + Math.sin(time * 26) * 0.4, on);
+        right.rotation.z = mix(right.rotation.z, -2.5, on);
+        rig.head.rotation.x += Math.sin(time * 15) * 0.2 * on;
+        rig.body.position.y += Math.abs(Math.sin(time * 7.5)) * 0.07 * on;
+        break;
+      }
+      case 'gorilla': {
+        // Over the head, and away with it.
+        const [lift, swing] = [arc(t / 0.5), arc((t - 0.3) / 0.7)];
+        rig.body.rotation.x += 0.42 * swing - 0.26 * lift;
+        for (const arm of rig.arms) arm.rotation.x = mix(arm.rotation.x, -3 * lift - 1.2 * swing, Math.min(1, swell * 2));
+        break;
+      }
+    }
   }
 
   /** Crouch, push both arms forward, spring back up. */
@@ -229,8 +403,8 @@ export class Character {
     rig.legs[0].rotation.x = -air * 0.55;
     rig.legs[1].rotation.x = air * 0.45;
     rig.head.rotation.x = -0.14;
-    rig.flutter.forEach(({ node, side, rest, axis }, i) => {
-      node.rotation[axis] = side * (rest + 0.1 + Math.sin(time * 16 + i) * 0.35);
+    rig.flutter.forEach(({ node, side, rest, axis, amount, lift = 0 }, i) => {
+      node.rotation[axis] = side * (rest + 0.1 + lift * 0.4 + Math.sin(time * 16 + i) * Math.min(0.35, amount * 2));
     });
   }
 
@@ -245,9 +419,7 @@ export class Character {
     rig.head.rotation.set(0.38 + sigh * 0.04, Math.sin(time * 0.8) * 0.2, 0);
     rig.arms[0].rotation.set(-0.35, 0, 0.12);
     rig.arms[1].rotation.set(-0.35, 0, -0.12);
-    rig.flutter.forEach(({ node, side, rest, axis }) => {
-      node.rotation[axis] = side * (rest - (axis === 'z' ? 0.5 : 0.35));
-    });
+    for (const { node, side, rest, axis, droop = 0 } of rig.flutter) node.rotation[axis] = side * (rest - droop);
   }
 
   private updateEyes(dt: number): void {

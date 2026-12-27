@@ -16,6 +16,7 @@ import {
   type MatchState,
   type PlayerSlot,
   type PlayerStats,
+  type RankingView,
   type RoomView,
   type Snapshot,
 } from '@bomberwaks/shared';
@@ -78,6 +79,8 @@ export class Player {
   result: MatchResult | null = null;
   events: GameEvent[] = [];
   snapshots = 0;
+  /** How often the server has sent the leaderboard. */
+  private boards = 0;
   /** Errors the page reported. */
   readonly problems: string[] = [];
   private held: Dir = Dir.None;
@@ -94,8 +97,8 @@ export class Player {
     page.on('websocket', (socket) => socket.on('framereceived', ({ payload }) => this.read(String(payload))));
     page.on('pageerror', (error) => this.report(error.stack ?? error.message));
     page.on('console', (message) => {
-      // A broken connection is reported by the browser itself, and some tests break it on purpose.
-      if (message.type() === 'error' && !/WebSocket|ERR_|Failed to load resource/.test(message.text())) this.report(message.text());
+      // A broken or refused connection is reported by the browser itself, and some tests cause that on purpose.
+      if (message.type() === 'error' && !/WebSocket|ERR_|CORS policy|Failed to load resource/.test(message.text())) this.report(message.text());
     });
     page.on('response', (response) => {
       if (response.status() >= 400) this.report(`${response.status()} ${response.url()}`);
@@ -127,6 +130,16 @@ export class Player {
     return { x: x / POSITION_SCALE, y: y / POSITION_SCALE };
   }
 
+  /** Ticks until the ability can be used again. */
+  get cooldown(): number {
+    return this.match!.motion[this.slot][7];
+  }
+
+  /** Ticks for which the ability goes on. */
+  get busy(): number {
+    return this.match!.motion[this.slot][8];
+  }
+
   tile(slot: PlayerSlot = this.slot): GridPos {
     const { x, y } = this.position(slot);
     return { col: Math.round(x), row: Math.round(y) };
@@ -150,8 +163,9 @@ export class Player {
     if (!parts) return;
     const data = JSON.parse(parts[2]!) as unknown[];
     if (parts[1] === '3') {
-      const answer = data[0] as { ok?: boolean; data?: RoomView } | undefined;
-      if (answer?.ok && answer.data?.members) this.room = answer.data;
+      const answer = data[0] as { ok?: boolean; data?: Partial<RoomView & RankingView> } | undefined;
+      if (answer?.ok && answer.data?.members) this.room = answer.data as RoomView;
+      if (answer?.ok && answer.data?.top) this.boards++;
       return;
     }
     const [name, payload] = data as [string, never];
@@ -195,12 +209,33 @@ export class Player {
     });
     this.events.push(...events);
     for (const event of events) {
-      if (event.type === 'bomb-placed') match.bombs.push(event.bomb);
-      else if (event.type === 'power-up-spawned') match.powerUps.push(event.powerUp);
-      else if (event.type === 'power-up-collected' || event.type === 'power-up-burned') match.powerUps = match.powerUps.filter(({ id }) => id !== event.id);
-      else if (event.type === 'explosion') {
-        match.bombs = match.bombs.filter(({ id }) => !event.blasts.some((blast) => blast.id === id));
-        for (const index of event.crates) match.map.cells[index] = Cell.Floor;
+      switch (event.type) {
+        case 'bomb-placed':
+          match.bombs.push(event.bomb);
+          break;
+        case 'bomb-thrown':
+          match.bombs = [...match.bombs.filter(({ id }) => id !== event.bomb.id), event.bomb];
+          break;
+        case 'bombs-blown-out':
+          match.bombs = match.bombs.filter(({ id }) => !event.ids.includes(id));
+          break;
+        case 'bombs-set-off':
+          match.bombs = match.bombs.map((bomb) => (event.ids.includes(bomb.id) ? { ...bomb, detonatesAt: event.detonatesAt } : bomb));
+          break;
+        case 'crate-smashed':
+          match.map.cells[event.index] = Cell.Floor;
+          break;
+        case 'explosion':
+          match.bombs = match.bombs.filter(({ id }) => !event.blasts.some((blast) => blast.id === id));
+          for (const index of event.crates) match.map.cells[index] = Cell.Floor;
+          break;
+        case 'power-up-spawned':
+          match.powerUps.push(event.powerUp);
+          break;
+        case 'power-up-collected':
+        case 'power-up-burned':
+          match.powerUps = match.powerUps.filter(({ id }) => id !== event.id);
+          break;
       }
     }
   }
@@ -212,6 +247,15 @@ export class Player {
       .locator(selector)
       .first()
       .waitFor({ state: 'visible', timeout: ms })
+      .catch(() => {
+        throw new Error(`${this.label} does not see ${what} (${selector})`);
+      });
+  }
+
+  /** For something that is only there for a moment: looks at every frame. */
+  async glimpses(selector: string, what: string, ms = 3000): Promise<void> {
+    await this.page
+      .waitForFunction((css) => document.querySelector(css)?.checkVisibility(), selector, { timeout: ms })
       .catch(() => {
         throw new Error(`${this.label} does not see ${what} (${selector})`);
       });
@@ -268,6 +312,14 @@ export class Player {
     return { x: ((x / w + 1) / 2) * width, y: ((1 - y / w) / 2) * height };
   }
 
+  /** Where the page has just drawn the name tags. They float above the players. */
+  drawn(): Promise<{ x: number; z: number }[]> {
+    return this.page.evaluate(() => {
+      const last = window.__tags.at(-1)?.at ?? 0;
+      return window.__tags.filter(({ at }) => last - at < 5);
+    });
+  }
+
   /** How loud the page is right now, from 0 to 1. */
   loudness(): Promise<number> {
     return this.page.evaluate(() => {
@@ -292,6 +344,35 @@ export class Player {
 
   async pressBomb(): Promise<void> {
     await this.page.keyboard.press(this.slot === 0 ? 'Space' : 'Enter');
+  }
+
+  async pressAbility(): Promise<void> {
+    await this.page.keyboard.press(this.slot === 0 ? 'e' : '/');
+  }
+
+  /** Picks a character on the screen that is open for it. */
+  async pick(name: string): Promise<void> {
+    await this.page.locator('.choose .tile', { hasText: name }).click();
+    await this.reads('.choose__name', name);
+    await this.click('Done', '.choose');
+  }
+
+  /** Opens the leaderboard, reads its lines and closes it: name, who that is, best score, matches won. */
+  async board(side: 'Everyone' | 'This browser', inside = '.menu'): Promise<string[]> {
+    const { boards } = this;
+    await this.click('Leaderboard', inside);
+    await this.sees('.dialog--board[open]', 'the leaderboard');
+    await this.page.locator('.board__sides').getByText(side, { exact: true }).click();
+    if (side === 'Everyone') await this.until("the server's leaderboard", () => this.boards > boards);
+    await pause(100);
+    const lines = await this.page.locator('.board tbody tr').evaluateAll((rows) =>
+      rows.map((row) => {
+        const text = (selector: string): string => row.querySelector(selector)?.textContent ?? '?';
+        return `${text('.board__names b')} | ${text('.board__who, .board__switch')} | ${text('.board__best')} | ${row.querySelector('td[aria-label]')?.getAttribute('aria-label')}`;
+      }),
+    );
+    await this.page.keyboard.press('Escape');
+    return lines;
   }
 
   /** Places a bomb and waits until the server confirms it. */
@@ -332,7 +413,9 @@ export class Player {
   async walk(path: GridPos[]): Promise<void> {
     let last = this.tile();
     for (const tile of path) {
-      const [dir] = STEPS.find(([, dx, dy]) => last.col + dx === tile.col && last.row + dy === tile.row)!;
+      const step = STEPS.find(([, dx, dy]) => last.col + dx === tile.col && last.row + dy === tile.row);
+      assert(step, `${this.label} cannot step from column ${last.col}, row ${last.row} to column ${tile.col}, row ${tile.row}`);
+      const [dir] = step;
       await this.steer(dir);
       await this.until(`its way to column ${tile.col}, row ${tile.row}`, () => {
         const { x, y } = this.position();

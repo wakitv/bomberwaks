@@ -1,14 +1,17 @@
-import type {
-  GameEvent,
-  MatchResult,
-  MatchState,
-  Pair,
-  PlayerSlot,
-  RoomClosedReason,
-  RoomView,
-  SessionReady,
-  Snapshot,
+import {
+  cleanName,
+  type CharacterId,
+  type GameEvent,
+  type MatchResult,
+  type MatchState,
+  type Pair,
+  type PlayerSlot,
+  type RoomClosedReason,
+  type RoomView,
+  type SessionReady,
+  type Snapshot,
 } from '@bomberwaks/shared';
+import type { Accounts } from './accounts';
 import { AudioEngine } from './audio/AudioEngine';
 import { FollowCamera } from './camera/FollowCamera';
 import { Keyboard } from './controls/Keyboard';
@@ -16,32 +19,40 @@ import { TouchControls } from './controls/TouchControls';
 import { AutoQuality } from './game/AutoQuality';
 import { MatchView } from './game/MatchView';
 import type { PlayerFrame } from './game/PlayerView';
-import { Showcase } from './game/Showcase';
+import { Portraits } from './game/Portraits';
+import { Showcase, type Scene } from './game/Showcase';
 import { Stage } from './game/Stage';
 import { tileX, tileZ } from './game/palette';
 import { Connection, type Answer, type LinkState } from './multiplayer/Connection';
-import { MatchClient, type ControlSample, type MatchHooks } from './multiplayer/MatchClient';
+import { MatchClient, type AbilityState, type ControlSample, type MatchHooks } from './multiplayer/MatchClient';
 import { SettingsStore } from './settings';
 import { SoloGame } from './solo/SoloGame';
 import type { Level } from './solo/skills';
+import { CharacterSelect } from './ui/CharacterSelect';
 import { Cover } from './ui/Cover';
 import { h, show } from './ui/dom';
 import { HowToPlay } from './ui/HowToPlay';
 import { Hud } from './ui/Hud';
+import { Leaderboard } from './ui/Leaderboard';
 import { Lobby } from './ui/Lobby';
 import { Menu } from './ui/Menu';
-import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED } from './ui/messages';
+import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED, timeToReturn } from './ui/messages';
+import { NameDialog } from './ui/NameDialog';
 import { Notices } from './ui/Notices';
 import { Results } from './ui/Results';
 import { SettingsDialog } from './ui/SettingsDialog';
 import { SoloDialog } from './ui/SoloDialog';
 import { SoundControl } from './ui/SoundControl';
+import { TurnHint } from './ui/TurnHint';
 
-type Screen = 'menu' | 'lobby' | 'match' | 'results';
+/** 'choose' is the choice of a character. It covers the menu or the lobby. */
+type Screen = 'menu' | 'choose' | 'lobby' | 'match' | 'results';
 
 /** Time to watch the last moment of a match before the result covers it. */
 const LAST_LOOK_MS = 2300;
 const LATE_SECONDS = 30;
+/** Whoever has lost their connection for this long is offered a way out. */
+const WAY_OUT_MS = 5000;
 
 /** Connects the server, the 3D world, the sound and the interface. */
 export class App {
@@ -51,6 +62,7 @@ export class App {
   private readonly camera = new FollowCamera();
   private readonly view: MatchView;
   private readonly showcase: Showcase;
+  private readonly portraits: Portraits;
   private readonly quality: AutoQuality;
   private readonly keyboard = new Keyboard();
   private readonly touch = new TouchControls();
@@ -58,10 +70,14 @@ export class App {
 
   private readonly notices: Notices;
   private readonly menu: Menu;
+  private readonly select: CharacterSelect;
   private readonly lobby: Lobby;
   private readonly hud: Hud;
   private readonly results: Results;
   private readonly settingsDialog: SettingsDialog;
+  private readonly leaderboard: Leaderboard;
+  private readonly nameDialog = new NameDialog();
+  private readonly turnHint = new TurnHint();
   private readonly sound: SoundControl;
   private readonly howToPlay = new HowToPlay();
   private readonly soloDialog = new SoloDialog((level) => this.playSolo(level));
@@ -76,6 +92,9 @@ export class App {
   /** When the result may take over the screen. */
   private resultAt = 0;
   private screen: Screen | null = null;
+  private isChoosing = false;
+  /** What the server has been told about who is playing. */
+  private identity = '';
   private searching = false;
   /** Waiting for the server's answer to creating or joining a room. */
   private entering = false;
@@ -86,47 +105,64 @@ export class App {
   private lastFrame = 0;
   private lastCount = 0;
   private wasLate = false;
+  private wasCharging = false;
   private layoutKey = '';
 
-  constructor(canvas: HTMLCanvasElement, root: HTMLElement) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    root: HTMLElement,
+    private readonly accounts: Accounts,
+  ) {
     this.stage = new Stage(canvas);
     this.view = new MatchView(this.stage, this.camera, this.audio);
     this.showcase = new Showcase(this.stage, this.view);
+    this.portraits = new Portraits(this.stage);
+    const { paint } = this.portraits;
     const start = matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
     this.quality = new AutoQuality(start, (level) => this.setQuality(level));
 
-    this.menu = new Menu({
-      quickMatch: () => void this.quickMatch(),
-      cancelQuickMatch: () => this.stopSearching(),
-      createRoom: () => void this.enterRoom(this.connection.request('room:create')),
-      joinRoom: (code) => this.enterRoom(this.connection.request('room:join', { code }), true),
-      rename: (name) => void this.connection.rename(name),
-      solo: () => this.soloDialog.open(),
-      howToPlay: () => this.howToPlay.open(),
-      settings: () => this.settingsDialog.open(),
-    });
+    this.menu = new Menu(
+      {
+        quickMatch: () => void this.quickMatch(),
+        cancelQuickMatch: () => this.stopSearching(),
+        createRoom: () => void this.enterRoom(this.connection.request('room:create')),
+        joinRoom: (code) => this.enterRoom(this.connection.request('room:join', { code }), true),
+        rename: (name) => this.rename(name),
+        chooseCharacter: () => this.setChoosing(true),
+        solo: () => this.soloDialog.open(),
+        leaderboard: () => this.leaderboard.openAt('everyone'),
+        howToPlay: () => this.howToPlay.open(),
+        settings: () => this.settingsDialog.open(),
+      },
+      paint,
+    );
+    this.select = new CharacterSelect({ pick: (id) => accounts.setCharacter(id), done: () => this.setChoosing(false) }, paint);
+    this.leaderboard = new Leaderboard(accounts, () => this.connection.request('ranking:get'), paint);
     const tryOutSound = (): void => this.audio.play('powerUp');
     this.sound = new SoundControl(this.settings, tryOutSound);
     this.lobby = new Lobby(
       {
         setReady: (ready) => void this.ask(this.connection.request('room:ready', { ready })),
-        start: () => void this.ask(this.connection.request('room:start')),
+        chooseCharacter: () => this.setChoosing(true),
         leave: () => this.leaveGame(),
         notify: (text) => this.notices.say(text),
       },
       this.sound.button('btn btn--icon ticket__sound'),
     );
-    this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'));
-    this.notices = new Notices([this.lobby.ticket, this.hud.bar]);
+    this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'), paint);
+    this.notices = new Notices([this.lobby.ticket, this.hud.bar, this.hud.warning]);
     this.results = new Results({
       rematch: (want) => (this.solo ? this.nextSoloMatch() : void this.ask(this.connection.request('match:rematch', { want }))),
       lobby: () => (this.solo ? this.soloDialog.open() : this.returnToLobby()),
       menu: () => this.leaveGame(),
+      // Matches against a bot count in this browser only.
+      leaderboard: () => this.leaderboard.openAt(this.solo ? 'browser' : 'everyone'),
     });
     this.settingsDialog = new SettingsDialog(this.settings, () => this.leaveGame(), tryOutSound);
     root.append(
       this.insets,
       this.menu.element,
+      this.select.element,
       this.lobby.element,
       this.results.element,
       this.hud.element,
@@ -137,6 +173,8 @@ export class App {
     );
 
     this.connection = new Connection({
+      identity: () => accounts.identity,
+      isUrgent: () => this.client !== null && !this.solo,
       onState: (state) => this.onLink(state),
       onReady: (session) => this.onSession(session),
       events: {
@@ -151,16 +189,27 @@ export class App {
     this.settings.watch((settings) => {
       this.audio.applySettings(settings);
       this.keyboard.setKeys(settings.keys);
+      this.hud.ability.setKey(this.keyboard.abilityKey);
       this.camera.shakeEnabled = settings.shake;
       if (settings.quality === 'auto') this.quality.restart(this.quality.level);
       this.setQuality(settings.quality === 'auto' ? this.quality.level : settings.quality);
     });
+    accounts.watch(() => this.onAccount());
+    // Another window of this browser has saved something. Without a key, someone has deleted everything.
+    window.addEventListener('storage', ({ key }) => {
+      if (!key || key.endsWith('accounts')) accounts.refresh();
+    });
+    this.turnHint.onClose = () => {
+      if (this.connection.state === 'online') this.useInvite();
+    };
     this.readInvite();
     window.addEventListener('hashchange', () => this.readInvite());
     window.addEventListener('keydown', (event) => {
       const { key, target } = event;
       if (key === 'Escape' && this.sound.isOpen) {
         this.sound.close();
+      } else if (key === 'Escape' && this.screen === 'choose' && !this.isDialogOpen) {
+        this.setChoosing(false);
       } else if (key === 'Escape' && this.screen === 'match' && !this.isDialogOpen) {
         event.preventDefault();
         this.settingsDialog.open();
@@ -171,6 +220,8 @@ export class App {
     });
     document.addEventListener('click', (event) => {
       const target = event.target as Element;
+      // Bombs and abilities make a sound of their own.
+      if (target.closest('.touch, .ability')) return;
       if (target.closest('button, summary, label') && !target.matches('[type="range"]')) this.audio.play('click');
     });
     document.addEventListener('visibilitychange', () => this.onVisibility());
@@ -179,6 +230,7 @@ export class App {
   start(): void {
     this.connection.open();
     this.route();
+    this.turnHint.offer();
     requestAnimationFrame(this.frame);
   }
 
@@ -187,18 +239,31 @@ export class App {
   private onLink(state: LinkState): void {
     this.menu.update(this.connection);
     if (this.solo) return;
-    const lost = state === 'reconnecting' || state === 'connecting' || state === 'waking';
-    if (state === 'replaced') {
-      this.cover.open('The game is open in another tab. Only one of them can play.', { label: 'Play here instead', run: () => this.connection.retry() });
-    } else if (state === 'refused' && this.connection.refusal === 'protocol-mismatch') {
-      this.cover.open(REFUSALS['protocol-mismatch'], { label: 'Reload', run: () => location.reload() });
-    } else if (lost && this.room) {
-      this.cover.open('Connection lost. Trying to get back in.');
-    } else {
-      this.cover.close();
-    }
-    if (lost && this.searching) this.menu.setSearching(false);
+    if (this.connection.isTrying && this.searching) this.menu.setSearching(false);
     this.client?.setRunning(state === 'online' && this.room?.phase === 'playing', performance.now());
+  }
+
+  /** Stands in front of the game for as long as it cannot go on without the server, and says why. */
+  private showLink(now: number): void {
+    const { cover, connection, room, solo } = this;
+    const { state, refusal } = connection;
+    if (solo) {
+      cover.close();
+    } else if (state === 'replaced') {
+      cover.open('The game is open in another tab. Only one of them can play.', { action: { label: 'Play here instead', run: () => connection.retry() } });
+    } else if (state === 'refused' && refusal === 'protocol-mismatch') {
+      cover.open(REFUSALS['protocol-mismatch'], { action: { label: 'Reload', run: () => location.reload() } });
+    } else if (room && state !== 'online') {
+      const isInMatch = this.client !== null && !this.result;
+      const lostFor = now - connection.heardAt;
+      const text = !navigator.onLine ? 'Your device has no internet.' : refusal ? REFUSALS[refusal] : 'Connection lost. Trying to get back in.';
+      cover.open(text, {
+        note: timeToReturn(isInMatch, (room.members[this.ownPlace]?.graceMs ?? 0) - lostFor),
+        action: lostFor > WAY_OUT_MS ? { label: isInMatch ? 'Leave match' : 'Leave room', run: () => this.leaveGame() } : null,
+      });
+    } else {
+      cover.close();
+    }
   }
 
   /** The server knows us again. Continue exactly where we were. */
@@ -219,11 +284,14 @@ export class App {
         this.resultAt = 0;
       }
     } else {
-      this.client = null;
       if (hadRoom && !session.room) {
+        // Only a server that has started anew does not know us any more, and nobody loses because of that.
+        const isKnown = session.token === null;
+        if (isKnown) this.countAsDefeat();
         this.result = null;
-        this.notices.say('You were away for too long, so your place is gone.', 'error');
+        this.notices.say(isKnown ? 'You were away for too long, so your place is gone.' : 'The server has started anew, so your room is gone.', 'error');
       }
+      this.client = null;
       if (this.searching && !session.room) void this.quickMatch();
     }
     this.useInvite();
@@ -278,27 +346,36 @@ export class App {
 
   /** Shows a match from its current state, whoever runs it. */
   private openMatch(match: MatchState, slot: PlayerSlot, send: MatchHooks['send']): void {
+    const { players, rules } = match;
+    const { character } = players[slot];
     this.result = null;
+    this.isChoosing = false;
     this.wasLate = false;
+    this.wasCharging = false;
     this.lastCount = 0;
     this.client = new MatchClient(match, slot, {
       sample: () => this.sampleControls(),
       send,
       onEvent: (event) => this.onEvent(event),
       onPredictedBomb: (bomb) => this.view.showPlacing(bomb.owner, bomb.col),
-    });
+      onPredictedAbility: () => this.view.showAbility(slot),
+      onPredictedSmash: (index) => this.view.showSmash(index),
+      onSmashRevoked: (index) => this.view.undoSmash(index),
+    }, this.solo === null);
     this.client.setRunning(this.isPlaying, performance.now());
     this.notices.clear();
     this.menu.closeDialogs();
-    this.settingsDialog.close();
-    this.howToPlay.close();
-    this.soloDialog.close();
+    for (const dialog of [this.settingsDialog, this.howToPlay, this.soloDialog, this.leaderboard, this.nameDialog, this.turnHint]) dialog.close();
     (document.activeElement as HTMLElement | null)?.blur();
     this.keyboard.clear();
     this.touch.clear();
     this.showcase.close();
     this.view.load(match, slot);
-    this.hud.begin([match.players[0].name, match.players[1].name], slot, match.rules.startingLives, !this.solo);
+    this.hud.begin(players, slot, rules.startingLives, !this.solo);
+    this.hud.ability.begin(character);
+    this.touch.ability.begin(character);
+    this.portraits.takeAll();
+    this.accounts.settle();
     this.route();
     this.placeCamera();
   }
@@ -311,7 +388,8 @@ export class App {
     this.client.finish(result, now);
     this.resultAt = now + (result.reason === 'forfeit' ? 900 : LAST_LOOK_MS);
     this.settingsDialog.close();
-    this.results.show(result, slot);
+    const isBest = result.reason !== 'abandoned' && this.accounts.record(result, slot, this.solo !== null);
+    this.results.show(result, slot, isBest);
     this.audio.setSong(null);
     const sound = result.winner === null ? 'draw' : result.winner === slot ? 'victory' : 'defeat';
     setTimeout(() => {
@@ -327,7 +405,7 @@ export class App {
 
   private playSolo(level: Level): void {
     if (this.room) this.leaveGame();
-    this.solo = new SoloGame(level, this.connection.name || 'Player 1');
+    this.solo = new SoloGame(level, this.accounts.current);
     this.nextSoloMatch();
   }
 
@@ -345,6 +423,55 @@ export class App {
     for (const snapshot of solo.play()) client.receive(snapshot, now);
     const result = solo.takeResult();
     if (result) this.endMatch(result);
+  }
+
+  /* --------------------------------------------------------------- accounts */
+
+  /** Someone else plays now, or the same person has another name, face or record. */
+  private onAccount(): void {
+    const { current } = this.accounts;
+    this.menu.setAccount(current);
+    const identity = JSON.stringify(this.accounts.identity);
+    if (this.identity && this.identity !== identity) void this.connection.updateProfile();
+    this.identity = identity;
+    if (this.screen) this.route();
+  }
+
+  /** Someone has typed a name in the menu. */
+  private rename(typed: string): void {
+    const { accounts } = this;
+    const { current } = accounts;
+    const name = cleanName(typed);
+    const known = name ? accounts.find(name) : current;
+    if (!name || name === current.name) {
+      this.menu.setAccount(current);
+    } else if (known && known.id !== current.id) {
+      accounts.switchTo(known.id);
+      this.notices.say(`Welcome back, ${known.name}!`);
+    } else if (known || !accounts.isEstablished) {
+      accounts.rename(name);
+    } else {
+      this.nameDialog.ask(current.name, name, {
+        isNew: () => accounts.add(name),
+        isSame: () => accounts.rename(name),
+        cancel: () => this.menu.setAccount(current),
+      });
+    }
+  }
+
+  private setChoosing(on: boolean): void {
+    this.isChoosing = on;
+    this.route();
+    if (on) this.select.focus();
+  }
+
+  /** Walking out of a match online is a defeat, and nobody else can tell this browser. */
+  private countAsDefeat(): void {
+    const { client } = this;
+    if (!client || this.solo || this.result) return;
+    const { match, slot, stats } = client;
+    const [one, two] = match.players;
+    this.accounts.record({ matchId: match.matchId, winner: slot === 0 ? 1 : 0, players: [{ ...one, stats: stats[0] }, { ...two, stats: stats[1] }] }, slot, false);
   }
 
   /* ---------------------------------------------------------------- actions */
@@ -377,6 +504,7 @@ export class App {
     }
     if (answer.ok) {
       this.leftRoom = null;
+      this.isChoosing = false;
       // News about the room can overtake the answer.
       if (this.room?.code !== answer.data.code) this.room = answer.data;
       this.route();
@@ -395,6 +523,7 @@ export class App {
   /** Back to the main menu, from a room or from a match against a bot. */
   private leaveGame(): void {
     if (this.room) {
+      this.countAsDefeat();
       this.leftRoom = this.room.code;
       void this.connection.request('room:leave');
     }
@@ -442,7 +571,7 @@ export class App {
   }
 
   private useInvite(): void {
-    if (!this.invite) return;
+    if (!this.invite || this.turnHint.isOpen) return;
     if (this.room) this.notices.say('Leave this room before you follow another invite.');
     else this.menu.join.openWith(this.invite.toUpperCase());
     this.invite = null;
@@ -466,31 +595,56 @@ export class App {
   private get wantedScreen(): Screen {
     if (this.result) return performance.now() >= this.resultAt ? 'results' : 'match';
     if (this.client) return 'match';
+    if (this.isChoosing) return 'choose';
     return this.room ? 'lobby' : 'menu';
+  }
+
+  /** What stands behind the current screen, in 3D. A match looks after itself. */
+  private get scene(): Scene | null {
+    const { room, result, accounts } = this;
+    const { character } = accounts.current;
+    switch (this.screen) {
+      case 'menu':
+        return { kind: 'menu', character };
+      case 'choose':
+        return { kind: 'choose', character, slot: this.ownPlace };
+      case 'lobby':
+        return { kind: 'lobby', characters: room!.members.map((member) => member?.character ?? null) as Pair<CharacterId | null> };
+      case 'results':
+        return { kind: 'results', characters: [result!.players[0].character, result!.players[1].character], winner: result!.winner };
+      default:
+        return null;
+    }
+  }
+
+  /** Where we sit in the room. Alone, everyone is Player 1. */
+  private get ownPlace(): PlayerSlot {
+    return this.room?.members[1]?.playerId === this.connection.playerId ? 1 : 0;
   }
 
   /** Shows the right screen for the current state, and keeps it up to date. */
   private route(): void {
     const wanted = this.wantedScreen;
     const { room, connection } = this;
-    if (wanted !== this.screen) {
+    const isNew = wanted !== this.screen;
+    if (isNew) {
       this.screen = wanted;
       document.body.dataset.screen = wanted;
       this.sound.close();
       this.menu.setVisible(wanted === 'menu');
+      this.select.setVisible(wanted === 'choose');
       this.lobby.setVisible(wanted === 'lobby');
       this.hud.setVisible(wanted === 'match');
       this.results.setVisible(wanted === 'results');
       this.settingsDialog.setPlace(wanted !== 'match' ? 'menu' : this.solo ? 'solo' : 'online');
-      if (wanted === 'menu') this.showcase.open({ kind: 'menu' });
-      if (wanted === 'results') this.showcase.open({ kind: 'results', winner: this.result!.winner });
       if (wanted === 'match') this.audio.setSong('battle');
       else if (wanted !== 'results') this.audio.setSong('menu');
     }
-    if (wanted === 'lobby' && room) {
-      this.lobby.update(room, connection.playerId);
-      this.showcase.open({ kind: 'lobby', present: [room.members[0] !== null, room.members[1] !== null] });
-    }
+    // The result stays what it is. Everything else may have changed.
+    const { scene } = this;
+    if (scene && (isNew || wanted !== 'results')) this.showcase.open(scene);
+    if (wanted === 'choose') this.select.update(this.accounts.current.character, this.ownPlace);
+    if (wanted === 'lobby') this.lobby.update(room!, connection.playerId);
     if (wanted === 'results' && this.solo) this.results.updateSolo(this.solo.series);
     else if (wanted === 'results') this.results.update(room, connection.playerId);
   }
@@ -512,11 +666,13 @@ export class App {
   private sampleControls(): ControlSample {
     const keys = this.keyboard.sample();
     const touch = this.touch.sample();
+    const isClicked = this.hud.ability.take();
     const { dir, alt } = touch.dir ? touch : keys;
     const bomb = keys.bomb || touch.bomb;
+    const ability = keys.ability || touch.ability || (this.keyboard.enabled && isClicked);
     // Playing on means the volume is right.
-    if (this.sound.isOpen && (dir || bomb)) this.sound.close();
-    return { dir, alt, bomb };
+    if (this.sound.isOpen && (dir || bomb || ability)) this.sound.close();
+    return { dir, alt, bomb, ability };
   }
 
   /* ------------------------------------------------------------------ frame */
@@ -528,15 +684,18 @@ export class App {
     const dt = Math.min(0.1, Math.max(0, elapsed));
     if (this.settings.values.quality === 'auto') this.quality.frame(elapsed);
     if (this.screen !== this.wantedScreen) this.route();
+    this.showLink(now);
 
     const playing = this.screen === 'match' && !this.result && !this.isDialogOpen;
     if (this.keyboard.enabled !== playing) {
       this.keyboard.enabled = this.touch.enabled = playing;
       this.keyboard.clear();
       this.touch.clear();
+      this.hud.ability.take();
     }
     show(this.touch.element, this.screen === 'match' && this.touch.active);
 
+    this.portraits.takeNext();
     this.stage.beginFrame();
     if (this.screen === 'match') {
       this.drawMatch(dt, now);
@@ -545,6 +704,7 @@ export class App {
     this.showcase.update(dt);
     const { width, height } = this.stage.size;
     if (this.screen === 'lobby') this.showcase.drawLobby(this.lobby.windows());
+    else if (this.screen === 'choose') this.showcase.drawChoice(this.select.freeArea(width, height));
     else if (this.screen === 'results') this.showcase.drawResults(this.results.freeArea(width, height));
     else {
       this.menu.update(this.connection);
@@ -558,14 +718,22 @@ export class App {
     else client.update(now);
     const { clock, stats, match } = client;
     const players = this.playerFrames(client, now);
-    this.view.update(dt, { clock, players, bombs: client.shownBombs, powerUps: client.powerUps.values() });
+    this.view.update(dt, { clock: client.ownClock, players, bombs: client.shownBombs, powerUps: client.powerUps.values(), danger: client.danger, fires: client.fires });
     this.layOut();
     this.camera.update(dt);
     this.stage.draw(this.camera.camera, { x: 0, y: 0, ...this.stage.size });
     const opponent = players[client.slot === 0 ? 1 : 0];
     this.hud.pointAt(this.camera.locate(opponent.x, 0.5, opponent.z));
-    this.hud.update({ stats, clock, matchMs: match.rules.matchMs, ping: this.connection.ping }, now);
-    this.showWaiting(now);
+    const abilities: Pair<AbilityState> = [client.ability(0), client.ability(1)];
+    const { ping } = this.connection;
+    const signal = client.signalAt(now, ping);
+    this.hud.update({ stats, abilities, clock, matchMs: match.rules.matchMs, ping, signal, isOpponentSilent: client.isOpponentSilent(now) }, now);
+    const own = abilities[client.slot];
+    this.hud.ability.update(own);
+    this.touch.ability.update(own);
+    if (this.wasCharging && own.wait === 0) this.audio.play('charged');
+    this.wasCharging = own.wait > 0;
+    this.showWaiting(now, signal === 'lost');
 
     const secondsLeft = (match.rules.matchMs - clock) / 1000;
     if (!this.wasLate && secondsLeft <= LATE_SECONDS && this.isPlaying) {
@@ -577,16 +745,19 @@ export class App {
 
   private playerFrames(client: MatchClient, now: number): Pair<PlayerFrame> {
     return ([0, 1] as const).map((slot): PlayerFrame => {
-      const { x, y, facing, speed } = client.pose(slot, now);
+      const { x, y, facing, speed, busy, slowed } = client.pose(slot, now);
       const { shieldUntil, protectedUntil } = client.stats[slot];
+      const clock = slot === client.slot ? client.ownClock : client.clock;
       return {
         x: tileX(x),
         z: tileZ(y),
         facing,
         speed,
-        shielded: shieldUntil > client.clock,
-        shieldLeft: shieldUntil - client.clock,
-        protected: protectedUntil > client.clock,
+        busy,
+        slowed,
+        shielded: shieldUntil > clock,
+        shieldLeft: shieldUntil - clock,
+        protected: protectedUntil > clock,
       };
     }) as Pair<PlayerFrame>;
   }
@@ -604,8 +775,8 @@ export class App {
     return goesOnAt === null ? null : goesOnAt - this.connection.serverNow();
   }
 
-  /** The countdown before play, and the reason for a pause. */
-  private showWaiting(now: number): void {
+  /** The countdown before play, and the reason why nothing moves. */
+  private showWaiting(now: number, isCutOff: boolean): void {
     const { room } = this;
     const wait = this.timeToGo(now);
     if (wait !== null) {
@@ -617,6 +788,10 @@ export class App {
       }
     } else {
       this.lastCount = 0;
+    }
+    if (isCutOff) {
+      this.hud.setBanner('No signal', 'Your player waits until it is back.');
+      return;
     }
     if (room?.phase !== 'paused' || this.result) {
       this.hud.setBanner(null);
@@ -644,6 +819,7 @@ export class App {
     const [right, bottom, left] = [safe.paddingRight, safe.paddingBottom, safe.paddingLeft].map(parseFloat) as [number, number, number];
     const covered = { top, bottom, side: Math.max(left, right) };
     const portrait = height > width;
+    this.hud.element.classList.toggle('hud--touch', touch);
     if (touch && portrait) {
       // The controls sit below the arena, where thumbs are.
       covered.bottom = Math.max(bottom, Math.min(230, Math.max(150, height * 0.25)));

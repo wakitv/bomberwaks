@@ -5,9 +5,11 @@ import {
   generateArena,
   seededRandom,
   type Arena,
+  type CharacterId,
   type GameRules,
   type MatchResult,
   type MatchState,
+  type Pair,
   type PlayerSlot,
   type RandomSource,
   type Snapshot,
@@ -15,12 +17,14 @@ import {
 import { Bot, type Press } from '../src/solo/Bot';
 import { SKILLS, type Level } from '../src/solo/skills';
 
-export const NOTHING: Press = { dir: Dir.None, alt: Dir.None, bomb: false };
+export const NOTHING: Press = { dir: Dir.None, alt: Dir.None, bomb: false, ability: false };
+/** The same on both sides, so that only the bots differ. */
+const MIRROR: Pair<CharacterId> = ['tiger', 'tiger'];
 
-export function simulate(arena: Arena, random: RandomSource, rules: Partial<GameRules> = {}): GameSimulation {
+export function simulate(arena: Arena, random: RandomSource, rules: Partial<GameRules> = {}, [one, two] = MIRROR): GameSimulation {
   return new GameSimulation({
     matchId: 'm',
-    players: [{ playerId: 'a', name: 'A' }, { playerId: 'b', name: 'B' }],
+    players: [{ playerId: 'a', name: 'A', character: one }, { playerId: 'b', name: 'B', character: two }],
     rules: { ...DEFAULT_RULES, ...rules },
     arena,
     random,
@@ -34,9 +38,9 @@ export function press(sim: GameSimulation, view: MatchState, presses: readonly [
 }
 
 /** A whole match. Whoever has no level just stands there. */
-export function play(levels: readonly [Level | null, Level | null], seed: number): MatchResult {
+export function play(levels: readonly [Level | null, Level | null], seed: number, characters = MIRROR, rules: Partial<GameRules> = {}): MatchResult {
   const random = seededRandom(seed);
-  const sim = simulate(generateArena(random), random);
+  const sim = simulate(generateArena(random), random, rules, characters);
   const bots = levels.map((level, slot) => (level ? new Bot(slot as PlayerSlot, SKILLS[level], seededRandom(seed * 7 + slot)) : null));
   while (!sim.result) {
     const view = sim.state();

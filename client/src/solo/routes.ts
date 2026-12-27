@@ -1,8 +1,9 @@
-import { ARM_DIRS, DIR_DELTA, GRID_COLS, GRID_ROWS, cellIndex, inBounds } from '@bomberwaks/shared';
-import type { Forecast, Span } from './Forecast';
+import { ARM_DIRS, DIR_DELTA, GRID_COLS, GRID_ROWS, cellIndex, inBounds, type PlayerSlot } from '@bomberwaks/shared';
+import type { Forecast, Heat, Span } from './Forecast';
 
 /** Someone who wants to get through the arena unharmed. */
 export interface Walker {
+  slot: PlayerSlot;
   x: number;
   y: number;
   /** Milliseconds per tile. */
@@ -39,13 +40,16 @@ export const NEIGHBOURS: readonly (readonly number[])[] = Array.from({ length: G
 /** A stop where no known bomb will ever do harm. */
 export const isRefuge = ({ safe }: Stop): boolean => safe.to === Infinity;
 
+const isHarmless = ({ to, spares }: Heat, { slot, immuneUntil }: Walker): boolean => to <= immuneUntil || spares === slot;
+
 /** The stretches of time in which a tile can be entered and stood on. */
-function safeSpans({ fires, blockedUntil }: Forecast, tile: number, { care, immuneUntil }: Walker): Span[] {
+function safeSpans({ fires, blockedUntil }: Forecast, tile: number, walker: Walker): Span[] {
+  const { care, immuneUntil } = walker;
   let from = blockedUntil[tile]!;
   if (from === Infinity) return [];
   const spans: Span[] = [];
   for (const fire of fires[tile] ?? []) {
-    if (fire.to <= immuneUntil) continue;
+    if (isHarmless(fire, walker)) continue;
     const until = Math.max(fire.from, immuneUntil) - care;
     if (until > from) spans.push({ from, to: until });
     from = Math.max(from, fire.to + care);
@@ -55,8 +59,9 @@ function safeSpans({ fires, blockedUntil }: Forecast, tile: number, { care, immu
 }
 
 /** How long someone can stay where they are, even on top of a bomb. */
-function safeStay({ fires }: Forecast, tile: number, { care, immuneUntil, pace }: Walker, now: number): Span {
-  const fire = fires[tile]?.find(({ to }) => to > now && to > immuneUntil);
+function safeStay({ fires }: Forecast, tile: number, walker: Walker, now: number): Span {
+  const { care, immuneUntil, pace } = walker;
+  const fire = fires[tile]?.find((each) => each.to > now && !isHarmless(each, walker));
   if (!fire) return { from: now, to: Infinity };
   // Even in the middle of a fire there has to be time to leave.
   return { from: now, to: Math.max(now + pace, Math.max(fire.from, immuneUntil) - care) };

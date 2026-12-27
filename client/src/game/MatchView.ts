@@ -1,17 +1,20 @@
 import { PointLight } from 'three';
 import {
+  DEFAULT_RULES,
   GRID_COLS,
   blastCells,
   cellIndex,
   type BlastState,
   type GameEvent,
+  type GridPos,
   type MatchState,
   type Pair,
   type PlayerSlot,
+  type PowerUpKind,
   type PowerUpState,
 } from '@bomberwaks/shared';
 import type { FollowCamera } from '../camera/FollowCamera';
-import type { SoundName } from '../audio/sounds';
+import { AbilityEffects, panOf, type SoundPlayer } from './AbilityEffects';
 import { Arena } from './Arena';
 import { BombFactory, BombView } from './BombView';
 import { Debris } from './Debris';
@@ -33,25 +36,27 @@ export interface BombFrame {
 }
 
 export interface MatchFrame {
-  /** Current time on the match clock. */
+  /** The time on the match clock by which fuses burn. */
   clock: number;
   players: Pair<PlayerFrame>;
   bombs: BombFrame[];
   powerUps: Iterable<PowerUpState>;
-}
-
-export interface SoundPlayer {
-  play(name: SoundName, options?: { pan?: number; volume?: number }): void;
+  /** Tiles that are about to burn because of a dragon. */
+  danger: readonly GridPos[];
+  /** Whatever burns right now. */
+  fires: readonly BlastState[];
 }
 
 /** Seconds a blast needs to travel one tile, for the eye only. */
 const RIPPLE = 0.018;
+/** Nobody walks this far from one frame to the next, so this was a jump. In tiles. */
+const LEAP = 1.5;
 
 const between = (min: number, max: number): number => min + Math.random() * (max - min);
 
 /** Draws a match: turns game state and events into models, fire, and sound. */
 export class MatchView {
-  readonly players: Pair<PlayerView> = [new PlayerView(0), new PlayerView(1)];
+  readonly players: Pair<PlayerView> = [new PlayerView(0, 'tiger'), new PlayerView(1, 'panda')];
   readonly effects = new Effects();
   private readonly arena = new Arena();
   private readonly fire = new Fire();
@@ -60,11 +65,16 @@ export class MatchView {
   private readonly powerUpFactory: PowerUpFactory;
   private readonly bombs = new Map<number, BombView & { id?: number | null }>();
   private readonly powerUps = new Map<number, PowerUpView>();
+  private readonly abilities: AbilityEffects;
+  /** Where bombs come from that have been thrown, by ID, until they are shown. */
+  private readonly throws = new Map<number, GridPos>();
+  /** Where both players were in the last frame. */
+  private last: Pair<{ x: number; z: number }> | null = null;
+  private rules: Pick<MatchState['rules'], 'fuseMs' | 'abilities'> = DEFAULT_RULES;
   /** Lights up the arena during an explosion. Only used on high quality. */
   private readonly flash = new PointLight(0xff9a3c, 0, 8, 1.6);
   /** Whose screen this is. Nobody's in the scenes behind the menus. */
   private localSlot: PlayerSlot | null = null;
-  private fuseMs = 3000;
   private time = 0;
 
   constructor(
@@ -74,8 +84,10 @@ export class MatchView {
   ) {
     this.bombFactory = new BombFactory(stage.glow);
     this.powerUpFactory = new PowerUpFactory(stage.glow);
+    this.abilities = new AbilityEffects(this.effects, this.fire, this.players, this.powerUpFactory, camera, sound);
     stage.scene.add(
       this.arena.group,
+      this.abilities.group,
       this.players[0].group,
       this.players[1].group,
       this.fire.mesh,
@@ -91,13 +103,14 @@ export class MatchView {
   load(match: Pick<MatchState, 'rules' | 'map' | 'players' | 'motion' | 'stats'>, localSlot: PlayerSlot | null): void {
     this.clear();
     this.localSlot = localSlot;
-    this.fuseMs = match.rules.fuseMs;
+    this.rules = match.rules;
     this.arena.load(match.map);
     for (const slot of [0, 1] as const) {
       const view = this.players[slot];
       view.reset();
       view.group.visible = true;
       view.setIdentity(match.players[slot].name, slot === localSlot);
+      view.character.become(match.players[slot].character);
       view.setLabels(true);
       view.character.face(match.motion[slot][2], true);
       if (!match.stats[slot].alive) view.character.playEliminated();
@@ -110,6 +123,9 @@ export class MatchView {
     this.effects.clear();
     this.fire.clear();
     this.debris.clear();
+    this.abilities.reset();
+    this.throws.clear();
+    this.last = null;
   }
 
   /** Call after the stage's quality changes. */
@@ -125,14 +141,30 @@ export class MatchView {
         // The local player's bomb was already shown when the button was pressed.
         if (event.bomb.owner !== this.localSlot) this.showPlacing(event.bomb.owner, event.bomb.col);
         break;
+      case 'ability-used':
+        // The same goes for their ability.
+        if (event.slot !== this.localSlot) this.showAbility(event.slot);
+        break;
+      case 'bombs-blown-out':
+        this.abilities.blowOut(this.bombsWith(event.ids));
+        break;
+      case 'bombs-set-off':
+        this.abilities.setOff(this.bombsWith(event.ids));
+        break;
+      case 'bomb-thrown':
+        this.throws.set(event.bomb.id, event.from);
+        break;
+      case 'crate-smashed':
+        this.showSmash(event.index);
+        break;
       case 'explosion':
         this.showExplosion(event.blasts, event.crates);
         break;
       case 'power-up-spawned':
-        this.sound.play('reveal', { pan: this.pan(event.powerUp.col), volume: event.fromPad ? 1 : 0.6 });
+        this.sound.play('reveal', { pan: panOf(tileX(event.powerUp.col)), volume: event.fromPad ? 1 : 0.6 });
         break;
       case 'power-up-collected':
-        this.showCollected(event.id, event.slot);
+        this.showCollected(event.id, event.slot, event.kind);
         break;
       case 'power-up-burned':
         this.showBurned(event.id);
@@ -158,7 +190,25 @@ export class MatchView {
   /** The moment a bomb is put down. Called early for the local player. */
   showPlacing(slot: PlayerSlot, col: number): void {
     this.players[slot].character.playPlace();
-    this.sound.play('place', { pan: this.pan(col) });
+    this.sound.play('place', { pan: panOf(tileX(col)) });
+  }
+
+  /** Someone uses their ability. Called early for the local player, too. */
+  showAbility(slot: PlayerSlot): void {
+    const { id } = this.players[slot].character;
+    this.abilities.begin(slot, id, this.rules.abilities[id]);
+  }
+
+  /** A rhino runs through a crate. */
+  showSmash(index: number): void {
+    if (this.breakCrates([index]) === 0) return;
+    this.sound.play('crate', { pan: panOf(tileX(index % GRID_COLS)), volume: 0.9 });
+    this.camera.shake(0.18);
+  }
+
+  /** It turned out that the crate is still there. */
+  undoSmash(index: number): void {
+    this.arena.restoreCrate(index);
   }
 
   update(dt: number, frame: MatchFrame): void {
@@ -168,13 +218,16 @@ export class MatchView {
     this.syncBombs(frame.bombs);
     this.syncPowerUps(frame.powerUps);
     for (const bomb of this.bombs.values()) {
-      if (bomb.update(dt, frame.clock, this.effects)) this.sound.play('tick', { pan: this.pan(bomb.col), volume: 0.7 });
+      const heard = bomb.update(dt, frame.clock, this.effects);
+      if (heard) this.sound.play(heard === 'beat' ? 'tick' : 'place', { pan: panOf(tileX(bomb.col)), volume: 0.7 });
     }
     for (const powerUp of this.powerUps.values()) powerUp.update(dt, this.effects);
     for (const slot of [0, 1] as const) {
       this.players[slot].update(dt, frame.players[slot]);
       this.stepDust(dt, frame.players[slot]);
     }
+    this.showLeaps(frame.players);
+    this.abilities.update(dt, frame);
     if (this.localSlot !== null) this.camera.follow(frame.players[this.localSlot].x, frame.players[this.localSlot].z);
     this.flash.intensity *= Math.exp(-dt * 7.5);
     this.fire.update(dt);
@@ -207,8 +260,21 @@ export class MatchView {
     if (!silent) this.sound.play('firework', { pan: x / 14, volume: 0.6 });
   }
 
-  private pan(col: number): number {
-    return (tileX(col) / 6.5) * 0.45;
+  /** Only an alien gets from one place to another without walking. */
+  private showLeaps([one, two]: Pair<PlayerFrame>): void {
+    const { last } = this;
+    this.last = [{ x: one.x, z: one.z }, { x: two.x, z: two.z }];
+    // Behind the menus, they change places from one scene to the next.
+    if (!last || this.localSlot === null) return;
+    this.last.forEach((now, slot) => {
+      const before = last[slot]!;
+      if (this.players[slot as PlayerSlot].character.id !== 'alien' || Math.abs(now.x - before.x) + Math.abs(now.z - before.z) < LEAP) return;
+      this.abilities.beam(before, now);
+    });
+  }
+
+  private bombsWith(ids: readonly number[]): BombView[] {
+    return [...this.bombs.values()].filter(({ id }) => id != null && ids.includes(id));
   }
 
   private syncBombs(wanted: BombFrame[]): void {
@@ -224,14 +290,17 @@ export class MatchView {
         view = undefined;
       }
       if (!view) {
-        view = new BombView(this.bombFactory, bomb.owner, bomb.col, bomb.row, bomb.special, bomb.detonatesAt, this.fuseMs);
+        view = new BombView(this.bombFactory, bomb.owner, bomb.col, bomb.row, bomb.special, bomb.detonatesAt, this.rules.fuseMs);
         this.bombs.set(key, view);
         this.stage.scene.add(view.group);
+        const from = bomb.id !== null && this.throws.get(bomb.id);
+        if (from) view.flyFrom(from);
       }
       if (bomb.id !== null) view.id = bomb.id;
       view.detonatesAt = bomb.detonatesAt;
     }
     for (const key of [...this.bombs.keys()]) if (!seen.has(key)) this.removeBomb(key);
+    this.throws.clear();
   }
 
   private removeBomb(key: number): void {
@@ -266,7 +335,11 @@ export class MatchView {
   private showExplosion(blasts: BlastState[], crates: number[]): void {
     const { light, smoke } = this.effects;
     const scorched = new Set<number>();
-    for (const blast of blasts) {
+    const bombs = blasts.filter((blast) => {
+      if (blast.isBreath) this.abilities.breathe(blast);
+      return !blast.isBreath;
+    });
+    for (const blast of bombs) {
       const x = tileX(blast.col);
       const z = tileZ(blast.row);
       const { special } = blast;
@@ -333,8 +406,20 @@ export class MatchView {
       }
     }
 
-    for (const index of crates) {
-      if (!this.arena.breakCrate(index)) continue;
+    this.breakCrates(crates);
+    const middle = tileX(blasts.reduce((sum, blast) => sum + blast.col, 0) / blasts.length);
+    if (bombs.length > 0) {
+      const louder = Math.min(1, 0.8 + bombs.length * 0.1);
+      this.sound.play(bombs.some(({ special }) => special) ? 'starburst' : 'explosion', { pan: panOf(middle), volume: louder });
+    }
+    if (crates.length > 0) this.sound.play('crate', { pan: panOf(middle), volume: Math.min(1, 0.5 + crates.length * 0.15) });
+  }
+
+  /** Returns how many of them were still there. */
+  private breakCrates(crates: readonly number[]): number {
+    const { light, smoke } = this.effects;
+    const broken = crates.filter((index) => this.arena.breakCrate(index));
+    for (const index of broken) {
       const x = tileX(index % GRID_COLS);
       const z = tileZ(Math.floor(index / GRID_COLS));
       this.debris.burst(x, z, light.amount(11));
@@ -352,19 +437,15 @@ export class MatchView {
         });
       }
     }
-
-    const middle = blasts.reduce((sum, blast) => sum + blast.col, 0) / blasts.length;
-    const louder = Math.min(1, 0.8 + blasts.length * 0.1);
-    this.sound.play(blasts.some(({ special }) => special) ? 'starburst' : 'explosion', { pan: this.pan(middle), volume: louder });
-    if (crates.length > 0) this.sound.play('crate', { pan: this.pan(middle), volume: Math.min(1, 0.5 + crates.length * 0.15) });
+    return broken.length;
   }
 
-  private showCollected(id: number, slot: PlayerSlot): void {
-    const view = this.removePowerUp(id);
-    this.sound.play('powerUp', { pan: view ? this.pan(view.state.col) : 0 });
-    if (!view) return;
-    const color = POWER_UP_COLOR[view.state.kind];
+  private showCollected(id: number, slot: PlayerSlot, kind: PowerUpKind): void {
     const { x, z } = this.players[slot].group.position;
+    this.sound.play('powerUp', { pan: panOf(x) });
+    // Nobody has seen it before: a dog has just dug it up.
+    if (!this.removePowerUp(id)) this.abilities.found(slot, kind);
+    const color = POWER_UP_COLOR[kind];
     const { light } = this.effects;
     for (let i = light.amount(18); i > 0; i--) {
       const angle = Math.random() * Math.PI * 2;

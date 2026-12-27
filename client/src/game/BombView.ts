@@ -18,7 +18,7 @@ import {
   type BufferGeometry,
   type Texture,
 } from 'three';
-import type { PlayerSlot } from '@bomberwaks/shared';
+import type { GridPos, PlayerSlot } from '@bomberwaks/shared';
 import { block, merge, place, solid } from './kit';
 import { Shape, type Effects } from './Particles';
 import { TEAM, WORLD, tileX, tileZ } from './palette';
@@ -68,8 +68,10 @@ export class BombFactory {
 }
 
 const RING_SEGMENTS = 48;
+/** How long a thrown bomb is in the air. */
+const FLIGHT_SECONDS = 0.45;
 
-/** One bomb on the ground, ticking. */
+/** One bomb, ticking. */
 export class BombView {
   readonly group = new Group();
   private readonly body = new Group();
@@ -81,6 +83,8 @@ export class BombView {
   private readonly tip = new Vector3();
   private readonly team = new Color();
   private readonly hot = new Color(0xffffff);
+  /** Where it was thrown from, seen from where it lands. */
+  private flight: Vector3 | null = null;
   private age = 0;
   private beat = 0;
   private sparkle = 0;
@@ -125,8 +129,13 @@ export class BombView {
     this.group.position.set(tileX(col), 0, tileZ(row));
   }
 
-  /** Returns true at every beat of the countdown. */
-  update(dt: number, clock: number, effects: Effects): boolean {
+  /** It comes flying from another tile. Call right after creating it. */
+  flyFrom({ col, row }: GridPos): void {
+    this.flight = new Vector3(col - this.col, 1.1, row - this.row);
+  }
+
+  /** Tells what there is to hear: a beat of the countdown, or the landing after a throw. */
+  update(dt: number, clock: number, effects: Effects): 'beat' | 'landing' | null {
     this.age += dt;
     const left = Math.max(0, this.detonatesAt - clock);
     const burned = 1 - Math.min(1, left / this.fuseMs);
@@ -138,7 +147,24 @@ export class BombView {
     const settle = 1 + Math.sin(drop * Math.PI) * 0.22;
     const swell = 1 + pulse * (0.05 + burned * 0.12);
     this.body.scale.set((swell * drop * 0.4 + swell * 0.6) * settle, swell / settle, (swell * drop * 0.4 + swell * 0.6) * settle);
-    this.body.position.y = 0.37 * swell + (1 - drop) * 0.25;
+    this.body.position.set(0, 0.37 * swell + (1 - drop) * 0.25, 0);
+    this.body.rotation.x = 0;
+    let landed = false;
+    if (this.flight) {
+      const t = Math.min(1, this.age / FLIGHT_SECONDS);
+      const { x, y, z } = this.flight;
+      const height = 1 + Math.hypot(x, z) * 0.3;
+      this.body.scale.setScalar(swell);
+      this.body.position.set(x * (1 - t), 0.37 + y * (1 - t) + 4 * height * t * (1 - t), z * (1 - t));
+      this.body.rotation.x = (1 - t) * Math.PI * -4;
+      if (t === 1) {
+        landed = true;
+        this.flight = null;
+        // It bounces the way a bomb does that was just placed.
+        this.age = 0.05;
+      }
+    }
+    this.halo.position.copy(this.body.position);
 
     const alarm = Math.pow(pulse, 3) * (0.15 + burned * 0.85);
     this.skin.emissiveIntensity = alarm * 0.95;
@@ -149,8 +175,8 @@ export class BombView {
 
     // The flame eats its way along the cord.
     FUSE.getPoint(1 - burned * 0.96, this.tip);
-    this.tip.multiply(this.body.scale).applyAxisAngle(this.body.up, this.body.rotation.y);
-    this.spark.position.copy(this.tip).y += this.body.position.y;
+    this.tip.multiply(this.body.scale).applyEuler(this.body.rotation);
+    this.spark.position.copy(this.tip).add(this.body.position);
     this.spark.scale.setScalar(0.34 + Math.random() * 0.24);
 
     const beat = Math.floor(beats + 0.5);
@@ -182,7 +208,7 @@ export class BombView {
         });
       }
     }
-    return ticked;
+    return landed ? 'landing' : ticked ? 'beat' : null;
   }
 
   dispose(): void {

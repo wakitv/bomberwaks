@@ -5,7 +5,7 @@
   "description": "A two-player online bomb-arena game with a server-authoritative simulation.",
   "type": "module",
   "engines": {
-    "node": ">=22.12"
+    "node": ">=22.12 <25"
   },
   "workspaces": [
     "shared",
@@ -22,6 +22,7 @@
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck --workspaces && tsc -p e2e/tsconfig.json",
     "test": "vitest run",
+    "balance": "tsx client/test/balance.ts",
     "test:e2e": "tsx e2e/run.ts"
   },
   "devDependencies": {

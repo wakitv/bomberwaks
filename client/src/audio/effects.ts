@@ -35,6 +35,78 @@ export const EFFECTS: Record<SoundName, (synth: Synth, at: number) => void> = {
     synth.tone(at, { type: 'triangle', from: 1180, to: 940, length: 0.06, gain: 0.55 });
     synth.noise(at, { filter: 'bandpass', from: 3400, q: 4, length: 0.02, gain: 0.4 });
   },
+  /** The own ability is ready again. */
+  charged(synth, at) {
+    synth.tone(at, { type: 'triangle', from: pitch('A5'), length: 0.1, gain: 0.2 });
+    synth.tone(at + 0.08, { type: 'triangle', from: pitch('E6'), length: 0.3, gain: 0.22 });
+  },
+  sprint(synth, at) {
+    synth.noise(at, { filter: 'bandpass', from: 450, to: 3400, q: 1.1, length: 0.42, gain: 0.7, attack: 0.09 });
+    synth.tone(at, { type: 'triangle', from: 300, to: 900, length: 0.2, gain: 0.3 });
+  },
+  roar(synth, at) {
+    // Many short, rough voices make one big one.
+    for (let i = 0; i < 9; i++) {
+      const fall = 165 - i * 9;
+      synth.tone(at + i * 0.07, { type: 'sawtooth', from: fall * between(0.94, 1.06), to: fall * 0.7, length: 0.17, gain: 0.42, cutoff: 1500 - i * 90, cutoffTo: 420, attack: 0.012 });
+    }
+    synth.noise(at, { filter: 'bandpass', from: 700, to: 240, q: 0.7, length: 0.8, gain: 0.8, attack: 0.07 });
+    synth.tone(at, { from: 95, to: 48, length: 0.75, gain: 0.6, attack: 0.05 });
+  },
+  /** The spark of a bomb is blown out. */
+  fizzle(synth, at) {
+    synth.noise(at, { filter: 'highpass', from: 2600, to: 6500, length: 0.45, gain: 0.26, attack: 0.02 });
+    synth.tone(at + 0.03, { from: 420, to: 110, length: 0.12, gain: 0.4 });
+  },
+  beam(synth, at) {
+    synth.tone(at, { from: 260, to: 2600, length: 0.17, gain: 0.32 });
+    synth.tone(at + 0.13, { from: 2600, to: 520, length: 0.3, gain: 0.26 });
+    synth.tone(at + 0.13, { type: 'triangle', from: 1300, to: 260, length: 0.3, gain: 0.16, detune: 14 });
+    ['A6', 'E7', 'C#7', 'A7'].forEach((note, i) => synth.tone(at + 0.12 + i * 0.05, { from: pitch(note), length: 0.16, gain: 0.07 }));
+  },
+  inhale(synth, at) {
+    synth.noise(at, { filter: 'bandpass', from: 380, to: 2700, q: 1.6, length: 0.62, gain: 0.75, attack: 0.5 });
+    synth.tone(at, { type: 'triangle', from: 90, to: 230, length: 0.62, gain: 0.35, attack: 0.45 });
+  },
+  breath(synth, at) {
+    synth.noise(at, { filter: 'lowpass', from: 3300, to: 320, length: 0.75, gain: 0.95, attack: 0.03 });
+    synth.tone(at, { type: 'sawtooth', from: 125, to: 52, length: 0.6, gain: 0.4, cutoff: 800, cutoffTo: 220 });
+    crackle(synth, at + 0.12, 16, 0.6, 0.2);
+  },
+  dig(synth, at) {
+    for (let i = 0; i < 9; i++) {
+      synth.noise(at + i * 0.088, { filter: 'bandpass', from: i % 2 ? 1500 : 950, to: 600, q: 1.5, length: 0.065, gain: 0.6 });
+      synth.tone(at + i * 0.088, { from: 135, to: 80, length: 0.05, gain: 0.28 });
+    }
+  },
+  remote(synth, at) {
+    synth.noise(at, { filter: 'bandpass', from: 2900, q: 3, length: 0.02, gain: 0.5 });
+    [0.03, 0.13, 0.23].forEach((when, i) => synth.tone(at + when, { type: 'square', from: pitch(i === 2 ? 'B6' : 'E6'), length: i === 2 ? 0.16 : 0.06, gain: 0.13, cutoff: 5200 }));
+  },
+  charge(synth, at) {
+    synth.noise(at, { filter: 'lowpass', from: 1100, to: 380, length: 0.16, gain: 0.9, attack: 0.03 });
+    for (let i = 0; i < 6; i++) synth.tone(at + 0.06 + i * 0.066, { from: 150 - (i % 2) * 34, to: 44, length: 0.09, gain: 0.75 });
+    synth.noise(at + 0.08, { filter: 'bandpass', from: 500, to: 1500, q: 0.8, length: 0.4, gain: 0.35, attack: 0.1 });
+  },
+  dodge(synth, at) {
+    ['A5', 'C#6', 'E6', 'A6'].forEach((note, i) => synth.tone(at + i * 0.045, { type: 'triangle', from: pitch(note), length: 0.24, gain: 0.2 }));
+    // Something like a meow.
+    synth.tone(at + 0.1, { type: 'sawtooth', from: 560, to: 960, length: 0.16, gain: 0.16, attack: 0.05, cutoff: 1400, cutoffTo: 3000 });
+    synth.tone(at + 0.24, { type: 'sawtooth', from: 960, to: 480, length: 0.26, gain: 0.14, attack: 0.02, cutoff: 3000, cutoffTo: 900 });
+  },
+  beat(synth, at) {
+    // A scratch, and then two deep beats that take their time.
+    synth.noise(at, { filter: 'bandpass', from: 500, to: 3200, q: 2.2, length: 0.09, gain: 0.8 });
+    synth.noise(at + 0.09, { filter: 'bandpass', from: 3200, to: 420, q: 2.2, length: 0.13, gain: 0.8 });
+    for (const when of [0.24, 0.72]) {
+      synth.tone(at + when, { from: 155, to: 40, length: 0.34, gain: 0.95 });
+      synth.tone(at + when, { type: 'sawtooth', from: pitch('D2'), to: pitch('A1'), length: 0.4, gain: 0.3, cutoff: 460, cutoffTo: 160 });
+    }
+  },
+  toss(synth, at) {
+    synth.tone(at, { type: 'sawtooth', from: 135, to: 235, length: 0.13, gain: 0.32, cutoff: 900 });
+    synth.noise(at + 0.07, { filter: 'bandpass', from: 420, to: 2100, q: 1.2, length: 0.28, gain: 0.6, attack: 0.05 });
+  },
   explosion(synth, at) {
     boom(synth, at, 1);
     crackle(synth, at + 0.1, 14, 0.55, 0.2);

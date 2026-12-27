@@ -1,11 +1,12 @@
 import type { Pair, PlayerSlot, RoomView } from '@bomberwaks/shared';
 import type { Viewport } from '../game/Stage';
+import { CAST } from './cast';
 import { copyText, h, replay, setText, show } from './dom';
 import { icon } from './icons';
 
 export interface LobbyActions {
   setReady(ready: boolean): void;
-  start(): void;
+  chooseCharacter(): void;
   leave(): void;
   notify(text: string): void;
 }
@@ -16,6 +17,8 @@ class Seat {
   readonly window = h('div', { class: 'seat__window' });
   private readonly name = h('h3', { class: 'seat__name' });
   private readonly link = h('p', { class: 'seat__link' });
+  /** The character, and what it can do. */
+  private readonly role = h('p', { class: 'seat__cast' });
   /** Small screens leave this out: the green dot says the same. */
   private readonly connected = h('span', { class: 'seat__connected' }, 'Connected, ');
   private readonly state = h('span', { class: 'seat__state' });
@@ -23,16 +26,21 @@ class Seat {
   private readonly you = h('span', {}, 'You');
   private readonly stamp = h('div', { class: 'stamp' }, 'Ready');
   private readonly empty = h('p', { class: 'seat__empty' }, 'Waiting for a second player');
+  private readonly change: HTMLButtonElement;
 
-  constructor(readonly slot: PlayerSlot) {
+  constructor(
+    readonly slot: PlayerSlot,
+    chooseCharacter: () => void,
+  ) {
+    this.change = h('button', { class: 'btn btn--gold btn--small seat__change', type: 'button', title: 'Change character', attrs: { 'aria-label': 'Change character' }, onclick: chooseCharacter }, 'Change');
     this.link.append(h('i', { class: 'dot' }), this.connected, this.state);
-    this.window.append(this.stamp, this.empty);
+    this.window.append(this.change, this.stamp, this.empty);
     this.element = h(
       'article',
       { class: `seat seat--${slot}` },
       h('header', { class: 'seat__head' }, h('b', {}, `Player ${slot + 1}`), h('span', { class: 'seat__role' }, this.host, this.you)),
       this.window,
-      h('div', { class: 'seat__foot' }, this.name, this.link),
+      h('div', { class: 'seat__foot' }, this.name, this.role, this.link),
     );
   }
 
@@ -52,6 +60,14 @@ class Seat {
     setText(this.state, !member?.online ? 'Lost connection' : ready ? 'Ready to play' : 'not ready');
     if (ready && this.stamp.hidden) replay(this.stamp, 'stamp--hit');
     show(this.stamp, ready);
+    // Whoever is ready has made up their mind.
+    show(this.change, isMe && !ready);
+    show(this.role, !!member);
+    if (!member || this.role.dataset.shows === member.character) return;
+    this.role.dataset.shows = member.character;
+    const { name, ability } = CAST[member.character];
+    this.role.title = ability.text;
+    this.role.replaceChildren(icon(ability.icon), h('span', {}, `${name}: ${ability.name}`));
   }
 }
 
@@ -60,14 +76,13 @@ export class Lobby {
   readonly element: HTMLElement;
   /** The label with the room code. */
   readonly ticket: HTMLElement;
-  private readonly seats: Pair<Seat> = [new Seat(0), new Seat(1)];
+  private readonly seats: Pair<Seat>;
   private readonly heading = h('p', { class: 'ticket__title' });
   private readonly code = h('p', { class: 'ticket__code' });
   private readonly share: HTMLElement;
   private readonly series = h('p', { class: 'versus__score' });
   private readonly hint = h('p', { class: 'lobby__hint', attrs: { role: 'status' } });
   private readonly ready: HTMLButtonElement;
-  private readonly start: HTMLButtonElement;
   private room: RoomView | null = null;
   private iAmReady = false;
 
@@ -75,6 +90,8 @@ export class Lobby {
     private readonly actions: LobbyActions,
     soundButton: HTMLElement,
   ) {
+    const choose = (): void => actions.chooseCharacter();
+    this.seats = [new Seat(0, choose), new Seat(1, choose)];
     this.share = h(
       'div',
       { class: 'ticket__share' },
@@ -82,7 +99,6 @@ export class Lobby {
       h('button', { class: 'btn btn--gold btn--small', type: 'button', onclick: () => void this.copy('link') }, icon('link'), 'Copy invite link'),
     );
     this.ready = h('button', { class: 'btn btn--gold btn--big', type: 'button', onclick: () => actions.setReady(!this.iAmReady) }, 'Ready');
-    this.start = h('button', { class: 'btn btn--red btn--big', type: 'button', onclick: () => actions.start() }, 'Start match');
     this.ticket = h('header', { class: 'ticket label' }, this.heading, this.code, this.share, soundButton);
     this.element = h(
       'main',
@@ -95,7 +111,6 @@ export class Lobby {
         { class: 'lobby__actions' },
         h('button', { class: 'btn btn--paper', type: 'button', onclick: () => actions.leave() }, icon('door'), 'Leave'),
         this.ready,
-        this.start,
       ),
     );
   }
@@ -124,16 +139,12 @@ export class Lobby {
     setText(this.ready, this.iAmReady ? 'Not ready' : 'Ready');
     this.ready.classList.toggle('btn--gold', !this.iAmReady);
     this.ready.classList.toggle('btn--paper', this.iAmReady);
-    const bothReady = !!me?.ready && !!other?.ready && other.online;
-    show(this.start, !!me?.isHost);
-    this.start.disabled = !bothReady;
 
     let hint: string;
-    if (!other) hint = isPrivate ? 'Send the code to a friend. The match can start when you are both here.' : 'Your opponent left. Leave the room to search again.';
+    if (!other) hint = isPrivate ? 'Send the code to a friend. The match starts as soon as you are both ready.' : 'Your opponent left. Leave the room to search again.';
     else if (!other.online) hint = `${other.name} lost connection. Their place is kept for a moment.`;
-    else if (!me?.ready) hint = 'Press Ready when you want to play.';
-    else if (!other.ready) hint = `Waiting for ${other.name} to be ready.`;
-    else hint = me.isHost ? 'Everyone is ready. Start the match!' : `Everyone is ready. ${other.name} can start the match.`;
+    else if (!me?.ready) hint = other.ready ? `${other.name} is ready. The match starts when you are too.` : 'The match starts as soon as you are both ready.';
+    else hint = other.ready ? 'Here we go!' : `Waiting for ${other.name} to be ready.`;
     setText(this.hint, hint);
   }
 

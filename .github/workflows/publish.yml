@@ -23,11 +23,9 @@ jobs:
       # Many tests play over real connections, so a busy machine gets a second chance.
       - run: npm test -- --retry=2
       - run: npm run build
-      - name: Say what is missing
-        if: github.ref == 'refs/heads/main' && vars.VITE_SERVER_URL == ''
-        run: |
-          echo "::warning title=The game page is not published yet::Add the variable VITE_SERVER_URL with the https:// address of the game server (Settings > Secrets and variables > Actions > Variables), then run this workflow again."
 
+  # Only for a page on GitHub Pages: it runs once the repository variable VITE_SERVER_URL is
+  # set. Vercel does not need it, because it builds the page by itself after every push.
   publish:
     needs: test
     if: github.ref == 'refs/heads/main' && vars.VITE_SERVER_URL != ''

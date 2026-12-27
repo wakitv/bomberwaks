@@ -19,7 +19,7 @@ describe('movement on the server', () => {
     let seq = 0;
     for (let tick = 0; tick < TICK_RATE; tick++) {
       for (let i = 0; i < 5; i++) {
-        match.sim.enqueueInput(0, { seq: ++seq, dir: Dir.Right, alt: Dir.None, bomb: false });
+        match.sim.enqueueInput(0, { seq: ++seq, dir: Dir.Right, alt: Dir.None, bomb: false, ability: false });
       }
       match.sim.step();
     }
@@ -29,7 +29,7 @@ describe('movement on the server', () => {
 
   it('catches up after a burst of delayed inputs, and ignores replayed ones', () => {
     const match = new TestMatch(arenaFrom());
-    const command = (seq: number) => ({ seq, dir: Dir.Right, alt: Dir.None, bomb: false });
+    const command = (seq: number) => ({ seq, dir: Dir.Right, alt: Dir.None, bomb: false, ability: false });
     for (let i = 0; i < 8; i++) match.sim.step();
     for (let seq = 1; seq <= 8; seq++) match.sim.enqueueInput(0, command(seq));
     for (let seq = 1; seq <= 8; seq++) match.sim.enqueueInput(0, command(seq));

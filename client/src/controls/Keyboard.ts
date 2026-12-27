@@ -2,12 +2,12 @@ import { Dir } from '@bomberwaks/shared';
 import type { KeySet } from '../settings';
 import { Directions } from './Directions';
 
-type Action = Dir | 'bomb';
+type Action = Dir | 'bomb' | 'ability';
 
 /** By physical position, so WASD also works on other keyboard layouts. */
 const KEYS: Record<Exclude<KeySet, 'both'>, Record<string, Action>> = {
-  wasd: { KeyW: Dir.Up, KeyS: Dir.Down, KeyA: Dir.Left, KeyD: Dir.Right, Space: 'bomb' },
-  arrows: { ArrowUp: Dir.Up, ArrowDown: Dir.Down, ArrowLeft: Dir.Left, ArrowRight: Dir.Right, Enter: 'bomb', NumpadEnter: 'bomb' },
+  wasd: { KeyW: Dir.Up, KeyS: Dir.Down, KeyA: Dir.Left, KeyD: Dir.Right, Space: 'bomb', KeyE: 'ability' },
+  arrows: { ArrowUp: Dir.Up, ArrowDown: Dir.Down, ArrowLeft: Dir.Left, ArrowRight: Dir.Right, Enter: 'bomb', NumpadEnter: 'bomb', Slash: 'ability', Numpad0: 'ability' },
 };
 
 export class Keyboard {
@@ -15,7 +15,7 @@ export class Keyboard {
   enabled = false;
   private keys: Record<string, Action> = {};
   private readonly directions = new Directions();
-  private bomb = false;
+  private readonly pressed = { bomb: false, ability: false };
 
   constructor() {
     this.setKeys('both');
@@ -24,7 +24,7 @@ export class Keyboard {
       if (action === undefined) return;
       event.preventDefault();
       if (event.repeat) return;
-      if (action === 'bomb') this.bomb = true;
+      if (typeof action === 'string') this.pressed[action] = true;
       else this.directions.press(action);
     });
     window.addEventListener('keyup', (event) => {
@@ -32,7 +32,7 @@ export class Keyboard {
       if (action === undefined) return;
       // Some browsers press the focused button only now, when the space bar comes up.
       if (this.enabled) event.preventDefault();
-      if (action !== 'bomb') this.directions.release(action);
+      if (typeof action !== 'string') this.directions.release(action);
     });
     // A key released in another window is never reported, so let go of everything.
     window.addEventListener('blur', () => this.clear());
@@ -44,15 +44,20 @@ export class Keyboard {
     this.clear();
   }
 
-  clear(): void {
-    this.directions.clear();
-    this.bomb = false;
+  /** What the key for the ability is called. */
+  get abilityKey(): string {
+    return this.keys.KeyE ? 'E' : '/';
   }
 
-  sample(): { dir: Dir; alt: Dir; bomb: boolean } {
-    const { bomb } = this;
-    this.bomb = false;
-    return { ...this.directions.sample(), bomb };
+  clear(): void {
+    this.directions.clear();
+    this.pressed.bomb = this.pressed.ability = false;
+  }
+
+  sample(): { dir: Dir; alt: Dir; bomb: boolean; ability: boolean } {
+    const { bomb, ability } = this.pressed;
+    this.pressed.bomb = this.pressed.ability = false;
+    return { ...this.directions.sample(), bomb, ability };
   }
 
   private actionFor(event: KeyboardEvent): Action | undefined {

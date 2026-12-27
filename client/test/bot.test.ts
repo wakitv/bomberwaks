@@ -74,7 +74,7 @@ describe('the forecast of all fires', () => {
 
 describe('the search for routes', () => {
   const pace = 1000 / DEFAULT_RULES.baseSpeed;
-  const walker = ({ col, row }: GridPos): Walker => ({ x: col, y: row, pace, immuneUntil: 0, care: 0 });
+  const walker = ({ col, row }: GridPos): Walker => ({ slot: 0, x: col, y: row, pace, immuneUntil: 0, care: 0 });
   const bomb = (col: number, row: number, range: number): BombState => ({
     id: 1,
     owner: 1,

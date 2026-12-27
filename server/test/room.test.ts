@@ -41,10 +41,14 @@ class TestRoom {
     });
   }
 
+  add(playerId: string, name: string): boolean {
+    return this.room.add(playerId, { name, character: 'tiger' }, this.now).ok;
+  }
+
   static full(overrides?: Partial<ServerConfig>, rules?: Partial<ServerConfig['rules']>): TestRoom {
     const test = new TestRoom(overrides, rules);
-    test.room.add('blue', 'Blue', test.now);
-    test.room.add('red', 'Red', test.now);
+    test.add('blue', 'Blue');
+    test.add('red', 'Red');
     return test;
   }
 
@@ -65,8 +69,8 @@ class TestRoom {
   }
 
   begin(): void {
-    for (const player of PLAYERS) this.room.setReady(player, true, this.now);
-    expect(this.room.start('blue', this.now)).toEqual({ ok: true, data: null });
+    for (const player of PLAYERS) expect(this.room.setReady(player, true, this.now)).toEqual({ ok: true, data: null });
+    expect(this.view.phase).toBe('countdown');
   }
 
   advance(ms: number): this {
@@ -78,7 +82,7 @@ class TestRoom {
         if (!member?.online || this.silent.has(member.playerId)) return;
         const bomb = this.bomb === slot;
         if (bomb) this.bomb = null;
-        this.room.input(member.playerId, { seq: this.seq, dir: Dir.None, alt: Dir.None, bomb }, this.now);
+        this.room.input(member.playerId, { seq: this.seq, dir: Dir.None, alt: Dir.None, bomb, ability: false }, this.now);
       });
       this.room.tick(this.now);
     }
@@ -97,19 +101,52 @@ describe('lobby', () => {
       ['Blue', 0, true],
       ['Red', 1, false],
     ]);
-    expect(room.add('third', 'Third', now)).toEqual({ ok: false, error: 'room-full' });
+    expect(room.add('third', { name: 'Third', character: 'cat' }, now)).toEqual({ ok: false, error: 'room-full' });
   });
 
-  it('starts only when both are ready and the host asks', () => {
+  it.each([[['blue', 'red']], [['red', 'blue']]])('starts by itself as soon as both are ready: %s', ([first, second]) => {
     const { room, now } = TestRoom.full();
-    expect(room.start('blue', now)).toEqual({ ok: false, error: 'not-everyone-ready' });
-    room.setReady('blue', true, now);
-    expect(room.start('blue', now)).toEqual({ ok: false, error: 'not-everyone-ready' });
+    expect(room.setReady('stranger', true, now)).toEqual({ ok: false, error: 'not-in-room' });
+    room.setReady(first!, true, now);
+    room.setReady(first!, true, now);
+    expect(room.view().phase).toBe('lobby');
+    // Whoever changes their mind in time is not dragged into a match.
+    room.setReady(first!, false, now);
+    room.setReady(second!, true, now);
+    expect(room.view().phase).toBe('lobby');
+    room.setReady(first!, true, now);
+    expect(room.view()).toMatchObject({ phase: 'countdown', countdownEndsAt: now + 4000 });
+    expect(room.setReady(first!, false, now)).toEqual({ ok: false, error: 'wrong-phase' });
+  });
+
+  it('does not start alone, nor with someone whose connection is lost', () => {
+    const alone = new TestRoom();
+    alone.add('blue', 'Blue');
+    alone.room.setReady('blue', true, alone.now);
+    expect(alone.view.phase).toBe('lobby');
+
+    const { room, now } = TestRoom.full();
     room.setReady('red', true, now);
-    expect(room.start('red', now)).toEqual({ ok: false, error: 'not-host' });
-    expect(room.start('stranger', now)).toEqual({ ok: false, error: 'not-in-room' });
-    expect(room.start('blue', now)).toEqual({ ok: true, data: null });
-    expect(room.start('blue', now)).toEqual({ ok: false, error: 'wrong-phase' });
+    room.connectionLost('red', now);
+    room.setReady('blue', true, now);
+    expect(room.view().phase).toBe('lobby');
+    // Coming back is not the same as being ready.
+    room.connectionRestored('red', now);
+    expect(room.view()).toMatchObject({ phase: 'lobby', members: [{ ready: true }, { ready: false }] });
+    room.setReady('red', true, now);
+    expect(room.view().phase).toBe('countdown');
+  });
+
+  it('shows a new name or character at once, but not in the middle of a match', () => {
+    const test = TestRoom.full();
+    test.room.setProfile('red', { name: 'Rex', character: 'dragon' });
+    expect(test.of<RoomView>('room:state').at(-1)!.members[1]).toMatchObject({ name: 'Rex', character: 'dragon' });
+    test.begin();
+    test.room.setProfile('red', { name: 'Max', character: 'robot' });
+    expect(test.room.matchState!.players.map(({ name, character }) => [name, character])).toEqual([
+      ['Blue', 'tiger'],
+      ['Rex', 'dragon'],
+    ]);
   });
 
   it('makes the remaining player the host when the host leaves', () => {
@@ -118,7 +155,7 @@ describe('lobby', () => {
     room.remove('blue', now);
     expect(room.view().members[0]).toMatchObject({ playerId: 'red', slot: 0, isHost: true, ready: false });
     expect(room.view().members[1]).toBeNull();
-    expect(room.add('third', 'Third', now).ok).toBe(true);
+    expect(room.add('third', { name: 'Third', character: 'cat' }, now).ok).toBe(true);
   });
 
   it('keeps a place for a while after a lost connection, then frees it', () => {
@@ -225,21 +262,68 @@ describe('lost connections during a match', () => {
     expect(test.results[0]).toMatchObject({ winner: null, reason: 'forfeit' });
   });
 
-  it('does not let anyone stall a match by disconnecting again and again', () => {
-    const test = TestRoom.playing({ reconnectGraceMs: 4000, reconnectBudgetMs: 6000, resumeMs: 100 });
-    test.room.connectionLost('red', test.now);
+  it('does not stand still for the same player again and again', () => {
+    const test = TestRoom.playing({ reconnectGraceMs: 4000, reconnectBudgetMs: 6000, resumeMs: 500 });
+    const lose = (): void => test.room.connectionLost('red', test.now);
+    const find = (): void => test.room.connectionRestored('red', test.now);
+    for (let i = 0; i < 2; i++) {
+      lose();
+      test.advance(2500);
+      expect(test.view.phase).toBe('paused');
+      find();
+      test.advance(600);
+      expect(test.view.phase).toBe('playing');
+    }
+    // Including the countdowns, that was all the waiting there is. From now on the match goes on,
+    // but a short gap is no reason to lose.
+    lose();
+    expect(test.view).toMatchObject({ phase: 'playing', pause: null, members: [{ online: true }, { online: false, graceMs: 4000 }] });
     test.advance(3000);
-    test.room.connectionRestored('red', test.now);
-    test.advance(500);
-    test.room.connectionLost('red', test.now);
-    test.advance(2000);
-    test.room.connectionRestored('red', test.now);
-    test.advance(500);
-    test.room.connectionLost('red', test.now);
-    test.advance(900);
+    find();
+    expect(test.view).toMatchObject({ phase: 'playing', members: [{ online: true }, { online: true }] });
+    lose();
+    test.advance(3900);
     expect(test.results).toHaveLength(0);
-    test.advance(300);
+    test.advance(200);
     expect(test.results[0]).toMatchObject({ winner: 0, reason: 'forfeit' });
+    expect(test.dropped).toEqual(['red']);
+  });
+
+  it('waits for the one player and not for the other, who has used up all the patience', () => {
+    const test = TestRoom.playing({ reconnectGraceMs: 4000, reconnectBudgetMs: 2000, resumeMs: 500 });
+    test.room.connectionLost('red', test.now);
+    test.advance(1800);
+    test.room.connectionRestored('red', test.now);
+    test.advance(600);
+    test.room.connectionLost('blue', test.now);
+    test.room.connectionLost('red', test.now);
+    expect(test.view.pause).toMatchObject({ waitingFor: [0] });
+    test.advance(1000);
+    test.room.connectionRestored('blue', test.now);
+    test.advance(600);
+    expect(test.view.phase).toBe('playing');
+    test.advance(2500);
+    expect(test.results[0]).toMatchObject({ winner: 0, reason: 'forfeit' });
+  });
+
+  it('tells how long everyone may stay away', () => {
+    const graces = (test: TestRoom): number[] => test.view.members.map((member) => member!.graceMs);
+    expect(graces(TestRoom.full({ lobbyGraceMs: 7000 }))).toEqual([7000, 7000]);
+    const test = TestRoom.playing({ reconnectGraceMs: 20_000, reconnectBudgetMs: 25_000, resumeMs: 1000 });
+    expect(graces(test)).toEqual([20_000, 20_000]);
+    test.room.connectionLost('red', test.now);
+    test.advance(10_000);
+    test.room.connectionRestored('red', test.now);
+    expect(graces(test)[0]).toBe(20_000);
+    expect(graces(test)[1]).toBeCloseTo(14_000, -2);
+  });
+
+  it('does not blame the players when the server itself was held up', () => {
+    const test = TestRoom.playing();
+    test.now += 5000;
+    test.room.tick(test.now);
+    test.advance(1000);
+    expect(test.view.phase).toBe('playing');
   });
 
   it('forfeits at once when a player leaves on purpose', () => {
@@ -266,8 +350,19 @@ describe('lost connections during a match', () => {
     test.advance(200);
     expect(test.view).toMatchObject({ phase: 'paused', pause: { waitingFor: [1] } });
     // The first input after the silence proves the player is back.
-    test.room.input('red', { seq: 10_000, dir: Dir.None, alt: Dir.None, bomb: false }, test.now);
+    test.room.input('red', { seq: 10_000, dir: Dir.None, alt: Dir.None, bomb: false, ability: false }, test.now);
     expect(test.view.pause).toMatchObject({ waitingFor: [], resumesAt: test.now + 3000 });
+  });
+
+  it('gives players time to hear that play goes on, before it expects a word from them', () => {
+    const test = TestRoom.full({ stallMs: 1200 });
+    for (const player of PLAYERS) test.silent.add(player);
+    test.begin();
+    test.advance(test.countdown + 1900);
+    expect(test.view.phase).toBe('playing');
+    test.silent.delete('blue');
+    test.advance(400);
+    expect(test.view).toMatchObject({ phase: 'paused', pause: { waitingFor: [1] } });
   });
 
   it('also covers the countdown before a match', () => {

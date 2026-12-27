@@ -1,4 +1,5 @@
 import { Dir } from '@bomberwaks/shared';
+import { AbilityButton } from '../ui/AbilityButton';
 import { h } from '../ui/dom';
 import { icon } from '../ui/icons';
 
@@ -6,7 +7,7 @@ import { icon } from '../ui/icons';
 const DEAD_ZONE = 12;
 const RADIUS = 46;
 
-/** A thumb stick and a bomb button for phones and tablets. */
+/** A thumb stick, a bomb button and a button for the ability, for phones and tablets. */
 export class TouchControls {
   readonly element: HTMLElement;
   enabled = false;
@@ -16,6 +17,7 @@ export class TouchControls {
   private readonly stick: HTMLElement;
   private readonly knob = h('i', { class: 'stick__knob' });
   private readonly button: HTMLElement;
+  readonly ability = new AbilityButton('touch__ability');
   private pointer: number | null = null;
   private origin = { x: 0, y: 0 };
   private dir: Dir = Dir.None;
@@ -27,7 +29,7 @@ export class TouchControls {
     this.stick = h('div', { class: 'stick' }, this.knob);
     this.zone = h('div', { class: 'touch__zone', attrs: { 'aria-hidden': 'true' } }, this.stick);
     this.button = h('button', { class: 'touch__bomb', type: 'button', attrs: { 'aria-label': 'Place a bomb' } }, icon('bomb'));
-    this.element = h('div', { class: 'touch', hidden: true }, this.zone, this.button);
+    this.element = h('div', { class: 'touch', hidden: true }, this.zone, this.button, this.ability.element);
 
     window.addEventListener('pointerdown', (event) => {
       if (event.pointerType === 'touch') this.active = true;
@@ -64,14 +66,16 @@ export class TouchControls {
     this.release();
     this.tapped = Dir.None;
     this.bomb = false;
+    this.ability.take();
   }
 
-  sample(): { dir: Dir; alt: Dir; bomb: boolean } {
+  sample(): { dir: Dir; alt: Dir; bomb: boolean; ability: boolean } {
     const { bomb } = this;
+    const ability = this.ability.take();
     const dir = this.dir !== Dir.None ? this.dir : this.tapped;
     this.bomb = false;
     this.tapped = Dir.None;
-    return this.enabled ? { dir, alt: this.alt, bomb } : { dir: Dir.None, alt: Dir.None, bomb: false };
+    return this.enabled ? { dir, alt: this.alt, bomb, ability } : { dir: Dir.None, alt: Dir.None, bomb: false, ability: false };
   }
 
   private move(clientX: number, clientY: number): void {

@@ -1,12 +1,14 @@
 import type { MatchResult, PlayerSlot, PlayerStats, RoomView, SeriesScore } from '@bomberwaks/shared';
 import type { Viewport } from '../game/Stage';
 import { freeAreaAround, h, setText, show } from './dom';
+import { icon } from './icons';
 
 export interface ResultActions {
   rematch(want: boolean): void;
   /** Back to the lobby, or to the choice of a bot. */
   lobby(): void;
   menu(): void;
+  leaderboard(): void;
 }
 
 const ROWS: [string, (stats: PlayerStats) => number][] = [
@@ -36,6 +38,7 @@ export class Results {
   private readonly card: HTMLElement;
   private readonly title = h('h2', { class: 'results__title' });
   private readonly reason = h('p', { class: 'results__reason' });
+  private readonly best = h('p', { class: 'results__best' }, 'New best score!');
   private readonly table = h('table', { class: 'scores' });
   private readonly series = h('p', { class: 'results__series' });
   private readonly hint = h('p', { class: 'results__hint', attrs: { role: 'status' } });
@@ -49,17 +52,23 @@ export class Results {
     this.card = h(
       'section',
       { class: 'results__card label' },
-      h('header', { class: 'results__head' }, this.title, this.reason),
-      this.table,
-      this.series,
+      h(
+        'header',
+        { class: 'results__head' },
+        h('div', { class: 'results__words' }, this.title, this.reason, this.best),
+        h('button', { class: 'btn btn--icon results__board', type: 'button', title: 'Leaderboard', attrs: { 'aria-label': 'Leaderboard' }, onclick: () => actions.leaderboard() }, icon('cup')),
+      ),
+      h('div', { class: 'results__body' }, this.table, this.series),
       this.hint,
       h('div', { class: 'results__actions' }, this.rematch, h('div', { class: 'pair' }, this.lobby, h('button', { class: 'btn btn--paper', type: 'button', onclick: () => actions.menu() }, 'Main menu'))),
     );
     this.element = h('main', { class: 'results screen' }, this.card);
   }
 
-  show(result: MatchResult, localSlot: PlayerSlot): void {
+  /** `isBest` says that whoever plays here has never scored as much in one match. */
+  show(result: MatchResult, localSlot: PlayerSlot, isBest: boolean): void {
     const { winner, players } = result;
+    show(this.best, isBest);
     this.card.dataset.winner = winner === null ? 'none' : String(winner);
     setText(this.title, winner === null ? 'Draw!' : winner === localSlot ? 'You win!' : `${players[winner].name} wins!`);
     setText(this.reason, explain(result));

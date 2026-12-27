@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RULES, Dir, POSITION_SCALE, TICK_RATE, seededRandom, type MatchResult } from '@bomberwaks/shared';
+import { DEFAULT_RULES, Dir, POSITION_SCALE, TICK_RATE, seededRandom, type MatchResult, type Profile } from '@bomberwaks/shared';
 import { MatchClient, type ControlSample } from '../src/multiplayer/MatchClient';
 import { SoloGame } from '../src/solo/SoloGame';
 
 const { countdownMs } = DEFAULT_RULES;
-const IDLE = [Dir.None, Dir.None, 0] as const;
+const IDLE = [Dir.None, Dir.None, 0, 0] as const;
+const ANA: Profile = { name: 'Ana', character: 'cat' };
 
 /** A solo match and the part of the page that shows it, frame by frame, as in App. */
 class Solo {
   now = 5000;
   isPaused = false;
-  readonly controls: ControlSample = { dir: Dir.None, alt: Dir.None, bomb: false };
-  readonly game = new SoloGame('easy', 'Ana', seededRandom(2));
+  readonly controls: ControlSample = { dir: Dir.None, alt: Dir.None, bomb: false, ability: false };
+  readonly game = new SoloGame('easy', ANA, seededRandom(2));
   client = this.begin();
 
   constructor(private readonly fps = 60) {}
@@ -22,6 +23,9 @@ class Solo {
       send: (input) => this.game.send(input),
       onEvent: () => undefined,
       onPredictedBomb: () => undefined,
+      onPredictedAbility: () => undefined,
+      onPredictedSmash: () => undefined,
+      onSmashRevoked: () => undefined,
     }));
   }
 
@@ -51,7 +55,7 @@ class Solo {
 
 describe('a solo match', () => {
   it('begins after the countdown, with the player in the first corner', () => {
-    const game = new SoloGame('hard', 'Ana');
+    const game = new SoloGame('hard', ANA);
     const match = game.begin(1000);
     expect(match.players.map(({ name }) => name)).toEqual(['Ana', 'Hard bot']);
     expect(match.motion[0].slice(0, 2)).toEqual([0, 10 * POSITION_SCALE]);

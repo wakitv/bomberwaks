@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { cleanName, parseInput, parseRoomCode } from '@bomberwaks/shared';
+import { CHARACTERS, cleanName, parseCharacter, parseInput, parseProfile, parseRoomCode } from '@bomberwaks/shared';
 import { loadConfig } from '../src/config';
 import { Matchmaking } from '../src/Matchmaking';
 import { KeyedRateLimiter, RateLimiter } from '../src/RateLimiter';
-import { SessionStore } from '../src/SessionStore';
+import { SessionStore, accountKey } from '../src/SessionStore';
 
 describe('configuration', () => {
   it('refuses to start in production without an allowed origin', () => {
@@ -14,7 +14,30 @@ describe('configuration', () => {
   it('reduces page addresses to their origin', () => {
     const { origins } = loadConfig({ CLIENT_ORIGIN: 'https://someone.github.io/bomberwaks/, http://localhost:5173' });
     expect(origins).toEqual(['https://someone.github.io', 'http://localhost:5173']);
-    expect(() => loadConfig({ CLIENT_ORIGIN: 'someone.github.io' })).toThrow(/not a web address/);
+    // Vercel shows addresses without https://, so they get copied that way.
+    expect(loadConfig({ CLIENT_ORIGIN: ' my-game.vercel.app/ ' }).origins).toEqual(['https://my-game.vercel.app']);
+    for (const nonsense of ['my-game', 'my game.vercel.app', 'file:///index.html', 'https://a.example,']) {
+      expect(() => loadConfig({ CLIENT_ORIGIN: nonsense })).toThrow(/not a web address/);
+    }
+  });
+
+  it('needs both values of the database, or none of them', () => {
+    const [url, token] = ['https://calm-cat-12345.upstash.io', 'AbCd123='];
+    expect(loadConfig({}).database).toBeNull();
+    // Some hosts insist on a value.
+    for (const nothing of ['', ' ', 'none', 'None']) expect(loadConfig({ UPSTASH_REDIS_REST_URL: nothing, UPSTASH_REDIS_REST_TOKEN: nothing }).database).toBeNull();
+    // However they were copied.
+    for (const [address, password] of [[url, token], [` "${url}" `, `"${token}"`], [`${url}/`, `'${token}'`], ['calm-cat-12345.upstash.io', token]]) {
+      expect(loadConfig({ UPSTASH_REDIS_REST_URL: address, UPSTASH_REDIS_REST_TOKEN: password }).database).toEqual({ url, token });
+    }
+    expect(() => loadConfig({ UPSTASH_REDIS_REST_URL: url })).toThrow(/UPSTASH_REDIS_REST_TOKEN is missing/);
+    expect(() => loadConfig({ UPSTASH_REDIS_REST_TOKEN: token })).toThrow(/UPSTASH_REDIS_REST_URL is missing/);
+    // The other address of a database has its password in it, so an error must not repeat it.
+    for (const wrong of ['redis://default:pa55word@calm-cat-12345.upstash.io:6379', 'http://calm-cat-12345.upstash.io', 'pa55word']) {
+      const load = (): unknown => loadConfig({ UPSTASH_REDIS_REST_URL: wrong, UPSTASH_REDIS_REST_TOKEN: token });
+      expect(load).toThrow(/not the REST address/);
+      expect(load).not.toThrow(/pa55word/);
+    }
   });
 
   it('explains bad values', () => {
@@ -44,7 +67,7 @@ describe('rate limiter', () => {
 describe('sessions', () => {
   it('opens only with the exact secret token', () => {
     const store = new SessionStore();
-    const { session, token } = store.create('Ana');
+    const { session, token } = store.create({ name: 'Ana' });
     expect(store.resume(token)).toBe(session);
     expect(store.resume(session.playerId)).toBeNull();
     expect(store.resume(token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A'))).toBeNull();
@@ -52,9 +75,25 @@ describe('sessions', () => {
     expect(JSON.stringify(store.find(session.playerId))).not.toContain(token);
   });
 
+  it('gives a name and a character to whoever brings none', () => {
+    const { session } = new SessionStore().create({});
+    expect(session.name).toMatch(/^Player \d{3}$/);
+    expect(CHARACTERS).toContain(session.character);
+    expect(new SessionStore().create({ name: 'Ana', character: 'rhino' }).session).toMatchObject({ name: 'Ana', character: 'rhino' });
+  });
+
+  it('turns the secret of an account into a key that does not reveal it', () => {
+    const secret = 'abcDEF_123-xyz';
+    const key = accountKey(secret);
+    expect(key).toMatch(/^[\w-]{43}$/);
+    expect(accountKey(secret)).toBe(key);
+    expect(accountKey(`${secret}0`)).not.toBe(key);
+    for (const junk of [null, undefined, 42, {}, [], '', 'too short', 'x'.repeat(65), 'with a space in it', '<script>alert(1)</script>']) expect(accountKey(junk)).toBeNull();
+  });
+
   it('forgets players who are long gone, unless they are in a room', () => {
     const store = new SessionStore();
-    const { token } = store.create('Ana', 0);
+    const { token } = store.create({ name: 'Ana' }, 0);
     const later = 60 * 60_000;
     store.sweep(() => true, later);
     expect(store.resume(token)).not.toBeNull();
@@ -82,8 +121,9 @@ describe('matchmaking', () => {
 
 describe('validation', () => {
   it('accepts only well-formed input', () => {
-    expect(parseInput([5, 1, 0, 1])).toEqual({ seq: 5, dir: 1, alt: 0, bomb: true });
-    const bad = [null, {}, [], [1, 2, 3], [0, 1, 0, 0], [1.5, 1, 0, 0], [1, 9, 0, 0], [1, 1, -1, 0], [1, 1, 0, 2], [1, 1, 0, true], ['1', 1, 0, 0], [Infinity, 1, 0, 0], [1, 1, 0, 0, 0]];
+    expect(parseInput([5, 1, 0, 1, 0])).toEqual({ seq: 5, dir: 1, alt: 0, bomb: true, ability: false });
+    expect(parseInput([6, 0, 0, 0, 1])).toEqual({ seq: 6, dir: 0, alt: 0, bomb: false, ability: true });
+    const bad = [null, {}, [], 'x', [1, 2, 3], [1, 1, 0, 0], [1, 1, 0, 0, 0, 0], [0, 1, 0, 0, 0], [1.5, 1, 0, 0, 0], [1, 9, 0, 0, 0], [1, 1, -1, 0, 0], [1, 1, 0, 2, 0], [1, 1, 0, true, 0], [1, 1, 0, 0, 2], [1, 1, 0, 0, true], ['1', 1, 0, 0, 0], [Infinity, 1, 0, 0, 0]];
     for (const value of bad) expect(parseInput(value)).toBeNull();
   });
 
@@ -93,5 +133,20 @@ describe('validation', () => {
     expect(cleanName({ toString: () => 'x' })).toBe('');
     expect(parseRoomCode(' abc-d2f ')).toBe('ABCD2F');
     for (const value of ['ABCDE', 'ABCDEFG', 'ABCDE0', 'ABCDEI', 123456, null]) expect(parseRoomCode(value)).toBeNull();
+  });
+
+  it('accepts only the ten characters', () => {
+    expect(CHARACTERS).toHaveLength(10);
+    for (const id of CHARACTERS) expect(parseCharacter(id)).toBe(id);
+    for (const value of ['Tiger', 'unicorn', '', 0, null, undefined, ['tiger'], { toString: () => 'tiger' }, '__proto__', 'length']) {
+      expect(parseCharacter(value)).toBeNull();
+    }
+  });
+
+  it('leaves out whatever makes no sense in a profile', () => {
+    expect(parseProfile({ name: ' Ana ', character: 'lion', wins: 99 })).toEqual({ name: 'Ana', character: 'lion' });
+    expect(parseProfile({ name: 7, character: 'lion' })).toEqual({ character: 'lion' });
+    expect(parseProfile({ name: 'Ana', character: 'wolf' })).toEqual({ name: 'Ana' });
+    for (const value of [null, undefined, 5, 'x', [], {}]) expect(parseProfile(value)).toEqual({});
   });
 });

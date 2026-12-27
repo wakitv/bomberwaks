@@ -1,4 +1,4 @@
-import { DEFAULT_RULES, type GameRules } from '@bomberwaks/shared';
+import { DEFAULT_RULES, withScheme, type GameRules } from '@bomberwaks/shared';
 
 export type ForfeitRule = 'opponent-wins' | 'draw';
 
@@ -12,17 +12,19 @@ export interface ServerConfig {
   maxConnectionsPerIp: number;
   /** How long a match waits for a player who lost connection. */
   reconnectGraceMs: number;
-  /** Total waiting time one player may use up in a match. */
+  /** How long a match waits for one player in total. After that, it goes on without waiting. */
   reconnectBudgetMs: number;
   /** How long a place in the lobby is kept for a player who lost connection. */
   lobbyGraceMs: number;
-  /** Silence after which a connected player counts as gone. */
+  /** Silence after which a connected player counts as gone. Until then, their player stands still and can be hurt. */
   stallMs: number;
   /** Countdown before play continues after a pause. */
   resumeMs: number;
   /** A lobby nobody touches for this long is closed. */
   roomIdleMs: number;
   forfeitRule: ForfeitRule;
+  /** The database of the leaderboard. Without one, the server forgets it when it stops. */
+  database: { url: string; token: string } | null;
   rules: GameRules;
 }
 
@@ -42,7 +44,7 @@ function parseOrigins(env: Env): string[] | '*' {
   const raw = env.CLIENT_ORIGIN?.trim();
   if (!raw) {
     if (env.NODE_ENV === 'production') {
-      throw new Error('CLIENT_ORIGIN is missing. Set it to the address of the game page, for example https://your-name.github.io');
+      throw new Error('CLIENT_ORIGIN is missing. Set it to the address of the game page, for example https://your-game.vercel.app');
     }
     return '*';
   }
@@ -50,13 +52,30 @@ function parseOrigins(env: Env): string[] | '*' {
     const text = entry.trim();
     try {
       // Only the origin counts, so a full page address works too.
-      const { origin } = new URL(text);
+      const { origin } = new URL(withScheme(text));
       if (origin !== 'null') return origin;
     } catch {
       // Reported below.
     }
-    throw new Error(`CLIENT_ORIGIN contains "${text}", which is not a web address such as https://your-name.github.io`);
+    throw new Error(`CLIENT_ORIGIN contains "${text}", which is not a web address such as https://your-game.vercel.app`);
   });
+}
+
+/** Upstash shows its values in quotes, which are easily copied along. "none" is for hosts that insist on a value. */
+const plain = (raw = ''): string => raw.trim().replace(/^(["'])(.*)\1$/, '$2').trim().replace(/^none$/i, '');
+
+function parseDatabase(env: Env): ServerConfig['database'] {
+  const [url, token] = [plain(env.UPSTASH_REDIS_REST_URL), plain(env.UPSTASH_REDIS_REST_TOKEN)];
+  if (!url && !token) return null;
+  if (!url || !token) throw new Error(`${url ? 'UPSTASH_REDIS_REST_TOKEN' : 'UPSTASH_REDIS_REST_URL'} is missing. The leaderboard needs both values of its database, or none of them`);
+  try {
+    const { protocol, hostname, origin } = new URL(withScheme(url));
+    if (protocol === 'https:' || (protocol === 'http:' && hostname === 'localhost')) return { url: origin, token };
+  } catch {
+    // Reported below.
+  }
+  // The value itself is not repeated, because other addresses of a database contain its password.
+  throw new Error('UPSTASH_REDIS_REST_URL is not the REST address of a database. That one looks like https://your-database.upstash.io');
 }
 
 export function loadConfig(env: Env): ServerConfig {
@@ -72,12 +91,14 @@ export function loadConfig(env: Env): ServerConfig {
     maxRooms: number(env, 'MAX_ROOMS', 500, 1, 100_000),
     maxConnectionsPerIp: number(env, 'MAX_CONNECTIONS_PER_IP', 24, 1, 10_000),
     reconnectGraceMs: graceMs,
-    reconnectBudgetMs: graceMs * 2,
+    // A few long interruptions, or many short ones.
+    reconnectBudgetMs: graceMs * 2 + 20_000,
     lobbyGraceMs: 20_000,
-    stallMs: 2500,
+    stallMs: 1200,
     resumeMs: 3000,
     roomIdleMs: number(env, 'ROOM_IDLE_MINUTES', 10, 1, 1440) * 60_000,
     forfeitRule,
+    database: parseDatabase(env),
     rules: {
       ...DEFAULT_RULES,
       matchMs: number(env, 'MATCH_SECONDS', DEFAULT_RULES.matchMs / 1000, 10, 3600) * 1000,

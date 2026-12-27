@@ -18,7 +18,8 @@ describe('disconnecting and reconnecting', () => {
     expect(host.snapshots.at(-1)!.tick).toBe(pausedAt);
 
     const back = await TestClient.connect(url, { token });
-    expect(back.session).toMatchObject({ playerId, token: null, name: 'Ben' });
+    expect(back.session).toMatchObject({ playerId, token: null });
+    expect(back.room!.members[1]).toMatchObject({ name: 'Ben', character: 'panda' });
     expect(back.match!.tick).toBe(pausedAt);
     expect(back.match!.bombs).toEqual([host.of('bomb-placed')[0]!.bomb]);
     await until('play to go on', () => host.room!.phase === 'playing' && back.snapshots.length > 0);
@@ -53,6 +54,18 @@ describe('disconnecting and reconnecting', () => {
     expect(guest.room!.members[0]).toMatchObject({ name: 'Ben', isHost: true });
     const late = await TestClient.connect(url, { token });
     expect(late.session!.room).toBeNull();
+  });
+
+  it('takes over what a player changed while there was no connection', async () => {
+    const { url } = await startServer();
+    const [host, guest] = await openRoom(url);
+    guest.socket.disconnect();
+    await until('the lost connection', () => !host.room!.members[1]!.online);
+    const { token } = guest.session!;
+    const back = await TestClient.connect(url, { token, name: 'Benny', character: 'gorilla' });
+    expect(back.room!.members[1]).toMatchObject({ name: 'Benny', character: 'gorilla', online: true });
+    await until('the change', () => host.room!.members[1]!.online);
+    expect(host.room!.members[1]).toMatchObject({ name: 'Benny', character: 'gorilla' });
   });
 
   it('moves a session to the newest connection', async () => {

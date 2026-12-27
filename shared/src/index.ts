@@ -1,3 +1,6 @@
+export * from './abilities';
+export * from './address';
+export * from './characters';
 export * from './constants';
 export * from './grid';
 export * from './movement';

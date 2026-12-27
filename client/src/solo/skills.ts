@@ -25,6 +25,8 @@ export interface Skill {
   error: number;
   /** How often it places a bomb without looking for a way out first, from 0 to 1. */
   careless: number;
+  /** How often it thinks of its ability when that would be a good idea, from 0 to 1. */
+  wit: number;
 }
 
 export const SKILLS: Readonly<Record<Level, Skill>> = {
@@ -39,6 +41,7 @@ export const SKILLS: Readonly<Record<Level, Skill>> = {
     avoidsTraps: false,
     error: 0.5,
     careless: 0.05,
+    wit: 0.12,
   },
   normal: {
     thinkMs: 230,
@@ -51,6 +54,7 @@ export const SKILLS: Readonly<Record<Level, Skill>> = {
     avoidsTraps: false,
     error: 0.25,
     careless: 0.01,
+    wit: 0.5,
   },
   hard: {
     thinkMs: 100,
@@ -63,5 +67,6 @@ export const SKILLS: Readonly<Record<Level, Skill>> = {
     avoidsTraps: true,
     error: 0.06,
     careless: 0,
+    wit: 1,
   },
 };

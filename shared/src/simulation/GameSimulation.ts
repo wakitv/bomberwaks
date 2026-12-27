@@ -3,6 +3,7 @@ import type { InputCommand } from '../movement';
 import type { GameEvent, Snapshot } from '../protocol';
 import type { GameRules } from '../rules';
 import type { MapData, MatchEndReason, MatchPlayerInfo, MatchResult, MatchState, Pair, PlayerSlot, PlayerStats } from '../types';
+import { AbilitySystem } from './AbilitySystem';
 import { BombSystem } from './BombSystem';
 import { CollisionSystem } from './CollisionSystem';
 import { PlayerSystem, createPlayer } from './PlayerSystem';
@@ -53,11 +54,12 @@ export class GameSimulation {
     this.collision = new CollisionSystem(arena.map.cells);
     this.bombs = new BombSystem(rules, this.collision);
     this.entities = [
-      createPlayer(0, arena.map.spawns[0], rules),
-      createPlayer(1, arena.map.spawns[1], rules),
+      createPlayer(0, players[0].character, arena.map.spawns[0], rules),
+      createPlayer(1, players[1].character, arena.map.spawns[1], rules),
     ];
-    this.players = new PlayerSystem(this.entities, rules, this.collision, this.bombs);
     this.powerUps = new PowerUpSystem(rules, this.collision, new Map(arena.drops), arena.map.pads, random);
+    const abilities = new AbilitySystem(this.entities, rules, this.collision, this.bombs, this.powerUps, (index, by) => this.breakCrate(index, by));
+    this.players = new PlayerSystem(this.entities, rules, this.collision, this.bombs, abilities);
   }
 
   /** Milliseconds played. Stands still while the match is paused. */
@@ -121,15 +123,17 @@ export class GameSimulation {
     const detonation = this.bombs.detonateDue(clock, this.entities);
     if (!detonation) return;
     const { blasts, crates } = detonation;
-    for (const [index, blast] of crates) {
-      const owner = this.entities[blast.owner];
-      owner.stats.crates++;
-      owner.stats.score += CRATE_SCORE;
-      owner.statsChanged = true;
-      this.powerUps.crateDestroyed(index, this.map.cols);
-    }
+    for (const [index, blast] of crates) this.breakCrate(index, this.entities[blast.owner]);
     this.events.push({ type: 'explosion', blasts, crates: [...crates.keys()] });
     this.powerUps.burn(blasts, clock, this.events);
+  }
+
+  private breakCrate(index: number, by: PlayerEntity): void {
+    this.collision.removeCrate(index);
+    this.powerUps.crateDestroyed(index, this.map.cols);
+    by.stats.crates++;
+    by.stats.score += CRATE_SCORE;
+    by.statsChanged = true;
   }
 
   private checkForEnd(clock: number): void {

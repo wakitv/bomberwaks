@@ -26,6 +26,14 @@ services:
         value: production
       - key: TRUST_PROXY
         value: "true"
-      # Render asks for this one: the address of the game page, such as https://your-name.github.io
+      # Render asks for these three when it creates the service. Afterwards they can only be
+      # changed in its dashboard, under Environment.
+      # The address of the game page, such as https://your-game.vercel.app
       - key: CLIENT_ORIGIN
+        sync: false
+      # The database of the leaderboard, from Upstash. With "none" for both, the leaderboard
+      # starts over whenever the server does.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
         sync: false

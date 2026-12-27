@@ -1,17 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_RULES,
   Dir,
   TICK_RATE,
   cleanName,
+  createBody,
   occupiedCell,
   parseInput,
   parseRoomCode,
   stepBody,
+  type Actor,
   type MotionBody,
   type MotionWorld,
 } from '../src';
 
-const SPEED = 3.6;
+const SPEED = DEFAULT_RULES.baseSpeed;
 
 /** # is solid, b is a bomb. Everything outside the picture is solid. */
 function world(picture: string[]): MotionWorld {
@@ -19,12 +22,22 @@ function world(picture: string[]): MotionWorld {
   return { isSolid: (c, r) => at(c, r) === '#', hasBomb: (c, r) => at(c, r) === 'b' };
 }
 
-const body = (x: number, y: number): MotionBody => ({ x, y, facing: Dir.Down, moving: false, bombBuffer: 0 });
+const body = (x: number, y: number): MotionBody => ({ ...createBody({ col: 0, row: 0 }, Dir.Down, DEFAULT_RULES), x, y });
+
+const actor = (w: MotionWorld, more: Partial<Actor> = {}): Actor => ({
+  character: 'cat',
+  speedLevel: 0,
+  rules: DEFAULT_RULES,
+  world: w,
+  placeBomb: () => false,
+  useAbility: () => false,
+  endAbility: () => undefined,
+  smash: () => false,
+  ...more,
+});
 
 function walk(b: MotionBody, w: MotionWorld, dir: Dir, ticks: number, alt: Dir = Dir.None): MotionBody {
-  for (let i = 0; i < ticks; i++) {
-    stepBody(b, { seq: i + 1, dir, alt, bomb: false }, SPEED, 1 / TICK_RATE, w, () => false);
-  }
+  for (let i = 0; i < ticks; i++) stepBody(b, { seq: i + 1, dir, alt, bomb: false, ability: false }, actor(w));
   return b;
 }
 
@@ -73,9 +86,9 @@ describe('movement', () => {
     let seed = 7;
     const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     for (let i = 0; i < 20_000; i++) {
-      const command = { seq: i, dir: next(5) as Dir, alt: next(5) as Dir, bomb: false };
+      const command = { seq: i, dir: next(5) as Dir, alt: next(5) as Dir, bomb: false, ability: false };
       const repeat = 1 + next(6);
-      for (let j = 0; j < repeat; j++) stepBody(b, command, 5.5, 1 / TICK_RATE, w, () => false);
+      for (let j = 0; j < repeat; j++) stepBody(b, command, actor(w, { speedLevel: 4 }));
       expect(Number.isInteger(b.x) || Number.isInteger(b.y)).toBe(true);
       for (const col of [Math.floor(b.x), Math.ceil(b.x)]) {
         for (const row of [Math.floor(b.y), Math.ceil(b.y)]) expect(w.isSolid(col, row)).toBe(false);
@@ -83,16 +96,15 @@ describe('movement', () => {
     }
   });
 
-  it('remembers an early bomb press for a moment, then forgets it', () => {
-    const w = world(['....']);
+  it.each(['bomb', 'ability'] as const)('remembers an early press for a moment, then forgets it (%s)', (button) => {
     const press = (allowAfter: number) => {
-      const b = body(0, 0);
+      const b = { ...body(0, 0), cooldown: 0 };
       let tries = 0;
-      for (let i = 0; i < 12; i++) {
-        const command = { seq: i, dir: Dir.None, alt: Dir.None, bomb: i === 0 };
-        if (stepBody(b, command, SPEED, 1 / TICK_RATE, w, () => ++tries > allowAfter)) return true;
-      }
-      return false;
+      let done = false;
+      const attempt = () => (done ||= ++tries > allowAfter);
+      const who = actor(world(['....']), button === 'bomb' ? { placeBomb: attempt } : { useAbility: attempt });
+      for (let i = 0; i < 12; i++) stepBody(b, { seq: i, dir: Dir.None, alt: Dir.None, bomb: false, ability: false, [button]: i === 0 }, who);
+      return done;
     };
     expect(press(3)).toBe(true);
     expect(press(8)).toBe(false);
@@ -101,8 +113,8 @@ describe('movement', () => {
 
 describe('validation', () => {
   it('accepts well-formed inputs only', () => {
-    expect(parseInput([1, Dir.Up, Dir.None, 1])).toEqual({ seq: 1, dir: Dir.Up, alt: Dir.None, bomb: true });
-    const bad: unknown[] = [null, {}, [], [1, 1, 1], [0, 1, 0, 0], [1.5, 1, 0, 0], [1, 9, 0, 0], [1, 1, 0, true], ['1', 1, 0, 0], [1, 1, 0, 0, 5]];
+    expect(parseInput([1, Dir.Up, Dir.None, 1, 0])).toEqual({ seq: 1, dir: Dir.Up, alt: Dir.None, bomb: true, ability: false });
+    const bad: unknown[] = [null, {}, [], [1, 1, 1, 1], [0, 1, 0, 0, 0], [1.5, 1, 0, 0, 0], [1, 9, 0, 0, 0], [1, 1, 0, true, 0], [1, 1, 0, 0, 2], ['1', 1, 0, 0, 0], [1, 1, 0, 0, 0, 5]];
     for (const value of bad) expect(parseInput(value)).toBeNull();
   });
 

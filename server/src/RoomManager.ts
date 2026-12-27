@@ -4,6 +4,7 @@ import {
   ROOM_CODE_LENGTH,
   type InputCommand,
   type MatchResult,
+  type Pair,
   type Reply,
   type RoomClosedReason,
   type RoomView,
@@ -11,7 +12,7 @@ import {
 import { GameRoom } from './GameRoom';
 import type { ServerConfig } from './config';
 import { log } from './logger';
-import { fail, type RoomChannel } from './types';
+import { fail, type Guest, type RoomChannel } from './types';
 
 export interface RoomManagerHooks {
   /** Opens a private line to everyone in a room. */
@@ -19,7 +20,7 @@ export interface RoomManagerHooks {
   /** A player is no longer in a room, whatever the reason. */
   onLeft(playerId: string, code: string): void;
   onClosed(playerIds: string[], code: string, reason: RoomClosedReason): void;
-  onMatchEnd(result: MatchResult): void;
+  onMatchEnd(result: MatchResult, accounts: Pair<string | null>): void;
 }
 
 /** Creates and closes rooms, and knows which player is in which room. */
@@ -44,7 +45,7 @@ export class RoomManager {
     return this.roomByPlayer.get(playerId);
   }
 
-  create(playerId: string, name: string, kind: RoomView['kind'], now = Date.now()): Reply<RoomView> {
+  create(playerId: string, guest: Guest, kind: RoomView['kind'], now = Date.now()): Reply<RoomView> {
     if (this.roomByPlayer.has(playerId)) return fail('already-in-room');
     if (this.isFull) return fail('server-full');
     const code = this.newCode();
@@ -54,23 +55,23 @@ export class RoomManager {
       config: this.config,
       channel: this.hooks.channel(code),
       now,
-      onMatchEnd: (result) => {
+      onMatchEnd: (result, accounts) => {
         log.info('match ended', { room: code, reason: result.reason, winner: result.winner, seconds: Math.round(result.durationMs / 1000) });
-        this.hooks.onMatchEnd(result);
+        this.hooks.onMatchEnd(result, accounts);
       },
       onDropped: (id) => this.forget(id, room),
     });
     this.rooms.set(code, room);
     this.roomByPlayer.set(playerId, room);
     log.info('room opened', { room: code, kind });
-    return room.add(playerId, name, now);
+    return room.add(playerId, guest, now);
   }
 
-  join(playerId: string, name: string, code: string, now = Date.now()): Reply<RoomView> {
+  join(playerId: string, guest: Guest, code: string, now = Date.now()): Reply<RoomView> {
     if (this.roomByPlayer.has(playerId)) return fail('already-in-room');
     const room = this.rooms.get(code);
     if (!room) return fail('room-not-found');
-    const reply = room.add(playerId, name, now);
+    const reply = room.add(playerId, guest, now);
     if (reply.ok) this.roomByPlayer.set(playerId, room);
     return reply;
   }

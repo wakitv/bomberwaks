@@ -1,10 +1,12 @@
 import {
+  CHARACTERS,
   DEFAULT_RULES,
   GameSimulation,
   generateArena,
   type InputWire,
   type MatchResult,
   type MatchState,
+  type Profile,
   type RandomSource,
   type SeriesScore,
   type Snapshot,
@@ -33,12 +35,17 @@ export class SoloGame {
   private bot: Bot | null = null;
   private inputs: InputWire[] = [];
   private arena: string | undefined;
+  private readonly opponent: Profile;
 
   constructor(
     private readonly level: Level,
-    private readonly playerName: string,
+    private readonly player: Profile,
     private readonly random: RandomSource = Math.random,
-  ) {}
+  ) {
+    // Never the player's own character, so that nobody has to look twice.
+    const others = CHARACTERS.filter((id) => id !== player.character);
+    this.opponent = { name: BOT_NAMES[level], character: others[Math.floor(random() * others.length)]! };
+  }
 
   /** Sets up a new match, in another arena than the last one. */
   begin(now: number): MatchState {
@@ -46,10 +53,10 @@ export class SoloGame {
     const arena = generateArena(random, this.arena);
     this.arena = arena.map.id;
     this.simulation = new GameSimulation({
-      matchId: `solo-${now}`,
+      matchId: `solo-${Date.now()}`,
       players: [
-        { playerId: 'you', name: this.playerName },
-        { playerId: 'bot', name: BOT_NAMES[this.level] },
+        { playerId: 'you', name: this.player.name, character: this.player.character },
+        { playerId: 'bot', ...this.opponent },
       ],
       rules: DEFAULT_RULES,
       arena,
@@ -88,10 +95,10 @@ export class SoloGame {
     const snapshots: Snapshot[] = [];
     const { simulation, bot, inputs } = this;
     this.inputs = [];
-    for (const [seq, dir, alt, bomb] of inputs) {
+    for (const [seq, dir, alt, bomb, ability] of inputs) {
       if (!simulation || !bot || simulation.result) break;
       const view = simulation.state();
-      simulation.enqueueInput(0, { seq, dir, alt, bomb: bomb === 1 });
+      simulation.enqueueInput(0, { seq, dir, alt, bomb: bomb === 1, ability: ability === 1 });
       simulation.enqueueInput(1, { seq: view.tick + 1, ...bot.act(view) });
       snapshots.push(simulation.step());
     }

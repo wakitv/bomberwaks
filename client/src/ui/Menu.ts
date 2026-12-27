@@ -1,10 +1,14 @@
 import { MAX_NAME_LENGTH, ROOM_CODE_LENGTH, parseRoomCode } from '@bomberwaks/shared';
+import type { Account } from '../accounts';
+import type { PaintPortrait } from '../game/Portraits';
 import type { Connection } from '../multiplayer/Connection';
 import { choice } from './controls';
 import { Dialog } from './Dialog';
 import { freeAreaAround, h, setText, show } from './dom';
+import { points } from './Leaderboard';
 import { logo } from './Logo';
 import { REFUSALS } from './messages';
+import { portraitCanvas } from './portrait';
 
 export interface MenuActions {
   quickMatch(): void;
@@ -12,33 +16,50 @@ export interface MenuActions {
   createRoom(): void;
   /** Resolves to a message if the room cannot be joined. */
   joinRoom(code: string): Promise<string | null>;
+  /** Someone has typed a name. */
   rename(name: string): void;
+  chooseCharacter(): void;
   solo(): void;
+  leaderboard(): void;
   howToPlay(): void;
   settings(): void;
 }
 
-/** A name field. The menu and the "play online" window each have one. */
-class NameField {
-  readonly input: HTMLInputElement;
+/** Who is playing: a face and a name. The menu and the "play online" window each have one. */
+class ProfileField {
   readonly element: HTMLElement;
+  private readonly input: HTMLInputElement;
+  private readonly face = portraitCanvas();
+  private readonly best = h('span', { class: 'me__best' });
 
-  constructor(onChange: (name: string) => void) {
+  constructor(
+    onRename: (name: string) => void,
+    onFace: () => void,
+    private readonly paint: PaintPortrait,
+  ) {
     this.input = h('input', {
       class: 'field__input',
       maxLength: MAX_NAME_LENGTH,
       spellcheck: false,
       attrs: { autocomplete: 'nickname' },
-      onchange: () => onChange(this.input.value),
+      onchange: () => onRename(this.input.value),
       onkeydown: (event: KeyboardEvent) => {
         if (event.key === 'Enter') this.input.blur();
       },
     });
-    this.element = h('label', { class: 'field' }, h('span', { class: 'field__label' }, 'Your name'), this.input);
+    this.element = h(
+      'div',
+      { class: 'me' },
+      h('button', { class: 'me__face', type: 'button', title: 'Change character', attrs: { 'aria-label': 'Change character' }, onclick: onFace }, this.face, h('span', { class: 'me__change' }, 'Change')),
+      h('label', { class: 'me__name' }, h('span', { class: 'me__label' }, 'Your name'), this.best, this.input),
+    );
   }
 
-  set(name: string): void {
+  set({ name, character, best }: Account): void {
     if (document.activeElement !== this.input) this.input.value = name;
+    this.paint(this.face, character, 0);
+    show(this.best, best > 0);
+    setText(this.best, `Best score ${points(best)}`);
   }
 }
 
@@ -98,17 +119,17 @@ export class JoinDialog extends Dialog {
 
 /** The way in for new players: a name, and three ways to find an opponent. */
 class PlayDialog extends Dialog {
-  readonly name: NameField;
+  readonly profile: ProfileField;
 
-  constructor(actions: MenuActions, join: () => void) {
+  constructor(actions: MenuActions, join: () => void, paint: PaintPortrait) {
     super('Play online', 'dialog--play');
-    this.name = new NameField((name) => actions.rename(name));
     const then = (run: () => void) => () => {
       this.close();
       run();
     };
+    this.profile = new ProfileField((name) => actions.rename(name), then(() => actions.chooseCharacter()), paint);
     this.body.append(
-      this.name.element,
+      this.profile.element,
       h(
         'div',
         { class: 'choices' },
@@ -125,7 +146,7 @@ export class Menu {
   readonly element: HTMLElement;
   readonly join: JoinDialog;
   private readonly play: PlayDialog;
-  private readonly name: NameField;
+  private readonly profile: ProfileField;
   private readonly status = h('p', { class: 'menu__status', attrs: { role: 'status' } });
   private readonly statusText = h('span');
   private readonly buttons: HTMLButtonElement[];
@@ -133,10 +154,10 @@ export class Menu {
   private readonly searchTime = h('p', { class: 'search__time' });
   private searchStartedAt = 0;
 
-  constructor(actions: MenuActions) {
+  constructor(actions: MenuActions, paint: PaintPortrait) {
     this.join = new JoinDialog(actions);
-    this.play = new PlayDialog(actions, () => this.join.openWith());
-    this.name = new NameField((name) => actions.rename(name));
+    this.play = new PlayDialog(actions, () => this.join.openWith(), paint);
+    this.profile = new ProfileField((name) => actions.rename(name), () => actions.chooseCharacter(), paint);
 
     const button = (text: string, tone: string, run: () => void) => h('button', { class: `btn ${tone}`, type: 'button', onclick: run }, text);
     const online = [
@@ -158,11 +179,11 @@ export class Menu {
         h(
           'div',
           { class: 'menu__actions' },
-          this.name.element,
+          this.profile.element,
           online[0]!,
           h('div', { class: 'pair' }, online[1]!, online[2]!),
           online[3]!,
-          button('Solo vs bot', 'btn--gold btn--wide', () => actions.solo()),
+          h('div', { class: 'pair' }, button('Solo vs bot', 'btn--gold', () => actions.solo()), button('Leaderboard', 'btn--gold', () => actions.leaderboard())),
           h(
             'div',
             { class: 'pair' },
@@ -212,20 +233,22 @@ export class Menu {
     return freeAreaAround(this.element.firstElementChild!, width, height);
   }
 
+  setAccount(account: Account): void {
+    this.profile.set(account);
+    this.play.profile.set(account);
+  }
+
   update(connection: Connection): void {
     const { state, playersOnline } = connection;
     const online = state === 'online';
+    const isTrying = navigator.onLine ? 'Connection lost. Trying again.' : 'No internet. You can still play against a bot.';
     for (const button of this.buttons) if (button.disabled === online) button.disabled = !online;
-    if (online) {
-      this.name.set(connection.name);
-      this.play.name.set(connection.name);
-    }
     this.status.dataset.state = online ? 'online' : state === 'refused' || state === 'unconfigured' ? 'error' : 'busy';
     const text = {
-      connecting: 'Connecting to the server',
-      waking: 'Waking up the server. This can take a minute.',
+      connecting: navigator.onLine ? 'Connecting to the server' : isTrying,
+      waking: navigator.onLine ? 'Waking up the server. This can take a minute.' : isTrying,
       online: playersOnline > 1 ? `Connected. ${playersOnline} players online.` : 'Connected. You are the first one here.',
-      reconnecting: 'Connection lost. Trying again.',
+      reconnecting: isTrying,
       replaced: 'You opened the game in another tab.',
       refused: connection.refusal ? (REFUSALS[connection.refusal] ?? 'The server refused the connection.') : '',
       unconfigured: 'This copy of the game has no server address yet. See the README.',

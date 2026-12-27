@@ -2,21 +2,22 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import {
   PROTOCOL_VERSION,
-  cleanName,
   parseInput,
+  parseProfile,
   parseRoomCode,
   type ClientToServerEvents,
   type ConnectRefusal,
+  type Profile,
   type Reply,
   type ServerToClientEvents,
 } from '@bomberwaks/shared';
 import type { ServerConfig } from './config';
 import { log } from './logger';
 import { Matchmaking } from './Matchmaking';
-import type { MatchStore } from './MatchStore';
+import type { Ranking } from './Ranking';
 import { KeyedRateLimiter, RateLimiter } from './RateLimiter';
 import { RoomManager } from './RoomManager';
-import { SessionStore, type Session } from './SessionStore';
+import { SessionStore, accountKey, type Session } from './SessionStore';
 import { TickLoop } from './TickLoop';
 import { fail, ok, type ClientEventName, type RoomChannel } from './types';
 
@@ -50,7 +51,7 @@ export class SocketServer {
   constructor(
     http: HttpServer,
     private readonly config: ServerConfig,
-    store: MatchStore,
+    private readonly ranking: Ranking,
   ) {
     this.io = new Server(http, {
       cors: { origin: config.origins },
@@ -72,9 +73,7 @@ export class SocketServer {
           socket?.leave(channelName(code));
         }
       },
-      onMatchEnd: (result) => {
-        void Promise.resolve(store.record(result)).catch((error: unknown) => log.error('could not store a result', error));
-      },
+      onMatchEnd: (result, accounts) => ranking.record(result, accounts),
     });
     this.matchmaking = new Matchmaking((first, second) => this.pair(first, second));
 
@@ -142,8 +141,11 @@ export class SocketServer {
     this.connections.set(ip, (this.connections.get(ip) ?? 0) + 1);
 
     const auth = socket.handshake.auth as Record<string, unknown>;
+    const profile = parseProfile(auth);
     const known = this.sessions.resume(auth.token);
-    const { session, token } = known ? { session: known, token: null } : this.sessions.create(auth.name);
+    const { session, token } = known ? { session: known, token: null } : this.sessions.create(profile);
+    // The player may have changed something while there was no connection.
+    this.identify(session, profile, auth.account);
     socket.data.session = session;
     const { playerId } = session;
 
@@ -158,10 +160,10 @@ export class SocketServer {
     this.matchmaking.leave(playerId);
     const room = this.rooms.roomOf(playerId);
     // Before this socket joins the channel, so its first message is the welcome.
+    room?.setProfile(playerId, session);
     room?.connectionRestored(playerId, Date.now());
     socket.emit('session:ready', {
       playerId,
-      name: session.name,
       token,
       serverTime: Date.now(),
       playersOnline: this.sessions.online,
@@ -173,6 +175,12 @@ export class SocketServer {
 
     socket.on('disconnect', () => this.goodbye(socket));
     this.listen(socket);
+  }
+
+  /** Remembers what a page says about who is playing. */
+  private identify(session: Session, profile: Partial<Profile>, account: unknown): void {
+    Object.assign(session, profile, { account: accountKey(account) });
+    this.ranking.rename(session.account, session.name);
   }
 
   private goodbye(socket: GameSocket): void {
@@ -195,19 +203,20 @@ export class SocketServer {
     const { playerId } = session;
     const actions = new RateLimiter(16, 4);
     const pings = new RateLimiter(6, 2);
+    const looks = new RateLimiter(6, 0.5);
     // 30 a second is normal. The rest allows for bursts after a slow moment.
     const inputs = new RateLimiter(90, 40);
     let flood = 0;
 
-    this.handle(socket, 'profile:rename', actions, (payload) => {
-      const name = cleanName((payload as { name?: unknown } | null)?.name);
-      if (!name) return fail('bad-request');
-      session.name = name;
-      this.rooms.roomOf(playerId)?.rename(playerId, name);
-      return ok({ name });
+    this.handle(socket, 'profile:update', actions, (payload) => {
+      const profile = parseProfile(payload);
+      if (!profile.name || !profile.character) return fail('bad-request');
+      this.identify(session, profile, (payload as { account?: unknown }).account);
+      this.rooms.roomOf(playerId)?.setProfile(playerId, session);
+      return ok(null);
     });
     this.handle(socket, 'room:create', actions, () => {
-      const reply = this.rooms.create(playerId, session.name, 'private');
+      const reply = this.rooms.create(playerId, session, 'private');
       if (reply.ok) this.enter(socket, reply.data.code);
       return reply;
     });
@@ -216,7 +225,7 @@ export class SocketServer {
       const code = parseRoomCode((payload as { code?: unknown } | null)?.code);
       // An impossible code gets the same answer as an unused one.
       if (!code) return fail('room-not-found');
-      const reply = this.rooms.join(playerId, session.name, code);
+      const reply = this.rooms.join(playerId, session, code);
       if (reply.ok) this.enter(socket, code);
       return reply;
     });
@@ -231,13 +240,13 @@ export class SocketServer {
       if (typeof ready !== 'boolean') return fail('bad-request');
       return this.rooms.roomOf(playerId)?.setReady(playerId, ready, Date.now()) ?? fail('not-in-room');
     });
-    this.handle(socket, 'room:start', actions, () => this.rooms.roomOf(playerId)?.start(playerId, Date.now()) ?? fail('not-in-room'));
     this.handle(socket, 'room:return', actions, () => this.rooms.roomOf(playerId)?.returnToLobby(playerId, Date.now()) ?? fail('not-in-room'));
     this.handle(socket, 'match:rematch', actions, (payload) => {
       const want = (payload as { want?: unknown } | null)?.want;
       if (typeof want !== 'boolean') return fail('bad-request');
       return this.rooms.roomOf(playerId)?.rematch(playerId, want, Date.now()) ?? fail('not-in-room');
     });
+    this.handle(socket, 'ranking:get', looks, () => ok(this.ranking.view(session.account)));
     this.handle(socket, 'queue:join', actions, () => {
       if (this.rooms.roomOf(playerId)) return fail('already-in-room');
       if (this.rooms.isFull) return fail('server-full');
@@ -296,14 +305,14 @@ export class SocketServer {
     const players = [first, second].map((playerId) => ({ session: this.sessions.find(playerId), socket: this.socketOf(playerId) }));
     const [host, guest] = players;
     if (!host?.session || !host.socket || !guest?.session || !guest.socket) return;
-    const room = this.rooms.create(first, host.session.name, 'quick');
+    const room = this.rooms.create(first, host.session, 'quick');
     if (!room.ok) {
       for (const { socket } of players) socket!.emit('room:closed', { reason: 'server-full' });
       return;
     }
     this.enter(host.socket, room.data.code);
     this.enter(guest.socket, room.data.code);
-    this.rooms.join(second, guest.session.name, room.data.code);
+    this.rooms.join(second, guest.session, room.data.code);
   }
 
   private socketOf(playerId: string): GameSocket | undefined {

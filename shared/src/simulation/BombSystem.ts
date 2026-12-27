@@ -1,22 +1,26 @@
+import { breathOf, type Breath } from '../abilities';
 import { blastCells, cellIndex } from '../grid';
+import { occupiedCell } from '../movement';
 import type { GameRules } from '../rules';
 import type { BlastState, BombState, GridPos } from '../types';
 import type { CollisionSystem } from './CollisionSystem';
 import { chainReaction } from './explosions';
-import type { BombPlacer, PlayerEntity } from './types';
+import type { PlayerEntity } from './types';
 
 export interface Detonation {
   /** One blast per bomb, in the order the chain reaction reached them. */
   blasts: BlastState[];
-  /** Crates destroyed, by cell index, with the blast that reached each one first. */
+  /** Crates that are hit, by cell index, with the blast that reached each one first. */
   crates: Map<number, BlastState>;
 }
 
 /** Places bombs, runs their fuses, and works out explosions. */
-export class BombSystem implements BombPlacer {
+export class BombSystem {
   private readonly bombs = new Map<number, BombState>();
   private readonly byCell = new Map<number, BombState>();
   private burning: BlastState[] = [];
+  /** Fire that comes out of a dragon during this tick. */
+  private breaths: (Breath & { id: number })[] = [];
   private nextId = 1;
 
   constructor(
@@ -32,16 +36,15 @@ export class BombSystem implements BombPlacer {
     return [...this.burning];
   }
 
-  canPlace(player: PlayerEntity, cell: GridPos): boolean {
-    return (
-      player.stats.alive &&
-      player.stats.activeBombs < player.stats.maxBombs &&
-      !this.collision.isSolid(cell.col, cell.row) &&
-      !this.collision.hasBomb(cell.col, cell.row)
-    );
+  hasOneLeft({ stats }: PlayerEntity): boolean {
+    return stats.alive && stats.activeBombs < stats.maxBombs;
   }
 
-  place(player: PlayerEntity, cell: GridPos, clock: number): BombState {
+  canPlace(player: PlayerEntity, { col, row }: GridPos): boolean {
+    return this.hasOneLeft(player) && !this.collision.isSolid(col, row) && !this.collision.hasBomb(col, row);
+  }
+
+  place(player: PlayerEntity, cell: GridPos, clock: number, fuseMs = this.rules.fuseMs): BombState {
     const { stats } = player;
     const special = stats.specialCharges > 0;
     if (special) stats.specialCharges--;
@@ -51,7 +54,7 @@ export class BombSystem implements BombPlacer {
       col: cell.col,
       row: cell.row,
       placedAt: clock,
-      detonatesAt: clock + this.rules.fuseMs,
+      detonatesAt: clock + fuseMs,
       range: stats.range + (special ? this.rules.specialRangeBonus : 0),
       special,
       active: true,
@@ -59,10 +62,40 @@ export class BombSystem implements BombPlacer {
     stats.activeBombs++;
     stats.bombsPlaced++;
     player.statsChanged = true;
+    this.putDown(bomb);
+    return bomb;
+  }
+
+  /** A bomb lands somewhere else, and belongs to whoever has thrown it. */
+  toss(bomb: BombState, { col, row }: GridPos, by: PlayerEntity, from: PlayerEntity, clock: number): BombState {
+    this.pickUp(bomb, from);
+    const { slot, stats } = by;
+    stats.activeBombs++;
+    by.statsChanged = true;
+    const thrown: BombState = { ...bomb, col, row, owner: slot, detonatesAt: clock + this.rules.tossFuseMs, active: true };
+    this.putDown(thrown);
+    return thrown;
+  }
+
+  /** Takes a bomb out of the game. Its owner can place another one. */
+  pickUp(bomb: BombState, owner: PlayerEntity): void {
+    bomb.active = false;
+    this.bombs.delete(bomb.id);
+    this.byCell.delete(cellIndex(bomb.col, bomb.row));
+    this.collision.removeBomb(bomb.col, bomb.row);
+    owner.stats.activeBombs--;
+    owner.statsChanged = true;
+  }
+
+  private putDown(bomb: BombState): void {
     this.bombs.set(bomb.id, bomb);
     this.byCell.set(cellIndex(bomb.col, bomb.row), bomb);
     this.collision.addBomb(bomb.col, bomb.row);
-    return bomb;
+  }
+
+  /** Fire comes out of a dragon, in the direction it looks. */
+  breathe({ slot, body }: PlayerEntity): void {
+    this.breaths.push({ id: this.nextId++, ...breathOf(slot, occupiedCell(body), body.facing, this.rules) });
   }
 
   /** Puts out blasts that have burned down. */
@@ -75,13 +108,16 @@ export class BombSystem implements BombPlacer {
 
   /** Sets off every bomb whose fuse has run out, plus any bombs those reach. */
   detonateDue(clock: number, players: readonly PlayerEntity[]): Detonation | null {
-    const due = this.activeBombs.filter((bomb) => clock >= bomb.detonatesAt);
+    const { breaths } = this;
+    const due: (BombState | (typeof breaths)[number])[] = [...breaths, ...this.activeBombs.filter((bomb) => clock >= bomb.detonatesAt)];
     if (due.length === 0) return null;
+    this.breaths = [];
 
     const chain = chainReaction(due, (index) => this.byCell.get(index), this.collision);
     const blasts = chain.map(
-      ({ bomb: { id, owner, col, row, special }, arms, corners }): BlastState => ({
+      ({ bomb: { id, owner, col, row, special, ...rest }, arms, corners }): BlastState => ({
         id,
+        isBreath: 'dir' in rest,
         owner,
         col,
         row,
@@ -89,7 +125,7 @@ export class BombSystem implements BombPlacer {
         corners,
         special,
         startedAt: clock,
-        endsAt: clock + this.rules.blastMs,
+        endsAt: clock + ('dir' in rest ? this.rules.breathMs : this.rules.blastMs),
       }),
     );
     const crates = new Map<number, BlastState>();
@@ -100,16 +136,7 @@ export class BombSystem implements BombPlacer {
       }
     }
 
-    for (const { bomb } of chain) {
-      bomb.active = false;
-      this.bombs.delete(bomb.id);
-      this.byCell.delete(cellIndex(bomb.col, bomb.row));
-      this.collision.removeBomb(bomb.col, bomb.row);
-      const owner = players[bomb.owner]!;
-      owner.stats.activeBombs--;
-      owner.statsChanged = true;
-    }
-    for (const index of crates.keys()) this.collision.removeCrate(index);
+    for (const { bomb } of chain) if ('active' in bomb) this.pickUp(bomb, players[bomb.owner]!);
     for (const blast of blasts) this.collision.addBlast(blast);
     this.burning.push(...blasts);
     return { blasts, crates };

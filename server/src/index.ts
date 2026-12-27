@@ -4,8 +4,9 @@ import express from 'express';
 import { PROTOCOL_VERSION } from '@bomberwaks/shared';
 import { loadConfig } from './config';
 import { log } from './logger';
-import { MemoryMatchStore } from './MatchStore';
+import { Ranking } from './Ranking';
 import { SocketServer } from './SocketServer';
+import { UpstashStore } from './UpstashStore';
 
 // Settings for this computer. A host such as Render provides its own.
 if (existsSync('.env')) process.loadEnvFile('.env');
@@ -14,13 +15,16 @@ const config = loadConfig(process.env);
 const app = express();
 app.disable('x-powered-by');
 const http = createServer(app);
-const game = new SocketServer(http, config, new MemoryMatchStore());
+const { database } = config;
+if (!database) log.info('no database is set, so the leaderboard starts over whenever this server does');
+const ranking = new Ranking(database && new UpstashStore(database.url, database.token));
+const game = new SocketServer(http, config, ranking);
 
 app.get('/health', (_request, response) => {
   response
     .set('Cache-Control', 'no-store')
     .set('Access-Control-Allow-Origin', '*')
-    .json({ status: 'ok', protocol: PROTOCOL_VERSION, uptimeSeconds: Math.round(process.uptime()), ...game.stats });
+    .json({ status: 'ok', protocol: PROTOCOL_VERSION, uptimeSeconds: Math.round(process.uptime()), leaderboard: ranking.state, ...game.stats });
 });
 app.get('/', (_request, response) => {
   response.type('text').send('The Bomberwaks game server is running. Open the game page to play.');
@@ -48,6 +52,7 @@ async function shutDown(signal: string): Promise<void> {
   // Leave even if a connection refuses to close.
   setTimeout(() => process.exit(1), 8000).unref();
   await game.close();
+  await ranking.close();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutDown('SIGTERM'));

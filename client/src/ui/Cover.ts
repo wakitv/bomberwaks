@@ -7,11 +7,13 @@ import { h, setText, show } from './dom';
  */
 export class Cover {
   private readonly text = h('p', { id: 'cover-text' });
+  private readonly note = h('p', { class: 'cover__note' });
   private readonly button = h('button', { class: 'btn btn--gold', type: 'button' });
   private readonly element = h(
     'dialog',
     { class: 'cover', attrs: { role: 'alertdialog', 'aria-labelledby': 'cover-text', closedby: 'none' } },
-    h('div', { class: 'cover__box label' }, h('div', { class: 'search__fuse' }, h('i')), this.text, this.button),
+    // It may appear while someone is pressing keys, so the button must not be the one that gets them.
+    h('div', { class: 'cover__box label', tabIndex: -1, autofocus: true }, h('div', { class: 'search__fuse' }, h('i')), this.text, this.note, this.button),
   );
   private wanted = false;
 
@@ -22,8 +24,11 @@ export class Cover {
     document.body.append(this.element);
   }
 
-  open(text: string, action: { label: string; run: () => void } | null = null): void {
+  /** Can be called again and again, to change what it says. */
+  open(text: string, { note = '', action = null }: { note?: string; action?: { label: string; run: () => void } | null } = {}): void {
     setText(this.text, text);
+    setText(this.note, note);
+    show(this.note, note !== '');
     show(this.button, action !== null);
     setText(this.button, action?.label ?? '');
     this.button.onclick = action?.run ?? null;

@@ -1,4 +1,5 @@
-import { DEFAULT_RULES } from '@bomberwaks/shared';
+import { CHARACTERS, DEFAULT_RULES } from '@bomberwaks/shared';
+import { CAST, cooldownText } from './cast';
 import { Dialog } from './Dialog';
 import { h } from './dom';
 import { icon, type IconName } from './icons';
@@ -35,8 +36,10 @@ export class HowToPlay extends Dialog {
             h('dd', {}, keys('W', 'A', 'S', 'D'), ' or ', arrowKeys()),
             h('dt', {}, 'Bomb'),
             h('dd', {}, keys('Space'), ' or ', keys('Enter')),
+            h('dt', {}, 'Ability'),
+            h('dd', {}, keys('E'), ' or ', keys('/')),
             h('dt', {}, 'Touch'),
-            h('dd', {}, 'Drag on the left to move, tap the bomb on the right.'),
+            h('dd', {}, 'Drag on the left to move. The bomb and your ability are on the right.'),
             h('dt', {}, 'Sound'),
             h('dd', {}, keys('M'), ' to mute, or use the loudspeaker button'),
             h('dt', {}, 'Menu'),
@@ -55,10 +58,24 @@ export class HowToPlay extends Dialog {
             h('li', {}, 'Stone stops a blast. Crates break, and some hide a power-up.'),
             h('li', {}, 'A blast sets off every other bomb it reaches.'),
             h('li', {}, 'Your own bombs hurt you too.'),
+            h('li', {}, 'Every character has an ability of its own. Use it, then wait until it is ready again.'),
             h('li', {}, `After ${minutes} minutes, whoever has more lives wins. Out at the same moment means a draw.`),
           ),
         ),
         h('section', { class: 'guide__wide' }, h('h3', {}, 'Power-ups'), h('ul', { class: 'tokens' }, ...POWER_UPS.map(([name, title, text]) => h('li', {}, h('span', { class: `token token--${name}` }, icon(name)), h('span', {}, h('b', {}, title), text))))),
+        h(
+          'section',
+          { class: 'guide__wide' },
+          h('h3', {}, 'Characters and abilities'),
+          h(
+            'ul',
+            { class: 'tokens' },
+            ...CHARACTERS.map((id) => {
+              const { name, ability } = CAST[id];
+              return h('li', {}, h('span', { class: 'token token--ability' }, icon(ability.icon)), h('span', {}, h('b', {}, `${name}: ${ability.name}`), `${ability.text} ${cooldownText(id)}`));
+            }),
+          ),
+        ),
       ),
     );
   }

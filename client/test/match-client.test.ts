@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHARACTERS,
+  Cell,
   DEFAULT_RULES,
   Dir,
   GameSimulation,
@@ -9,9 +11,11 @@ import {
   buildArena,
   parseInput,
   seededRandom,
+  type CharacterId,
   type GameEvent,
   type GameRules,
   type InputWire,
+  type Pair,
   type PlayerSlot,
   type Snapshot,
 } from '@bomberwaks/shared';
@@ -26,13 +30,18 @@ class Network {
   readonly sim: GameSimulation;
   readonly clients: [MatchClient, MatchClient];
   readonly controls: [ControlSample, ControlSample] = [
-    { dir: Dir.None, alt: Dir.None, bomb: false },
-    { dir: Dir.None, alt: Dir.None, bomb: false },
+    { dir: Dir.None, alt: Dir.None, bomb: false, ability: false },
+    { dir: Dir.None, alt: Dir.None, bomb: false, ability: false },
   ];
   readonly events: [GameEvent[], GameEvent[]] = [[], []];
   readonly early: [ShownBomb[], ShownBomb[]] = [[], []];
+  readonly earlyAbilities: [number, number] = [0, 0];
+  /** Crates that are shown as broken before the server has said so. */
+  readonly brokenEarly: [Set<number>, Set<number>] = [new Set(), new Set()];
   private readonly toServer: { at: number; slot: PlayerSlot; input: InputWire }[] = [];
   private readonly toClient: [{ at: number; snapshot: Snapshot }[], { at: number; snapshot: Snapshot }[]] = [[], []];
+  /** Until when nothing gets through on the line of each player, in either direction. */
+  private readonly deadUntil: [number, number] = [0, 0];
   private nextTick = 0;
   private readonly random = seededRandom(3);
 
@@ -40,10 +49,11 @@ class Network {
     private readonly latency: number,
     private readonly jitter: number,
     rules: Partial<GameRules> = {},
+    [one, two]: Pair<CharacterId> = ['tiger', 'panda'],
   ) {
     this.sim = new GameSimulation({
       matchId: 'm',
-      players: [{ playerId: 'a', name: 'A' }, { playerId: 'b', name: 'B' }],
+      players: [{ playerId: 'a', name: 'A', character: one }, { playerId: 'b', name: 'B', character: two }],
       rules: { ...DEFAULT_RULES, ...rules },
       arena: buildArena(LAYOUTS[0]!, seededRandom(5)),
       random: seededRandom(5),
@@ -52,22 +62,30 @@ class Network {
       new MatchClient(this.sim.state(), slot, {
         sample: () => {
           const sample = { ...this.controls[slot] };
-          this.controls[slot].bomb = false;
+          this.controls[slot].bomb = this.controls[slot].ability = false;
           return sample;
         },
         send: (input) => {
           const last = this.toServer.findLast((message) => message.slot === slot);
-          this.toServer.push({ at: Math.max(last?.at ?? 0, this.arrival()), slot, input: JSON.parse(JSON.stringify(input)) as InputWire });
+          this.toServer.push({ at: Math.max(last?.at ?? 0, this.arrival(slot)), slot, input: JSON.parse(JSON.stringify(input)) as InputWire });
         },
         onEvent: (event) => this.events[slot].push(event),
         onPredictedBomb: (bomb) => this.early[slot].push(bomb),
+        onPredictedAbility: () => this.earlyAbilities[slot]++,
+        onPredictedSmash: (index) => this.brokenEarly[slot].add(index),
+        onSmashRevoked: (index) => this.brokenEarly[slot].delete(index),
       });
     this.clients = [client(0), client(1)];
     for (const each of this.clients) each.setRunning(true, 0);
   }
 
-  private arrival(): number {
-    return this.now + this.latency + this.random() * this.jitter;
+  private arrival(slot: PlayerSlot): number {
+    return Math.max(this.deadUntil[slot], this.now + this.latency + this.random() * this.jitter);
+  }
+
+  /** The signal is gone for a while. Afterwards, everything arrives at once. */
+  silence(slot: PlayerSlot, ms: number): void {
+    this.deadUntil[slot] = Math.max(this.deadUntil[slot], this.now + ms);
   }
 
   /** Runs for some time. `onFrame` is called after both clients have drawn. */
@@ -86,7 +104,7 @@ class Network {
         const snapshot = JSON.parse(JSON.stringify(this.sim.step())) as Snapshot;
         for (const slot of [0, 1] as const) {
           const queue = this.toClient[slot];
-          queue.push({ at: Math.max(queue.at(-1)?.at ?? 0, this.arrival()), snapshot });
+          queue.push({ at: Math.max(queue.at(-1)?.at ?? 0, this.arrival(slot)), snapshot });
         }
       }
       for (const slot of [0, 1] as const) {
@@ -180,6 +198,242 @@ describe('bombs', () => {
     net.controls[0].bomb = true;
     net.run(100);
     expect(net.early[0]).toHaveLength(1);
+  });
+});
+
+describe('abilities', () => {
+  /** Ready every other second, so that they get into each other's way as often as possible. */
+  const HASTY: Partial<GameRules> = {
+    startingLives: 1000,
+    startingBombs: 2,
+    firstAbilityMs: 0,
+    abilities: Object.fromEntries(
+      CHARACTERS.map((id) => [id, { ...DEFAULT_RULES.abilities[id], cooldownMs: 1500, ...(id === 'panda' && { reach: 20 }) }]),
+    ) as unknown as GameRules['abilities'],
+  };
+
+  const LINES: [string, latency: number, jitter: number, gap: number][] = [
+    ['a slow line', 90, 40, 0],
+    ['a line that keeps breaking off', 150, 100, 1500],
+  ];
+  it.each(LINES.flatMap((line) => CHARACTERS.map((character) => [...line, character] as const)))('leave no difference between the page and the server over %s (%i ms, jitter %i ms, gaps up to %i ms, %s)', (_, latency, jitter, gap, character) => {
+    const other = CHARACTERS[(CHARACTERS.indexOf(character) + 3) % CHARACTERS.length]!;
+    const net = new Network(latency, jitter, HASTY, [character, other]);
+    const random = seededRandom(character.length * 31);
+    for (let i = 0; i < 90; i++) {
+      for (const slot of [0, 1] as const) {
+        net.controls[slot].dir = Math.floor(random() * 5) as Dir;
+        net.controls[slot].alt = Math.floor(random() * 5) as Dir;
+        net.controls[slot].bomb = random() < 0.3;
+        net.controls[slot].ability = random() < 0.5;
+        if (gap > 0 && random() < 0.12) net.silence(slot, random() * gap);
+      }
+      net.run(80 + random() * 300);
+    }
+    // Until the last bomb has gone off, and everyone has heard of it.
+    for (const slot of [0, 1] as const) net.controls[slot].dir = net.controls[slot].alt = Dir.None;
+    net.run(4000);
+    expect(net.events[0].filter((event) => event.type === 'ability-used' && event.slot === 0).length).toBeGreaterThan(3);
+    const real = net.sim.state();
+    for (const viewer of [0, 1] as const) {
+      const shown = net.clients[viewer].state();
+      for (const slot of [0, 1] as const) expect(distance(net.shown(viewer, slot), net.real(slot))).toBeLessThan(0.002);
+      expect(shown.map.cells).toEqual(real.map.cells);
+      expect(shown.stats).toEqual(real.stats);
+      for (const index of net.brokenEarly[viewer]) expect(real.map.cells[index]).toBe(Cell.Floor);
+    }
+  });
+
+  it('start when the button is pressed, whatever the delay', () => {
+    const net = new Network(200, 0, HASTY, ['alien', 'panda']);
+    net.run(600);
+    net.controls[0].dir = Dir.Up;
+    net.run(40);
+    net.controls[0].ability = true;
+    net.controls[0].dir = Dir.None;
+    net.run(70);
+    expect(net.earlyAbilities[0]).toBe(1);
+    expect(distance(net.shown(0, 0), net.real(0))).toBeGreaterThan(1.5);
+    expect(net.clients[0].ability(0)).toMatchObject({ usable: false, cooldown: 1500 });
+    // The answer changes nothing on the screen.
+    const { x, y } = net.shown(0, 0);
+    net.run(1000, () => expect(net.shown(0, 0)).toMatchObject({ x, y }));
+    expect(net.real(0)).toEqual({ x, y });
+    expect(net.earlyAbilities[0]).toBe(1);
+  });
+
+  it('take an alien from one place to the other without showing it in between', () => {
+    const net = new Network(60, 20, HASTY, ['alien', 'panda']);
+    net.run(600);
+    const start = net.real(0);
+    net.controls[0].dir = Dir.Up;
+    net.run(40);
+    net.controls[0].dir = Dir.None;
+    net.controls[0].ability = true;
+    const seen: number[] = [];
+    net.run(800, () => {
+      for (const viewer of [0, 1] as const) seen.push(distance(net.shown(viewer, 0), start));
+    });
+    const jump = distance(net.real(0), start);
+    expect(jump).toBeGreaterThan(1.5);
+    for (const way of seen) expect(Math.min(way, jump - way)).toBeLessThan(0.25);
+  });
+
+  it.each([0, 150])('speed a tiger up and slow it down again without a jerk (%i ms)', (latency) => {
+    const net = new Network(latency, 0, { ...HASTY, startingBombs: 0 }, ['tiger', 'panda']);
+    net.run(700);
+    net.controls[0].ability = true;
+    const steps: number[] = [];
+    let before = net.shown(0, 0);
+    for (let i = 0; i < 24; i++) {
+      net.controls[0].dir = i % 2 === 0 ? Dir.Up : Dir.Down;
+      net.run(170, () => {
+        steps.push(distance(net.shown(0, 0), before));
+        before = net.shown(0, 0);
+      });
+    }
+    const fastest = (DEFAULT_RULES.baseSpeed + DEFAULT_RULES.sprintBonus) / 60;
+    expect(Math.max(...steps)).toBeGreaterThan(fastest * 0.98);
+    expect(Math.max(...steps)).toBeLessThan(fastest * 1.05);
+  });
+
+  /** Up from the corner, where there are a few free tiles and then crates. */
+  function charge(net: Network): void {
+    net.run(900);
+    net.controls[0].dir = Dir.Up;
+    net.run(40);
+    net.controls[0].dir = Dir.None;
+    net.controls[0].ability = true;
+  }
+
+  it('let a rhino through the crates it breaks, before the server has answered', () => {
+    const net = new Network(200, 0, HASTY, ['rhino', 'panda']);
+    charge(net);
+    const before = net.sim.state().map.cells;
+    net.run(350);
+    const [first] = net.brokenEarly[0];
+    expect([before[first!], net.sim.state().map.cells[first!]]).toEqual([Cell.Crate, Cell.Crate]);
+    net.run(800);
+    expect(net.brokenEarly[0].size).toBeGreaterThan(1);
+    for (const index of net.brokenEarly[0]) expect([before[index], net.sim.state().map.cells[index]]).toEqual([Cell.Crate, Cell.Floor]);
+  });
+
+  it('put a crate back that was broken by mistake', () => {
+    const net = new Network(300, 0, HASTY, ['rhino', 'panda']);
+    charge(net);
+    // There is a bomb in the way that the page has not heard of yet.
+    net.sim['collision'].addBomb(0, 9);
+    net.run(450);
+    expect(net.brokenEarly[0].size).toBeGreaterThan(0);
+    net.run(800);
+    expect(net.brokenEarly[0].size).toBe(0);
+    expect(net.clients[0].state().map.cells).toEqual(net.sim.state().map.cells);
+    expect(distance(net.shown(0, 0), net.real(0))).toBeLessThan(0.002);
+  });
+});
+
+describe('a bad line', () => {
+  it.each([0, 60, 150, 300])('never makes a bomb go off sooner than it looks (%i ms)', (latency) => {
+    /** Walks away from an own bomb and steps out of its reach at some time before the fuse has burned down. */
+    const livesAfter = (margin: number): number => {
+      const net = new Network(latency, 0, { startingLives: 3, startingRange: 1 });
+      const [client] = net.clients;
+      net.run(1500);
+      net.controls[0].bomb = true;
+      net.run(50);
+      // Up by one tile, still in its reach. The next tile is safe.
+      net.controls[0].dir = Dir.Up;
+      while (net.shown(0, 0).y > 9.02) net.run(FRAME_MS);
+      net.controls[0].dir = Dir.None;
+      const { detonatesAt } = client.shownBombs[0]!;
+      // Half a tile, until it counts as being on the next one.
+      const way = (0.52 / DEFAULT_RULES.baseSpeed) * 1000;
+      while (client.ownClock < detonatesAt - margin - way) net.run(FRAME_MS);
+      net.controls[0].dir = Dir.Up;
+      net.run(3000);
+      expect(net.events[0].filter(({ type }) => type === 'explosion')).toHaveLength(1);
+      return net.sim.state().stats[0].lives;
+    };
+    expect(livesAfter(40)).toBe(3);
+    // Somebody may stand in the fire for a tenth of a second, but not for longer.
+    expect(livesAfter(-DEFAULT_RULES.hitGraceMs - 80)).toBe(2);
+  });
+
+  it('shows the fuse of an own bomb without a jump when the server confirms it', () => {
+    const net = new Network(200, 0);
+    const [client] = net.clients;
+    net.run(1500);
+    net.controls[0].bomb = true;
+    net.run(2 * FRAME_MS + TICK_MS);
+    let before = client.shownBombs[0]!.detonatesAt - client.ownClock;
+    expect(before).toBeGreaterThan(DEFAULT_RULES.fuseMs - 90);
+    net.run(1500, () => {
+      const left = client.shownBombs[0]!.detonatesAt - client.ownClock;
+      expect(Math.abs(before - left - FRAME_MS)).toBeLessThan(15);
+      before = left;
+    });
+    expect(client.shownBombs[0]!.id).toBe(1);
+  });
+
+  it('makes our player stand still while nothing arrives, close to where the server has them', () => {
+    const net = new Network(60, 10, { startingBombs: 0 });
+    const [client, other] = net.clients;
+    net.run(1000);
+    expect(client.signalAt(net.now, 120)).toBe('good');
+    net.silence(0, 2500);
+    net.controls[0].dir = Dir.Up;
+    net.run(800);
+    expect(client.signalAt(net.now, 120)).toBe('lost');
+    expect(client.pose(0, net.now).speed).toBe(0);
+    const stopped = net.shown(0, 0);
+    // Pressed in vain, and forgotten when the signal is back.
+    net.controls[0] = { dir: Dir.Down, alt: Dir.None, bomb: false, ability: true };
+    net.run(300);
+    net.controls[0].dir = Dir.None;
+    net.run(1300, () => expect(net.shown(0, 0)).toEqual(stopped));
+    expect(other.isOpponentSilent(net.now)).toBe(true);
+    expect(client.isOpponentSilent(net.now)).toBe(false);
+
+    let furthest = 0;
+    net.run(1500, () => (furthest = Math.max(furthest, distance(net.shown(0, 0), stopped))));
+    expect(client.signalAt(net.now, 120)).toBe('weak');
+    expect(other.isOpponentSilent(net.now)).toBe(false);
+    expect(net.earlyAbilities[0]).toBe(0);
+    // The server only makes up for the last half second, so the first steps do not count.
+    expect(furthest).toBeLessThan(1.4);
+    expect(distance(net.shown(0, 0), net.real(0))).toBeLessThan(0.002);
+    // And everything works as before.
+    net.controls[0].dir = net.real(0).y > 9 ? Dir.Up : Dir.Down;
+    net.run(100);
+    expect(client.pose(0, net.now).speed).toBeGreaterThan(3);
+  });
+
+  it('does not matter in a match against a bot, nor when the page itself was held up', () => {
+    const net = new Network(0, 0);
+    const [client] = net.clients;
+    const alone = new MatchClient(net.sim.state(), 0, { ...client['hooks'], send: () => undefined }, false);
+    alone.setRunning(true, 0);
+    for (let now = 0; now < 5000; now += FRAME_MS) alone.update(now);
+    expect(alone.signalAt(5000, null)).toBe('good');
+    expect(alone['isCutOff']).toBe(false);
+
+    net.run(1000);
+    client.update(net.now + 2000);
+    expect(client.signalAt(net.now + 2000, 40)).toBe('good');
+  });
+
+  it('keeps what burns until it is out, also for someone who looks again later', () => {
+    const net = new Network(60, 0, { firstAbilityMs: 0 }, ['dragon', 'panda']);
+    const [client] = net.clients;
+    net.run(1000);
+    net.controls[0].dir = Dir.Up;
+    net.run(40);
+    net.controls[0] = { dir: Dir.None, alt: Dir.None, bomb: false, ability: true };
+    net.run(DEFAULT_RULES.abilities.dragon.activeMs + 250);
+    expect(client.fires).toMatchObject([{ isBreath: true, owner: 0 }]);
+    expect(client.state().blasts).toEqual(client.fires);
+    net.run(DEFAULT_RULES.breathMs);
+    expect(client.fires).toEqual([]);
   });
 });
 

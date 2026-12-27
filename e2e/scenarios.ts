@@ -1,7 +1,7 @@
 import { devices } from 'playwright-core';
 import { io } from 'socket.io-client';
-import { Dir, GRID_COLS, GRID_ROWS, PROTOCOL_VERSION, TICK_RATE, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
-import { GRACE_SECONDS, type Environment } from './Environment';
+import { DEFAULT_RULES, DIR_DELTA, Dir, GRID_COLS, GRID_ROWS, PROTOCOL_VERSION, TICK_RATE, seededRandom, type Pair, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { ALONE, FOLDER, GRACE_SECONDS, type Environment } from './Environment';
 import { Player, assert, expectedBlast, pause, same } from './Player';
 
 /** Runs one numbered check. The numbers are those of the project brief. */
@@ -11,21 +11,38 @@ export type Scenario = (env: Environment, check: Check, players: Player[]) => Pr
 const equal = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 const hearts = (player: Player, slot: PlayerSlot): Promise<number> => player.page.locator(`.panel--${slot} .panel__lives .icon:not(.icon--spent)`).count();
 
-async function twoPlayers(env: Environment, players: Player[], options?: Parameters<Environment['player']>[1]): Promise<[Player, Player]> {
+async function twoPages(env: Environment, players: Player[], options?: Parameters<Environment['player']>[1]): Promise<[Player, Player]> {
   const pair = await Promise.all([env.player('Player 1', options), env.player('Player 2', options)]);
   players.push(...pair);
+  return pair;
+}
+
+async function enterNames(pair: [Player, Player], names = ['Ana', 'Ben']): Promise<void> {
   await Promise.all(
     pair.map(async (player, i) => {
       const field = player.page.locator('.menu .field__input');
-      await field.fill(['Ana', 'Ben'][i]!);
+      await field.fill(names[i]!);
       await field.blur();
     }),
   );
+}
+
+async function twoPlayers(env: Environment, players: Player[]): Promise<[Player, Player]> {
+  const pair = await twoPages(env, players);
+  await enterNames(pair);
   return pair;
 }
 
 /** From the menu into a running match, through a private room. */
-async function intoMatch([one, two]: [Player, Player]): Promise<void> {
+async function intoMatch([one, two]: [Player, Player], characters?: Pair<string>): Promise<void> {
+  if (characters) {
+    await Promise.all(
+      [one, two].map(async (player, i) => {
+        await player.page.locator('.menu .me__face').click();
+        await player.pick(characters[i]!);
+      }),
+    );
+  }
   await one.click('Create private room', '.menu');
   await one.sees('.lobby', 'the lobby');
   await two.click('Join room', '.menu');
@@ -34,8 +51,33 @@ async function intoMatch([one, two]: [Player, Player]): Promise<void> {
   await two.sees('.lobby', 'the lobby');
   await two.click('Ready', '.lobby');
   await one.click('Ready', '.lobby');
-  await one.click('Start match', '.lobby');
   await Promise.all([one, two].map((player) => player.until('the match to begin', () => player.room?.phase === 'playing', 12_000)));
+}
+
+/** Whether both browsers are told the same about the match. One of them may hear it a moment later than the other. */
+async function assertSameMatch(one: Player, two: Player): Promise<void> {
+  const differences = (): string[] => {
+    const [a, b] = [one.match!, two.match!];
+    const parts = (['stats', 'bombs', 'powerUps'] as const).filter((part) => !equal(a[part], b[part]));
+    return equal(a.map.cells, b.map.cells) ? parts : [...parts, 'arenas'];
+  };
+  const from = performance.now();
+  while (differences().length > 0) {
+    assert(performance.now() - from < 500, `The two browsers know different ${differences().join(' and ')}`);
+    await pause(5);
+  }
+}
+
+/** Whether both pages draw both players where the server has them. Everyone has to stand still. */
+async function assertSamePicture(one: Player, two: Player): Promise<void> {
+  for (const viewer of [one, two]) {
+    const tags = await viewer.drawn();
+    for (const slot of [0, 1] as const) {
+      const { x, y } = one.position(slot);
+      const away = Math.min(...tags.map((tag) => Math.hypot(tag.x - (x - (GRID_COLS - 1) / 2), tag.z - (y - (GRID_ROWS - 1) / 2))));
+      assert(away < 0.02, `${viewer.label}'s page shows Player ${slot + 1} ${away.toFixed(2)} tiles away from where they are`);
+    }
+  }
 }
 
 /** Stands on an own bomb until it hurts. */
@@ -87,25 +129,45 @@ export const match: Scenario = async (env, check, players) => {
     await one.shot('match-lobby');
   });
 
-  await check('4', 'Both players can ready up', async () => {
-    const start = one.page.getByRole('button', { name: 'Start match' });
-    assert(await start.isDisabled(), 'The host can start before anyone is ready');
-    await two.click('Ready', '.lobby');
-    for (const player of both) await player.sees('.seat--1 .stamp', "Player 2's ready stamp");
-    assert(await start.isDisabled(), 'The host can start before both are ready');
-    await one.click('Ready', '.lobby');
-    for (const player of both) await player.sees('.seat--0 .stamp', "Player 1's ready stamp");
-    assert(!(await two.page.getByRole('button', { name: 'Start match' }).isVisible()), 'Player 2 can start the match as well');
+  await check('+', 'Everyone picks a character, and both see it', async () => {
+    await one.click('Change character', '.lobby');
+    await one.pick('Cat');
+    await two.click('Change character', '.lobby');
+    assert((await two.page.locator('.choose .tile').count()) === 10, 'There are not ten characters');
+    await two.pick('Gorilla');
+    for (const player of both) {
+      await player.reads('.seat--0 .seat__cast', 'Cat: Nine lives');
+      await player.reads('.seat--1 .seat__cast', 'Gorilla: Bomb toss');
+    }
+    return 'a cat against a gorilla';
   });
 
-  await check('5', 'The host can start the match', async () => {
-    await one.click('Start match', '.lobby');
+  await check('4', 'Both players can ready up', async () => {
+    await one.click('Ready', '.lobby');
+    for (const player of both) await player.sees('.seat--0 .stamp', "Player 1's ready stamp");
+    await two.reads('.lobby__hint', 'Ana is ready. The match starts when you are too.');
+    await one.click('Not ready', '.lobby');
+    await two.click('Ready', '.lobby');
+    for (const player of both) {
+      await player.sees('.seat--1 .stamp', "Player 2's ready stamp");
+      await player.page.locator('.seat--0 .stamp').waitFor({ state: 'hidden' });
+    }
+    await pause(1000);
+    for (const player of both) assert(player.room!.phase === 'lobby', 'The match starts before both are ready');
+    return 'nothing starts while only one of them is';
+  });
+
+  await check('5', 'The match starts by itself when both are ready', async () => {
+    await one.click('Ready', '.lobby');
     const began = await Promise.all(both.map((player) => player.until('the match to begin', () => player.room?.phase === 'playing', 12_000).then(() => performance.now())));
     assert(one.match!.matchId === two.match!.matchId, 'The players are in different matches');
     assert(equal(one.match!.map, two.match!.map), 'The players received different arenas');
     const gap = Math.abs(began[0]! - began[1]!);
     assert(gap < 120, `One player starts ${gap.toFixed(0)} ms before the other`);
-    for (const player of both) await player.sees('.hud', 'the match');
+    for (const player of both) {
+      await player.sees('.hud', 'the match');
+      assert(equal(player.match!.players.map(({ character }) => character), ['cat', 'gorilla']), 'They do not play as whom they have picked');
+    }
     return `both start within ${gap.toFixed(0)} ms, in the same arena`;
   });
 
@@ -168,7 +230,7 @@ export const match: Scenario = async (env, check, players) => {
     const should = expected.flatMap(({ crates }) => crates).sort((a, b) => a - b);
     const did = one.of('explosion').flatMap(({ crates }) => crates).sort((a, b) => a - b);
     assert(equal(did, should), `Crates ${did} broke, but the rules say ${should}`);
-    assert(equal(one.match!.map.cells, two.match!.map.cells), 'The arenas differ afterwards');
+    await assertSameMatch(one, two);
     return `${should.length} crates, exactly as the rules say`;
   });
 
@@ -205,7 +267,7 @@ export const match: Scenario = async (env, check, players) => {
     const kinds = collected().map(({ id }) => one.of('power-up-spawned').find(({ powerUp }) => powerUp.id === id)!.powerUp.kind);
     assert(kinds.length > 0, 'No power-up was found in 14 rounds');
     await two.until('the same pickups', () => equal(two.of('power-up-collected'), one.of('power-up-collected')), 1000);
-    assert(equal(one.match!.powerUps, two.match!.powerUps), 'Different power-ups are left on the ground');
+    await assertSameMatch(one, two);
     const count = (kind: PowerUpKind) => kinds.filter((other) => other === kind).length;
     const used = one.of('bomb-placed').slice(placed).filter(({ bomb }) => bomb.owner === 0 && bomb.special).length;
     const should = {
@@ -271,6 +333,18 @@ export const match: Scenario = async (env, check, players) => {
     await Promise.all(both.map((player) => player.shot('match-result')));
   });
 
+  await check('+', 'Both browsers remember the match', async () => {
+    const [ana, ben] = one.result!.players.map(({ name, stats }) => ({ name, score: stats.score }));
+    const lines = (me: string): string[] =>
+      [ana!, ben!].sort((a, b) => b.score - a.score).map(({ name, score }) => `${name} | ${name === me ? 'You' : 'Met online'} | ${score.toLocaleString('en-US')} | ${name === 'Ana' ? 1 : 0} of 1`);
+    for (const [player, me] of [[one, 'Ana'], [two, 'Ben']] as const) {
+      const shown = await player.board('This browser', '.results');
+      assert(equal(shown, lines(me)), `${player.label}'s leaderboard says "${shown.join('", "')}" instead of "${lines(me).join('", "')}"`);
+      await player.sees('.results', 'the result screen again');
+    }
+    return `Ana with ${ana!.score} points, Ben with ${ben!.score}`;
+  });
+
   await check('17', 'Rematch works', async () => {
     const { matchId } = one.match!;
     await one.click('Rematch', '.results');
@@ -285,7 +359,118 @@ export const match: Scenario = async (env, check, players) => {
     assert(equal(one.room!.series.wins, [1, 0]), 'The first win was not counted');
   });
 
+  await check('+', 'Abilities work for both, but not before their time', async () => {
+    const used = (player: Player, slot: PlayerSlot): number => player.of('ability-used').filter((event) => event.slot === slot).length;
+    await pause(500);
+    await Promise.all([one.pressAbility(), two.pressAbility()]);
+    await pause(400);
+    for (const player of both) {
+      assert(used(player, 0) + used(player, 1) === 0, 'An ability works right after the start');
+      await player.sees('.hud__ability[data-state="waiting"] .ability__seconds', 'how long the ability still takes');
+    }
+
+    // Nothing can hurt the cat for a second. So it stays on its own bomb.
+    await one.until('the right moment for a bomb', () => one.clock > 2700);
+    const bomb = await one.placeBomb();
+    await one.until('the bomb to be about to go off', () => one.clock > bomb.detonatesAt - 420);
+    await one.pressAbility();
+    for (const player of both) await player.until("the cat's ability", () => used(player, 0) === 1, 1000);
+    await one.shot('match-abilities');
+    await one.until('the fire to go out', () => one.of('explosion').length > 0 && one.clock > bomb.detonatesAt + 700, 3000);
+    assert(one.stats.lives === 3, 'The cat was hurt by its own bomb');
+    await one.sees('.hud__ability[data-state="waiting"]', 'that it has to wait now');
+    await one.pressAbility();
+
+    // The gorilla throws a bomb over whatever is in the way. It lands on the furthest free tile.
+    const room = () => {
+      const [{ col, row }, { dx, dy }] = [two.tile(), DIR_DELTA[two.match!.motion[1][2]]];
+      return [4, 3, 2].map((distance) => ({ col: col + dx * distance, row: row + dy * distance })).find((tile) => two.isOpen(tile));
+    };
+    if (!room()) {
+      // The two tiles below its start are free in every arena.
+      await two.steer(Dir.Down);
+      await two.until('it to turn', () => two.match!.motion[1][2] === Dir.Down, 1000);
+      await two.steer(Dir.None);
+      await pause(300);
+    }
+    const [from, target] = [two.tile(), room()];
+    assert(target, 'The gorilla has no room to throw');
+    await two.sees('.hud__ability[data-state="ready"]', 'that the ability is ready');
+    await two.pressAbility();
+    for (const player of both) await player.until('the thrown bomb', () => player.of('bomb-thrown').length === 1, 1000);
+    const [thrown] = two.of('bomb-thrown');
+    assert(equal(one.of('bomb-thrown')[0], thrown), 'The two browsers know different throws');
+    assert(same(thrown!.bomb, target), `The bomb lands at column ${thrown!.bomb.col}, row ${thrown!.bomb.row} instead of ${target.col}, ${target.row}`);
+    const expected = expectedBlast(one.match!.map, thrown!.bomb);
+    const blast = () => one.of('explosion').flatMap(({ blasts }) => blasts).find(({ id }) => id === thrown!.bomb.id);
+    await Promise.all(both.map((player) => player.shot('match-toss')));
+    await one.until('the thrown bomb to go off', blast, 3000);
+    assert(equal(blast()!.arms, expected.arms), 'The thrown bomb burns other tiles than the rules say');
+    for (const slot of [0, 1] as const) for (const player of both) assert(used(player, slot) === 1, `Player ${slot + 1} could use the ability again at once`);
+    await assertSameMatch(one, two);
+    return `the cat survives its own bomb, the gorilla throws one ${Math.abs(target.col - from.col) + Math.abs(target.row - from.row)} tiles far`;
+  });
+
   await check('+', 'Neither browser reported an error', async () => noProblems(both));
+};
+
+/* -------------------------------------------------------------- leaderboard */
+
+export const leaderboard: Scenario = async (env, check, players) => {
+  const pair = await twoPages(env, players);
+  const [one, two] = pair;
+  const visitor = await env.player('Visitor');
+  players.push(visitor);
+  // Names are only ever text, whatever is in them.
+  const names = ['<b>Boom</b>', 'Zündi'];
+  await enterNames(pair, names);
+  await intoMatch(pair, ['Dragon', 'Robot']);
+  /** The two lines as they have to be, for whoever looks at them. */
+  let expected = (_viewer: Player): string[] => [];
+  const ours = (lines: string[]): string[] => lines.filter((line) => names.some((name) => line.startsWith(name)));
+
+  await check('+', 'Everyone online sees the same top players', async () => {
+    // The window is open all the time, and brings the match by itself.
+    await visitor.click('Leaderboard', '.menu');
+    for (let life = 3; life > 0; life--) await loseLife(two);
+    await Promise.all(pair.map((player) => player.until('the result', () => player.result, 3000)));
+    await visitor.sees(`.board tbody tr:has-text("${names[1]}")`, 'the new player on the list', 13_000);
+    await visitor.shot('leaderboard-visitor');
+    await visitor.page.keyboard.press('Escape');
+
+    const results = one.result!.players.map(({ name, stats }, slot) => ({ name, score: stats.score, slot }));
+    expected = (viewer) =>
+      results
+        .toSorted((a, b) => b.score - a.score)
+        .map(({ name, score, slot }) => `${name} | ${viewer === pair[slot] ? 'You' : ['Dragon', 'Robot'][slot]} | ${score.toLocaleString('en-US')} | ${slot === 0 ? 1 : 0} of 1`);
+    for (const [player, inside] of [[visitor, '.menu'], [one, '.results'], [two, '.results']] as const) {
+      const all = await player.board('Everyone', inside);
+      assert(equal(ours(all), expected(player)), `${player.label} sees "${ours(all).join('", "')}" instead of "${expected(player).join('", "')}"`);
+      const scores = all.map((line) => Number(line.split(' | ').at(-2)!.replaceAll(',', '')));
+      assert(equal(scores, scores.toSorted((a, b) => b - a)), 'The best score is not first');
+    }
+    const place = await one.page.locator('.board__place').textContent();
+    assert(/^You are number \d+ of \d+\.$/.test(place ?? ''), `Player 1 reads "${place}"`);
+    return `"${expected(visitor).join('", "')}"`;
+  });
+
+  if (visitor.cable) {
+    await check('+', 'The top players are still there after the server has started anew', async () => {
+      // The server collects what it writes for a moment.
+      const isSaved = (): boolean => names.every((name) => [...env.database.hash.values()].some((line) => line.includes(JSON.stringify(name))));
+      for (let i = 0; i < 120 && !isSaved(); i++) await new Promise((done) => setTimeout(done, 100));
+      const port = await env.startServer();
+      for (const player of [visitor, one]) player.cable!.moveTo(port);
+      await one.reads('.notice', 'The server has started anew, so your room is gone.', 8000);
+      for (const player of [visitor, one]) {
+        await player.sees('.menu__status[data-state="online"]', 'the connected menu', 10_000);
+        const all = ours(await player.board('Everyone'));
+        assert(equal(all, expected(player)), `${player.label} sees "${all.join('", "')}" instead of "${expected(player).join('", "')}"`);
+      }
+      return 'the new one reads them from the database';
+    });
+  }
+  await check('+', 'No browser reported an error', async () => noProblems(players));
 };
 
 /* --------------------------------------------------------------------- draw */
@@ -323,23 +508,28 @@ export const connection: Scenario = async (env, check, players) => {
     }
     assert(two.slot === 1, 'Player 2 came back as someone else');
     assert(equal(one.match!.map.cells, two.match!.map.cells), 'The arenas differ');
-    const from = two.position().y;
-    const goal = Math.round(from) === 0 ? 1 : 0;
-    await two.walk([{ col: two.tile().col, row: goal }]);
-    await one.until('Player 2 to move again', () => one.tile(1).row === goal, 1000);
+    // A key that is let go late may have taken it further than planned, so it can be anywhere.
+    const from = two.tile();
+    await two.walk(two.pathTo((tile) => !same(tile, from))!);
+    await one.until('Player 2 to move again', () => !same(one.tile(1), from), 1000);
   };
 
   if (cable) {
     await check('15', 'A lost signal pauses the match', async () => {
       cable.silence();
       const from = performance.now();
-      await one.reads('.banner__title', 'Ben lost connection', 6000);
-      const noticed = performance.now() - from;
+      const since = (): string => ((performance.now() - from) / 1000).toFixed(1);
+      // Whoever has the bad line is told first.
+      const told = two.reads('.banner:not([hidden]) .banner__title', 'No signal', 3000).then(since);
+      await one.glimpses('.panel--1 .panel__silence', 'that nothing comes from Player 2');
+      await one.reads('.banner:not([hidden]) .banner__title', 'Ben lost connection', 3000);
+      const noticed = since();
       const { tick } = one.match!;
-      await pause(500);
+      await two.reads('.cover[open] p', /Connection lost/, 5000);
+      await two.reads('.cover__note', /^You have [1-6] more seconds? to come back\.$/);
       assert(one.match!.tick === tick, 'The match goes on without Player 2');
-      await one.shot('connection-paused');
-      return `noticed after ${(noticed / 1000).toFixed(1)} s, and Player 1 is told`;
+      await Promise.all([one.shot('connection-paused'), two.shot('connection-lost')]);
+      return `Player 2 is told after ${await told} s, and Player 1 after ${noticed} s`;
     });
     await check('16', 'The match goes on when the signal returns', async () => {
       cable.restore();
@@ -351,8 +541,8 @@ export const connection: Scenario = async (env, check, players) => {
       await stranger.click('Join room', '.menu');
       await stranger.page.locator('.code-input').fill(code);
       cable.cut();
-      await two.reads('.cover__box p', /Connection lost/);
-      await one.reads('.banner__title', 'Ben lost connection');
+      await two.reads('.cover[open] p', /Connection lost/);
+      await one.reads('.banner:not([hidden]) .banner__title', 'Ben lost connection');
       await stranger.page.keyboard.press('Enter');
       await stranger.reads('.dialog[open] .form-error', /./);
       const refusal = await stranger.text('.dialog[open] .form-error');
@@ -440,13 +630,142 @@ export const slow: Scenario = async (env, check, players) => {
     // Faster than any player can walk would look like a jump.
     const speeds = jumps.filter(({ ms }) => ms > 4 && ms < 100).map(({ step, ms }) => (step / ms) * 1000).sort((a, b) => a - b);
     const fastest = speeds[Math.floor(speeds.length * 0.995)]!;
-    const largest = Math.max(...jumps.map(({ step }) => step));
+    // On a busy computer some frames take long. Whatever is walked in the extra time is no jump.
+    const largest = Math.max(...jumps.map(({ step, ms }) => step - (Math.max(0, ms - 17) / 1000) * DEFAULT_RULES.baseSpeed));
     assert(largest < 0.3, `Player 1 jumps by ${largest.toFixed(2)} tiles`);
     const [here, there] = [one.position(0), path.at(-1)!];
     assert(Math.abs(here.y - 5 - there.z) < 0.02, 'Player 1 ends up in a different place on the other screen');
     return `largest step between two frames ${largest.toFixed(2)} tiles, top speed ${fastest.toFixed(1)} tiles/s (walking is 3.6)`;
   });
   noProblems([one, two]);
+};
+
+/* --------------------------------------------------------------- bad lines */
+
+export const unstable: Scenario = async (env, check, players) => {
+  const [one, two] = await twoPlayers(env, players);
+  await intoMatch([one, two], ['Alien', 'Tiger']);
+  const both = [one, two];
+  const [far, shaky] = [one.cable, two.cable];
+  if (!far || !shaky) return;
+  const device = two.page.context();
+
+  await check('+', 'Playing over bad lines, both pages show the same', async () => {
+    // One is far away. The signal of the other one comes and goes.
+    far.delay = { ms: 170, jitter: 25 };
+    shaky.delay = { ms: 90, jitter: 40 };
+    const random = seededRandom(11);
+    const end = performance.now() + 15_000;
+    const play = async (player: Player): Promise<void> => {
+      let bombs = 0;
+      while (performance.now() < end) {
+        await player.steer(Math.floor(random() * 5) as Dir);
+        if (random() < 0.3) await player.pressAbility();
+        // Not enough of them to end the match.
+        if (bombs < 2 && random() < 0.1) {
+          bombs++;
+          await player.pressBomb();
+        }
+        await pause(100 + random() * 250);
+      }
+      await player.steer(Dir.None);
+    };
+    const flicker = async (): Promise<number> => {
+      let times = 0;
+      while (performance.now() < end) {
+        await pause(800 + random() * 1000);
+        shaky.silence();
+        await pause(200 + random() * 500);
+        shaky.restore();
+        times++;
+      }
+      return times;
+    };
+    const warning = '.hud__warning';
+    const [, , times] = await Promise.all([
+      play(one),
+      play(two),
+      flicker(),
+      two.sees(warning, 'that the signal is weak').then(() => two.shot('unstable-weak')),
+      one.sees(warning, 'that the way to the server is long', 14_000),
+    ]);
+    await pause(1500);
+    for (const player of both) assert(player.room!.phase === 'playing', 'The match was interrupted');
+    const uses = [0, 1].map((slot) => one.of('ability-used').filter((event) => event.slot === slot).length);
+    assert(uses.every((count) => count > 0), 'Someone never got to use their ability');
+    await assertSameMatch(one, two);
+    await assertSamePicture(one, two);
+    // A long way that stays the same is only mentioned once. A flickering signal is, for as long as it flickers.
+    assert(!(await one.page.locator(warning).isVisible()), 'The warning about a long way stays for ever');
+    await two.page.locator(warning).waitFor({ state: 'hidden', timeout: 6000 });
+    return `the signal was gone ${times} times, abilities were used ${uses.join(' and ')} times`;
+  });
+
+  for (const cable of [far, shaky]) cable.delay = { ms: 20, jitter: 5 };
+
+  await check('+', 'An ability goes on where it was when the line broke', async () => {
+    await two.until('its ability to be ready', () => two.cooldown === 0, 10_000);
+    await two.pressAbility();
+    await one.until("Player 2's sprint", () => one.match!.motion[1][8] > 0, 1000);
+    await pause(600);
+    shaky.cut();
+    await one.until('the pause', () => one.room!.phase === 'paused', 3000);
+    await pause(500);
+    const before = structuredClone(one.match!.motion[1]);
+    assert(before[8] > TICK_RATE, 'The sprint was already over');
+    shaky.restore();
+    await two.until('its way back', () => two.room?.pause?.resumesAt, 6000);
+    assert(equal(two.match!.motion[1], before), `Player 2 comes back as ${two.match!.motion[1]} instead of ${before}`);
+    await two.until('the match to go on', () => two.room!.phase === 'playing', 6000);
+    await two.until('the sprint to go on', () => two.busy < before[8] && two.busy > 0, 1000);
+    await two.sees('.hud__ability[data-state="waiting"]', 'that its ability is not ready again');
+    return `${(before[8] / TICK_RATE).toFixed(1)} s of the sprint were left, and still are`;
+  });
+
+  await check('+', 'Without internet the page says so, and it is back at once when there is some', async () => {
+    await device.setOffline(true);
+    shaky.cut();
+    await two.reads('.cover[open] p', 'Your device has no internet.');
+    await two.reads('.cover__note', /^You have [1-6] more seconds? to come back\.$/);
+    await two.shot('unstable-offline');
+    await one.reads('.banner:not([hidden]) .banner__title', 'Ben lost connection');
+    await pause(1800);
+    shaky.restore();
+    await device.setOffline(false);
+    const from = performance.now();
+    await two.until('its way back', () => two.room?.pause?.resumesAt, 3000);
+    const took = performance.now() - from;
+    assert(took < 900, `It takes ${(took / 1000).toFixed(1)} s to come back`);
+    for (const player of both) await player.until('the match to go on', () => player.room!.phase === 'playing', 6000);
+    assert(!(await two.page.locator('.cover').isVisible()), 'The message stays');
+    await assertSameMatch(one, two);
+    await pause(300);
+    await assertSamePicture(one, two);
+    return `${(took / 1000).toFixed(1)} s after the internet`;
+  });
+
+  await check('+', 'Nobody is stuck without internet', async () => {
+    await device.setOffline(true);
+    shaky.cut();
+    // Offered after a while, because most interruptions are shorter.
+    await two.click('Leave match', '.cover');
+    await two.reads('.menu__status', 'No internet. You can still play against a bot.');
+    await two.click('Solo vs bot', '.menu');
+    await two.page.locator('.dialog[open] .choice', { hasText: 'Easy' }).click();
+    await two.reads('.timer', '2:59', 9000);
+    await one.until('the result', () => one.result, (GRACE_SECONDS + 5) * 1000);
+    assert(one.result!.winner === 0 && one.result!.reason === 'forfeit', 'Player 1 does not win');
+    shaky.restore();
+    await device.setOffline(false);
+    await two.page.keyboard.press('Escape');
+    await two.click('Leave match', '.dialog[open]');
+    await two.click('Yes, leave', '.dialog[open]');
+    await two.sees('.menu__status[data-state="online"]', 'the connected menu', 15_000);
+    const board = await two.board('This browser');
+    assert(board.length === 2 && board.some((line) => /^Ben \| You \| .* \| 0 of 1$/.test(line)), `The leaderboard says "${board.join('", "')}"`);
+    noProblems(both);
+    return 'they can leave, and play against a bot meanwhile';
+  });
 };
 
 /* -------------------------------------------------------------- quick match */
@@ -485,7 +804,8 @@ export const quick: Scenario = async (env, check, players) => {
 
 export const mobile: Scenario = async (env, check, players) => {
   const { userAgent } = devices['Pixel 7']!;
-  const [one, two] = await twoPlayers(env, players, { viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent });
+  const upright = { width: 390, height: 760 };
+  const [one, two] = await twoPages(env, players, { viewport: upright, isMobile: true, hasTouch: true, deviceScaleFactor: 2, userAgent });
 
   /** Every control has to be fully on the page, or inside a part that scrolls. */
   const fits = async (player: Player, screen: string): Promise<void> => {
@@ -493,7 +813,7 @@ export const mobile: Scenario = async (env, check, players) => {
       const scope = document.querySelector('dialog[open]') ?? document.body;
       const width = document.documentElement.clientWidth;
       const problems = document.documentElement.scrollWidth > width ? ['the page scrolls sideways'] : [];
-      for (const element of scope.querySelectorAll<HTMLElement>('button, input, .panel, .timer, .seat, .ticket')) {
+      for (const element of scope.querySelectorAll<HTMLElement>('button, input, .panel, .timer, .seat, .ticket, .tile')) {
         if (!element.checkVisibility() || element.closest('.offscreen')) continue;
         const { left, right, top, bottom } = element.getBoundingClientRect();
         const scrolls = element.closest('.dialog__body');
@@ -504,15 +824,39 @@ export const mobile: Scenario = async (env, check, players) => {
     assert(outside.length === 0, `${screen}: ${outside.join('; ')}`);
   };
 
+  await check('20', 'A phone that is held upright gets the advice to turn it', async () => {
+    const hint = (player: Player) => player.page.locator('.dialog--turn');
+    for (const player of [one, two]) await player.reads('.dialog--turn[open] .dialog__title', 'Play in landscape');
+    await fits(one, 'The advice');
+    await one.shot('mobile-advice');
+    // Doing it is the best answer.
+    await two.page.setViewportSize({ width: 760, height: 390 });
+    await hint(two).waitFor({ state: 'hidden' });
+    await two.page.setViewportSize(upright);
+    await hint(one).getByRole('button', { name: /^(Not now|Got it)$/ }).tap();
+    await one.page.reload();
+    await one.sees('.menu__status[data-state="online"]', 'the connected menu');
+    await pause(300);
+    assert(!(await hint(one).isVisible()), 'The advice comes again and again');
+    await enterNames([one, two]);
+  });
+
   await check('20', 'Menu, windows and lobby fit on a phone', async () => {
     await fits(one, 'Menu');
-    for (const name of ['Play online', 'Solo vs bot', 'How to play', 'Settings']) {
+    for (const name of ['Play online', 'Solo vs bot', 'Leaderboard', 'How to play', 'Settings']) {
       await one.page.locator('.menu').getByRole('button', { name, exact: true }).tap();
       await one.sees('.dialog[open]', name);
       await pause(200);
       await fits(one, name);
       await one.page.locator('.dialog[open]').getByRole('button', { name: 'Close' }).tap();
     }
+    await one.page.locator('.menu .me__face').tap();
+    await one.page.locator('.tile', { hasText: 'Lion' }).tap();
+    await one.reads('.choose__name', 'Lion');
+    await pause(200);
+    await fits(one, 'Characters');
+    await one.shot('mobile-characters');
+    await one.page.locator('.choose__done').tap();
     await one.page.locator('.corner').tap();
     await one.sees('.sound', 'the volume controls');
     await fits(one, 'Sound');
@@ -530,9 +874,9 @@ export const mobile: Scenario = async (env, check, players) => {
     await tap(two, '.dialog[open]', 'Join room');
     await two.sees('.lobby', 'the lobby');
     await tap(two, '.lobby', 'Ready');
-    await tap(one, '.lobby', 'Ready');
+    await one.sees('.seat--1 .stamp', "Player 2's ready stamp");
     await fits(one, 'Lobby with two players');
-    await tap(one, '.lobby', 'Start match');
+    await tap(one, '.lobby', 'Ready');
     await Promise.all([one, two].map((player) => player.until('the match to begin', () => player.room?.phase === 'playing', 12_000)));
   }
 
@@ -561,6 +905,25 @@ export const mobile: Scenario = async (env, check, players) => {
     await one.page.locator('.touch__bomb').tap();
     await one.until('its bomb', () => one.of('bomb-placed').length === 1, 1500);
     await two.until("the opponent's bomb", () => two.of('bomb-placed').length === 1, 1500);
+  });
+
+  await check('20', 'The ability has a button of its own', async () => {
+    assert(!(await one.page.locator('.hud__ability').isVisible()), 'There are two buttons for the same ability');
+    await one.until('its ability to be ready', () => one.cooldown === 0, 8000);
+    // A roar is only of use when there is a bomb to blow out.
+    await one.sees('.touch__ability[data-state="idle"]', 'that there is nothing to roar at');
+    const { bomb } = [...one.of('bomb-placed')].at(-1)!;
+    await one.until('the fire to go out', () => one.clock > bomb.detonatesAt + 700, 5000);
+    await one.page.locator('.touch__bomb').tap();
+    await one.until('its second bomb', () => one.of('bomb-placed').length === 2, 1500);
+    await one.sees('.touch__ability[data-state="ready"]', 'that it can roar now');
+    await one.shot('mobile-ability');
+    await one.page.locator('.touch__ability').tap();
+    await two.until('the bomb to be blown out', () => two.of('bombs-blown-out').length === 1, 1500);
+    await assertSameMatch(one, two);
+    assert(one.match!.bombs.length === 0, 'The bomb is still there');
+    await one.sees('.touch__ability[data-state="waiting"] .ability__seconds', 'how long it has to wait now');
+    return 'a roar blows out the bomb';
   });
 
   await check('20', 'Sideways: the arena in the middle, controls at the edges', async () => {
@@ -635,6 +998,9 @@ export const solo: Scenario = async (env, check, players) => {
     assert((await hearts(player, 0)) === 3 && (await hearts(player, 1)) === 3, 'Someone does not have all lives');
   };
 
+  await page.locator('.menu .me__face').click();
+  await player.pick('Tiger');
+
   await check('+', cable ? 'Solo mode works without a connection to the server' : 'Solo mode starts', async () => {
     if (cable) {
       cable.cut();
@@ -665,6 +1031,16 @@ export const solo: Scenario = async (env, check, players) => {
     assert(its.distance >= 1, 'The bot does not move');
     for (const { largest } of [mine, its]) assert(largest < 0.3, `Someone jumps by ${largest.toFixed(2)} tiles`);
     await player.shot('solo-match');
+  });
+
+  await check('+', 'The ability works alone as well', async () => {
+    const dial = (state: string): Promise<void> => player.sees(`.hud__ability[data-state="${state}"]`, `an ability that is ${state}`, 9000);
+    await dial('ready');
+    await page.keyboard.press('e');
+    await dial('waiting');
+    const { cooldownMs } = DEFAULT_RULES.abilities.tiger;
+    await player.reads('.hud__ability .ability__seconds', String(cooldownMs / 1000));
+    return `ready again after ${cooldownMs / 1000} s`;
   });
 
   await check('+', 'A solo match can be paused', async () => {
@@ -725,35 +1101,100 @@ export const solo: Scenario = async (env, check, players) => {
     await player.sees('.lobby', 'the lobby');
     await player.click('Leave', '.lobby');
     await player.sees('.menu', 'the menu');
+  });
+
+  await check('+', 'Scores and names stay in the browser', async () => {
+    const before = await player.board('This browser');
+    assert(before.length === 2, `The leaderboard has ${before.length} lines`);
+    for (const line of [/^Ana \| You \| [\d,]+ \| \d of 2$/, /^Normal bot \| Bot \| [\d,]+ \| \d of 2$/]) {
+      assert(before.some((shown) => line.test(shown)), `The leaderboard says "${before.join('", "')}"`);
+    }
+    await player.shot('solo-menu');
+    await page.reload();
+    await player.sees('.menu__status[data-state="online"]', 'the connected menu');
+    assert(equal(await player.board('This browser'), before), 'The leaderboard is different after loading the page again');
+    // Matches against a bot are worth nothing on the list for everyone.
+    assert(!(await player.board('Everyone')).some((line) => line.includes('| You |')), 'A solo match counts for everyone');
+    assert((await field.inputValue()) === 'Ana', 'The name is gone');
+    // Next to each other, two windows are two players.
+    const second = await page.context().newPage();
+    await second.goto(env.pageUrl);
+    await second.locator('.menu__status[data-state="online"]').waitFor();
+    const name = await second.locator('.menu .field__input').inputValue();
+    assert(/^Player \d{3}$/.test(name), `The second window plays as "${name}"`);
+    await second.close();
     noProblems([player]);
+    return `"${before.join('", "')}"`;
   });
 };
 
 /* ------------------------------------------------------------ hosting, sound */
 
 export const hosting: Scenario = async (env, check, players) => {
-  const requests: string[] = [];
   const player = await env.player('Visitor');
   players.push(player);
-  player.page.on('request', (request) => requests.push(request.url()));
-  await check('18', env.remote ? 'The page works at its public address' : 'The built page works from a sub-folder, as on GitHub Pages', async () => {
-    await player.page.reload({ waitUntil: 'networkidle' });
-    await player.sees('.menu__status[data-state="online"]', 'the connected menu', 60_000);
-    const folder = new URL('.', env.pageUrl).href;
-    const files = requests.filter((url) => url.startsWith('http') && !url.includes('/socket.io/'));
-    const outside = files.filter((url) => !url.startsWith(folder));
-    assert(outside.length === 0, `Files outside the project folder: ${outside.join(', ')}`);
-    assert(await player.page.evaluate(() => document.fonts.check('20px "Dela Gothic One"')), 'The title font is missing');
+  const { page } = player;
+  const files: { url: string; caching: string | undefined }[] = [];
+  page.on('response', (response) => {
+    const url = response.url();
+    if (url.startsWith('http') && !url.includes('/socket.io/')) files.push({ url, caching: response.headers()['cache-control'] });
+  });
+  /** Loads the page at an address. Every file has to come from there. */
+  const visit = async (address: string): Promise<string> => {
+    files.length = 0;
+    await page.goto(address);
+    await page.evaluate(() => document.fonts.ready);
+    const outside = files.filter(({ url }) => !url.startsWith(new URL('.', address).href));
+    assert(outside.length === 0, `Files from elsewhere: ${outside.map(({ url }) => url).join(', ')}`);
+    assert(await page.evaluate(() => document.fonts.check('20px "Dela Gothic One"')), 'The title font is missing');
     noProblems([player]);
     return `${files.length} files, none missing`;
+  };
+  const isConnected = (): Promise<void> => player.sees('.menu__status[data-state="online"]', 'the connected menu', 60_000);
+
+  await check('18', env.remote ? 'The page works at its public address' : 'The built page works at the root of a domain, as on Vercel', async () => {
+    const summary = await visit(env.pageUrl);
+    await isConnected();
+    if (env.remote) return summary;
+    // Files with a fingerprint in their name never change, so browsers may keep them.
+    const named = files.filter(({ url }) => /-[\w-]{8}\.\w+$/.test(url));
+    assert(named.length > 3 && named.every(({ caching }) => caching?.includes('immutable')), 'Browsers are not told to keep the files');
+    return summary;
   });
 
   if (!env.remote) {
+    const at = (path: string): string => new URL(path, env.pageUrl).href;
+    const canPlayAlone = async (): Promise<void> => {
+      assert(await page.locator('.menu').getByRole('button', { name: 'Quick match' }).isDisabled(), 'Online play is offered without a server');
+      await player.click('Solo vs bot', '.menu');
+      await page.locator('.dialog[open] .choice', { hasText: 'Easy' }).click();
+      await player.sees('.hud', 'the match');
+    };
+    await check('18', 'It also works in a sub-folder, as on GitHub Pages', async () => {
+      const summary = await visit(at(FOLDER));
+      await isConnected();
+      return summary;
+    });
+    await check('+', 'Before there is a server, the page says so and solo mode works', async () => {
+      await visit(at(ALONE));
+      await player.reads('.menu__status', /no server address yet/);
+      await canPlayAlone();
+    });
+    await check('+', 'A page that the server does not know says so and solo mode works', async () => {
+      // The server only accepts "localhost". To a browser, this is another website.
+      const address = new URL(env.pageUrl);
+      address.hostname = '127.0.0.1';
+      await visit(address.href);
+      await player.reads('.menu__status', /does not accept players from this address/, 15_000);
+      await canPlayAlone();
+      await visit(env.pageUrl);
+      await isConnected();
+    });
     await check('19', 'The production server answers its health check and refuses other sites', async () => {
       const health = (await (await fetch(`${env.serverUrl}/health`)).json()) as { status: string };
       assert(health.status === 'ok', `The health check says ${JSON.stringify(health)}`);
       const accepted = async (origin: string): Promise<boolean> => {
-        const socket = io(env.serverUrl, { transports: ['websocket'], reconnection: false, forceNew: true, extraHeaders: { origin }, auth: { protocol: PROTOCOL_VERSION, name: 'Test', token: null } });
+        const socket = io(env.serverUrl, { transports: ['websocket'], reconnection: false, forceNew: true, extraHeaders: { origin }, auth: { protocol: PROTOCOL_VERSION, name: 'Test', character: 'tiger', token: null } });
         const result = await new Promise<boolean>((done) => {
           socket.on('session:ready', () => done(true));
           socket.on('connect_error', () => done(false));
@@ -767,7 +1208,6 @@ export const hosting: Scenario = async (env, check, players) => {
   }
 
   await check('+', 'Sound plays after the first click, and can be adjusted and muted', async () => {
-    const { page } = player;
     /** The loudest moment within two seconds, after a change has settled. */
     const listen = async (): Promise<number> => {
       await pause(700);

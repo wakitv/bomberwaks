@@ -11,7 +11,7 @@ import {
   SpriteMaterial,
   type ShaderMaterial,
 } from 'three';
-import type { Dir, PlayerSlot } from '@bomberwaks/shared';
+import type { CharacterId, Dir, PlayerSlot } from '@bomberwaks/shared';
 import { Character } from './Character';
 import { shieldMaterial } from './Fire';
 import { TEAM } from './palette';
@@ -27,7 +27,14 @@ export interface PlayerFrame {
   /** Milliseconds of shield left. */
   shieldLeft: number;
   protected: boolean;
+  /** Milliseconds for which the ability still goes on. */
+  busy: number;
+  /** The opponent has slowed them down. */
+  slowed: boolean;
 }
+
+/** The ring of someone who has been slowed down. */
+const SLOWED = 0xa66bff;
 
 function tagTexture(name: string, slot: PlayerSlot): CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -58,7 +65,7 @@ function tagTexture(name: string, slot: PlayerSlot): CanvasTexture {
 export class PlayerView {
   readonly group = new Group();
   readonly character: Character;
-  private readonly ring: Mesh;
+  private readonly ring: Mesh<RingGeometry, MeshBasicMaterial>;
   private readonly shield: Mesh;
   private readonly shieldSkin: ShaderMaterial;
   private readonly tag: Sprite;
@@ -67,8 +74,11 @@ export class PlayerView {
   private time = 0;
   private shieldPop = 0;
 
-  constructor(readonly slot: PlayerSlot) {
-    this.character = new Character(slot);
+  constructor(
+    readonly slot: PlayerSlot,
+    character: CharacterId,
+  ) {
+    this.character = new Character(character, slot);
     this.group.add(this.character.root);
 
     const ringMaterial = new MeshBasicMaterial({ color: TEAM[slot].bright, transparent: true, opacity: 0.85, depthWrite: false });
@@ -120,9 +130,13 @@ export class PlayerView {
     this.time += dt;
     this.group.position.set(frame.x, 0, frame.z);
     this.character.face(frame.facing);
-    this.character.setFlicker(frame.protected && !frame.shielded);
+    // Nothing hurts a rhino during its charge either. But that is over soon, and it should look strong.
+    const isCharging = this.character.id === 'rhino' && frame.busy > 0;
+    this.character.setFlicker(frame.protected && !frame.shielded && !isCharging);
+    this.character.setBusy(frame.busy > 0);
     this.character.update(dt, frame.speed);
-    this.ring.rotation.y = this.time * 1.6;
+    this.ring.rotation.y += dt * (frame.slowed ? -0.5 : 1.6);
+    this.ring.material.color.setHex(frame.slowed ? SLOWED : TEAM[this.slot].bright);
     this.pointer.position.y = 2.02 + Math.sin(this.time * 5) * 0.07;
     this.pointer.rotation.y = this.time * 2;
 

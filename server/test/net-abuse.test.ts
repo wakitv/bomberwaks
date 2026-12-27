@@ -85,7 +85,7 @@ describe('cheating and abuse', () => {
   it('drops a connection that sends an oversized message', async () => {
     const { url } = await startServer();
     const client = await TestClient.connect(url);
-    client.socket.emit('profile:rename', { name: 'x'.repeat(50_000) });
+    client.socket.emit('profile:update', { name: 'x'.repeat(50_000), character: 'cat' });
     await until('the connection to close', () => !client.socket.connected);
   });
 });

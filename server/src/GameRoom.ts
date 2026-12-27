@@ -9,6 +9,7 @@ import {
   type MemberView,
   type Pair,
   type PlayerSlot,
+  type Profile,
   type RandomSource,
   type Reply,
   type RoomPhase,
@@ -16,21 +17,28 @@ import {
   type SeriesScore,
 } from '@bomberwaks/shared';
 import type { ServerConfig } from './config';
-import { fail, ok, type RoomChannel } from './types';
+import { fail, ok, type Guest, type RoomChannel } from './types';
 
-interface Member {
+interface Member extends Profile {
   readonly playerId: string;
-  name: string;
+  account: string | null;
   ready: boolean;
   wantsRematch: boolean;
   online: boolean;
   offlineSince: number;
-  /** When to stop waiting for this player. Set while they are offline. */
+  /** When this player's place is given up. Set while they are offline. */
   deadline: number | null;
-  /** Waiting time this player may still use in the current match. */
+  /** How long the current match still stands still for this player. */
   patience: number;
   lastHeardAt: number;
 }
+
+/** Once a match has waited long enough for a player, it goes on, and they have this long to come back. */
+const LAST_GRACE_MS = 5000;
+/** A longer gap than this between two ticks means that this process itself was held up. */
+const HICCUP_MS = 300;
+/** Play goes on before the players have heard of it, and their answer needs its time as well. */
+const FIRST_WORD_MS = 1000;
 
 export interface RoomOptions {
   code: string;
@@ -38,7 +46,8 @@ export interface RoomOptions {
   config: ServerConfig;
   channel: RoomChannel;
   now: number;
-  onMatchEnd?: (result: MatchResult) => void;
+  /** `accounts` are those the players had when the match began. */
+  onMatchEnd?: (result: MatchResult, accounts: Pair<string | null>) => void;
   /** Called when a player is dropped for being away too long. */
   onDropped?: (playerId: string) => void;
   random?: RandomSource;
@@ -49,8 +58,8 @@ export interface RoomOptions {
  *
  *   lobby -> countdown -> playing <-> paused -> results -> countdown or lobby
  *
- * The player in place 0 is the host, plays blue, and is the only one who can
- * start a match.
+ * A match starts by itself once both players are ready. The player in place 0 is
+ * the host, who opened the room, and plays blue.
  */
 export class GameRoom {
   readonly code: string;
@@ -65,9 +74,12 @@ export class GameRoom {
   private members: Pair<Member | null> = [null, null];
   private series: SeriesScore = { wins: [0, 0], draws: 0 };
   private sim: GameSimulation | null = null;
+  /** Whose record the current match belongs to. */
+  private accounts: Pair<string | null> = [null, null];
   private countdownEndsAt: number | null = null;
   private resumesAt: number | null = null;
   private lastMapId: string | undefined;
+  private tickedAt: number;
 
   constructor(options: RoomOptions) {
     this.options = options;
@@ -75,7 +87,7 @@ export class GameRoom {
     this.kind = options.kind;
     this.config = options.config;
     this.channel = options.channel;
-    this.lastActivityAt = options.now;
+    this.lastActivityAt = this.tickedAt = options.now;
     this.random = options.random ?? seededRandom(randomInt(2 ** 32));
   }
 
@@ -108,10 +120,12 @@ export class GameRoom {
         playerId: member.playerId,
         slot: index as PlayerSlot,
         name: member.name,
+        character: member.character,
         isHost: index === 0,
         ready: member.ready,
         online: member.online,
         wantsRematch: member.wantsRematch,
+        graceMs: this.graceOf(member),
       },
     ) as RoomView['members'];
     const deadlines = this.members.flatMap((member) => (member?.deadline != null ? [member.deadline] : []));
@@ -125,7 +139,7 @@ export class GameRoom {
       pause:
         this.phase === 'paused'
           ? {
-              waitingFor: ([0, 1] as const).filter((slot) => this.members[slot]?.online === false),
+              waitingFor: ([0, 1] as const).filter((slot) => this.isAwaited(this.members[slot])),
               forfeitAt: deadlines.length ? Math.min(...deadlines) : null,
               resumesAt: this.resumesAt,
             }
@@ -135,13 +149,15 @@ export class GameRoom {
 
   /* ------------------------------------------------------------------ lobby */
 
-  add(playerId: string, name: string, now: number): Reply<RoomView> {
+  add(playerId: string, { name, character, account = null }: Guest, now: number): Reply<RoomView> {
     if (this.members[0] && this.members[1]) return fail('room-full');
     if (this.phase !== 'lobby') return fail('match-in-progress');
     const slot = this.members[0] ? 1 : 0;
     this.members[slot] = {
       playerId,
+      account,
       name,
+      character,
       ready: false,
       wantsRematch: false,
       online: true,
@@ -154,29 +170,25 @@ export class GameRoom {
     return ok(this.view());
   }
 
-  rename(playerId: string, name: string): void {
+  /** A new name or character. A match that is already on keeps the old ones until it is over. */
+  setProfile(playerId: string, { name, character, account = null }: Guest): void {
     const member = this.member(playerId);
-    if (!member || member.name === name) return;
+    if (!member) return;
+    member.account = account;
+    if (member.name === name && member.character === character) return;
     member.name = name;
+    member.character = character;
     this.publish();
   }
 
+  /** The second player to be ready starts the match. */
   setReady(playerId: string, ready: boolean, now: number): Reply<null> {
     const member = this.member(playerId);
     if (!member) return fail('not-in-room');
     if (this.phase !== 'lobby') return fail('wrong-phase');
     member.ready = ready;
-    this.touch(now);
-    return ok(null);
-  }
-
-  start(playerId: string, now: number): Reply<null> {
-    const slot = this.slotOf(playerId);
-    if (slot === null) return fail('not-in-room');
-    if (slot !== 0) return fail('not-host');
-    if (this.phase !== 'lobby') return fail('wrong-phase');
-    if (!this.members.every((member) => member?.ready && member.online)) return fail('not-everyone-ready');
-    this.beginMatch(now);
+    if (this.members.every((other) => other?.ready && other.online)) this.beginMatch(now);
+    else this.touch(now);
     return ok(null);
   }
 
@@ -220,17 +232,18 @@ export class GameRoom {
     if (slot === null || !member?.online) return;
     member.online = false;
     member.offlineSince = now;
-    if (this.inMatch) {
-      // The match stands still, exactly as it is, until the player is back.
-      member.deadline = now + Math.min(this.config.reconnectGraceMs, member.patience);
-      this.sim!.dropInputs(slot);
-      this.phase = 'paused';
-      this.countdownEndsAt = null;
-      this.resumesAt = null;
-    } else {
-      member.deadline = now + this.config.lobbyGraceMs;
+    member.deadline = now + this.graceOf(member);
+    if (!this.inMatch) {
       member.ready = false;
       member.wantsRematch = false;
+    } else {
+      this.sim!.dropInputs(slot);
+      if (this.isAwaited(member)) {
+        // The match stands still, exactly as it is, until the player is back.
+        this.phase = 'paused';
+        this.countdownEndsAt = null;
+        this.resumesAt = null;
+      }
     }
     this.publish();
   }
@@ -243,13 +256,24 @@ export class GameRoom {
     // Input numbers continue from the last one applied, so forget what is queued.
     this.sim?.dropInputs(slot);
     if (member.online) return;
+    const wasAwaited = this.phase === 'paused' && this.isAwaited(member);
     member.online = true;
     member.deadline = null;
-    member.patience = Math.max(0, member.patience - (now - member.offlineSince));
-    if (this.phase === 'paused' && this.members.every((other) => other?.online)) {
-      this.resumesAt = now + this.config.resumeMs;
-    }
+    // The countdown until play goes on is waiting time, too. Otherwise, many short gaps could hold up a match for ever.
+    if (wasAwaited) member.patience = Math.max(0, member.patience - (now - member.offlineSince) - this.config.resumeMs);
+    if (wasAwaited && !this.members.some((other) => this.isAwaited(other))) this.resumesAt = now + this.config.resumeMs;
     this.publish();
+  }
+
+  /** How long a player may stay away, if they are lost now. */
+  private graceOf({ patience }: Member): number {
+    if (!this.inMatch) return this.config.lobbyGraceMs;
+    return Math.min(this.config.reconnectGraceMs, Math.max(patience, LAST_GRACE_MS));
+  }
+
+  /** Whether a match stands still for a player. Nobody has to wait for the same one for ever. */
+  private isAwaited(member: Member | null): boolean {
+    return member !== null && !member.online && member.patience > 0;
   }
 
   /** Applies a player's input. Also proves that their connection is alive. */
@@ -267,6 +291,14 @@ export class GameRoom {
 
   /** Called 30 times a second. */
   tick(now: number): void {
+    // While this process was held up, nobody could be heard. That is not the players' fault.
+    if (now - this.tickedAt > HICCUP_MS) for (const member of this.members) if (member) member.lastHeardAt = now;
+    this.tickedAt = now;
+
+    if (this.inMatch) {
+      const missing = this.overdue(now);
+      if (missing.length > 0) return this.dropForfeited(missing, now);
+    }
     switch (this.phase) {
       case 'countdown':
         if (now >= this.countdownEndsAt!) this.play(now);
@@ -275,12 +307,9 @@ export class GameRoom {
         this.checkForStalls(now);
         if (this.phase === 'playing') this.step(now);
         break;
-      case 'paused': {
-        const missing = this.overdue(now);
-        if (missing.length > 0) this.dropForfeited(missing, now);
-        else if (this.resumesAt !== null && now >= this.resumesAt) this.play(now);
+      case 'paused':
+        if (this.resumesAt !== null && now >= this.resumesAt) this.play(now);
         break;
-      }
       case 'lobby':
       case 'results':
         for (const slot of this.overdue(now)) {
@@ -329,13 +358,14 @@ export class GameRoom {
     this.sim = new GameSimulation({
       matchId: randomUUID(),
       players: [
-        { playerId: one.playerId, name: one.name },
-        { playerId: two.playerId, name: two.name },
+        { playerId: one.playerId, name: one.name, character: one.character },
+        { playerId: two.playerId, name: two.name, character: two.character },
       ],
       rules: this.config.rules,
       arena,
       random: this.random,
     });
+    this.accounts = [one.account, two.account];
     for (const member of [one, two]) {
       member.wantsRematch = false;
       member.patience = this.config.reconnectBudgetMs;
@@ -350,7 +380,7 @@ export class GameRoom {
     this.phase = 'playing';
     this.countdownEndsAt = null;
     this.resumesAt = null;
-    for (const member of this.members) if (member) member.lastHeardAt = now;
+    for (const member of this.members) if (member) member.lastHeardAt = now + FIRST_WORD_MS;
     this.publish();
   }
 
@@ -385,7 +415,7 @@ export class GameRoom {
       if (!member.online) member.deadline = now + this.config.lobbyGraceMs;
     }
     this.channel.broadcast('match:end', result);
-    this.options.onMatchEnd?.(result);
+    this.options.onMatchEnd?.(result, this.accounts);
     this.touch(now);
   }
 

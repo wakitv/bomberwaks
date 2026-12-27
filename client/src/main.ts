@@ -3,6 +3,7 @@ import '@fontsource/barlow-semi-condensed/latin-500.css';
 import '@fontsource/barlow-semi-condensed/latin-600.css';
 import '@fontsource/barlow-semi-condensed/latin-700.css';
 import './style.css';
+import { Accounts } from './accounts';
 import { App } from './App';
 import { h } from './ui/dom';
 
@@ -16,8 +17,8 @@ const fonts = Promise.race([
 ]);
 
 try {
-  await fonts;
-  const app = new App(canvas, root);
+  const [accounts] = await Promise.all([Accounts.open(), fonts]);
+  const app = new App(canvas, root, accounts);
   root.querySelector('.boot')?.remove();
   app.start();
 } catch (error) {

@@ -1,4 +1,4 @@
-import type { ClientToServerEvents, ErrorCode, Reply, ServerToClientEvents } from '@bomberwaks/shared';
+import type { ClientToServerEvents, ErrorCode, Profile, Reply, ServerToClientEvents } from '@bomberwaks/shared';
 
 type EventName<Events> = Extract<keyof Events, string>;
 
@@ -13,6 +13,12 @@ export interface RoomChannel {
     event: E,
     ...args: Parameters<ServerToClientEvents[E]>
   ): void;
+}
+
+/** Who sits down in a room. */
+export interface Guest extends Profile {
+  /** Whose record the matches belong to. Other players never get to see it. */
+  account?: string | null;
 }
 
 export type ClientEventName = EventName<ClientToServerEvents>;

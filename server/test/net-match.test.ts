@@ -8,7 +8,7 @@ describe('rooms over the network', () => {
     const [host, guest, code] = await openRoom(url);
     expect(code).toMatch(/^[A-HJKMNP-Z2-9]{6}$/);
     await until('the same view', () => JSON.stringify(host.room) === JSON.stringify(guest.room));
-    expect(host.room!.members.map((member) => member?.name)).toEqual(['Ana', 'Ben']);
+    expect(host.room!.members.map((member) => [member?.name, member?.character])).toEqual([['Ana', 'tiger'], ['Ben', 'panda']]);
     expect([host.slot, guest.slot]).toEqual([0, 1]);
   });
 
@@ -32,7 +32,20 @@ describe('rooms over the network', () => {
       expect(await third.ask('room:join', payload)).toEqual({ ok: false, error: 'room-not-found' });
     }
     expect(await third.ask('room:ready', { ready: true })).toEqual({ ok: false, error: 'not-in-room' });
-    expect(await third.ask('room:start')).toEqual({ ok: false, error: 'not-in-room' });
+  });
+
+  it('shows a new name or character to the opponent, and refuses nonsense', async () => {
+    const { url } = await startServer();
+    const [host, guest] = await openRoom(url);
+    expect(await guest.ask('profile:update', { name: ' Benny ', character: 'dragon' })).toEqual({ ok: true, data: null });
+    await until('the change', () => host.room!.members[1]!.character === 'dragon');
+    expect(host.room!.members[1]).toMatchObject({ name: 'Benny', character: 'dragon' });
+    for (const payload of [null, 5, {}, { name: 'Ben' }, { character: 'dog' }, { name: '  ', character: 'dog' }, { name: 'Ben', character: 'wolf' }]) {
+      expect(await guest.ask('profile:update', payload)).toEqual({ ok: false, error: 'bad-request' });
+    }
+    await startMatch(host, guest);
+    expect(host.match!.players.map(({ name, character }) => [name, character])).toEqual([['Ana', 'tiger'], ['Benny', 'dragon']]);
+    expect(guest.match!.players).toEqual(host.match!.players);
   });
 
   it('keeps rooms apart', async () => {
@@ -70,7 +83,7 @@ describe('matches over the network', () => {
   });
 
   it('synchronizes bombs and explosions, and declares the survivor the winner', async () => {
-    const { url, store } = await startServer();
+    const { url } = await startServer();
     const [host, guest] = await openRoom(url);
     await startMatch(host, guest);
     for (let lives = 3; lives > 0; lives--) {
@@ -84,7 +97,6 @@ describe('matches over the network', () => {
     expect(host.events).toEqual(guest.events);
     expect(host.of('bomb-placed').map(({ bomb }) => bomb.owner)).toEqual([1, 1, 1]);
     expect(host.of('explosion').flatMap(({ blasts }) => blasts.map((blast) => blast.id))).toEqual(host.of('bomb-placed').map(({ bomb }) => bomb.id));
-    expect(store.recent).toEqual([host.result]);
   });
 
   it('calls a simultaneous elimination a draw', async () => {

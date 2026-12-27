@@ -1,3 +1,4 @@
+import type { CharacterId } from './characters';
 import type { GameRules } from './rules';
 
 /** 0 is Player 1 (blue, bottom-left). 1 is Player 2 (red, top-right). */
@@ -57,6 +58,8 @@ export type BlastCorners = [0 | 1, 0 | 1, 0 | 1, 0 | 1];
 export interface BlastState {
   /** The ID of the bomb that caused it. */
   id: number;
+  /** It came out of a dragon and not out of a bomb. That does not hurt the dragon itself. */
+  isBreath: boolean;
   owner: PlayerSlot;
   col: number;
   row: number;
@@ -95,9 +98,14 @@ export interface PlayerStats {
   bombsPlaced: number;
 }
 
-export interface MatchPlayerInfo {
-  playerId: string;
+/** How a player appears to others. */
+export interface Profile {
   name: string;
+  character: CharacterId;
+}
+
+export interface MatchPlayerInfo extends Profile {
+  playerId: string;
 }
 
 export type MatchEndReason = 'elimination' | 'time' | 'forfeit' | 'abandoned';
@@ -143,6 +151,10 @@ export type MotionWire = [
   moving: 0 | 1,
   /** The last input the server has applied for this player. */
   ackSeq: number,
-  /** Ticks left on a buffered bomb press. Needed to replay inputs exactly. */
+  /** Ticks left on whatever matters for the next inputs, so that they can be replayed exactly. */
   bombBuffer: number,
+  abilityBuffer: number,
+  cooldown: number,
+  busy: number,
+  slowed: number,
 ];

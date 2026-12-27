@@ -1,4 +1,6 @@
-import { POSITION_SCALE } from './constants';
+import type { CharacterId } from './characters';
+import { POSITION_SCALE, TICK_RATE, ticksIn } from './constants';
+import { speedForLevel, type GameRules } from './rules';
 import { Dir, type GridPos } from './types';
 
 /*
@@ -8,6 +10,10 @@ import { Dir, type GridPos } from './types';
  * A player always stands on the line between two neighbouring tile centres, so
  * at least one coordinate is a whole number at any time. That keeps everyone
  * aligned to the grid and makes collisions exact: nothing can be clipped into.
+ *
+ * Everything that changes the way a player moves is counted in inputs, one per
+ * tick, and not in time. So both sides agree on it to the tick, whatever the
+ * connection does.
  */
 
 export interface MotionWorld {
@@ -22,8 +28,15 @@ export interface MotionBody {
   y: number;
   facing: Dir;
   moving: boolean;
-  /** Ticks for which an early bomb press is still remembered. */
+  /** Ticks for which an early press is still remembered. */
   bombBuffer: number;
+  abilityBuffer: number;
+  /** Ticks until the ability is ready again. */
+  cooldown: number;
+  /** Ticks for which the ability goes on: a sprint, a charge, a deep breath, or digging. */
+  busy: number;
+  /** Ticks for which the opponent has slowed this player down. */
+  slowed: number;
 }
 
 /** One tick of player input. */
@@ -34,57 +47,102 @@ export interface InputCommand {
   /** Another direction still held. Used while `dir` is blocked, so turns can be pressed early. */
   alt: Dir;
   bomb: boolean;
+  ability: boolean;
 }
 
-/** How long a bomb press waits for a free tile or a free bomb slot. */
-const BOMB_BUFFER_TICKS = 5;
+/** The player behind a body, and what they can do to the world around them. */
+export interface Actor {
+  character: CharacterId;
+  speedLevel: number;
+  rules: GameRules;
+  world: MotionWorld;
+  /** Returns false if no bomb can be placed there now. */
+  placeBomb(cell: GridPos): boolean;
+  /** Returns false if it would do nothing right now. */
+  useAbility(): boolean;
+  /** Called when `busy` has run out. */
+  endAbility(): void;
+  /** Breaks a crate in the way of a charge. Returns false for anything else. */
+  smash(col: number, row: number): boolean;
+}
+
+/** How long a press waits until it is possible: for a free tile, a free bomb, or an ability that is ready. */
+const BUFFER_TICKS = 5;
 /** How far a player is nudged sideways to get around a corner, in tiles. */
 const CORNER_ASSIST = 0.7;
 const EPSILON = 1e-6;
 
 const quantize = (value: number): number => Math.round(value * POSITION_SCALE) / POSITION_SCALE;
 
+export function createBody({ col, row }: GridPos, facing: Dir, rules: GameRules): MotionBody {
+  return { x: col, y: row, facing, moving: false, bombBuffer: 0, abilityBuffer: 0, cooldown: ticksIn(rules.firstAbilityMs), busy: 0, slowed: 0 };
+}
+
 /** The tile a player counts as standing on. */
 export function occupiedCell(body: Pick<MotionBody, 'x' | 'y'>): GridPos {
   return { col: Math.round(body.x), row: Math.round(body.y) };
 }
 
-/**
- * Applies one input: a bomb if one is wanted and allowed, then movement.
- * Returns the tile where a bomb was placed, or null.
- */
-export function stepBody(
-  body: MotionBody,
-  command: InputCommand,
-  speed: number,
-  tickSeconds: number,
-  world: MotionWorld,
-  tryPlaceBomb: (cell: GridPos) => boolean,
-): GridPos | null {
-  let placed: GridPos | null = null;
-  if (command.bomb) body.bombBuffer = BOMB_BUFFER_TICKS;
+/** Whether the ability leaves no time for anything else. A sprint does. */
+export const isOccupied = ({ busy }: Pick<MotionBody, 'busy'>, character: CharacterId): boolean => busy > 0 && character !== 'tiger';
+
+/** Tiles per second, with everything that makes a player faster or slower at the moment. */
+export function speedOf({ busy, slowed }: Pick<MotionBody, 'busy' | 'slowed'>, { character, speedLevel, rules }: Pick<Actor, 'character' | 'speedLevel' | 'rules'>): number {
+  if (busy > 0 && character === 'rhino') {
+    const { reach, activeMs } = rules.abilities.rhino;
+    return (reach * 1000) / activeMs;
+  }
+  const speed = speedForLevel(rules, speedLevel) + (busy > 0 && character === 'tiger' ? rules.sprintBonus : 0);
+  return slowed > 0 ? speed * rules.slowFactor : speed;
+}
+
+/** Applies one input: a bomb if one is wanted and allowed, then movement, then the ability. */
+export function stepBody(body: MotionBody, command: InputCommand, actor: Actor): void {
+  const { character, world } = actor;
+  const distance = speedOf(body, actor) / TICK_RATE;
+  if (command.bomb) body.bombBuffer = BUFFER_TICKS;
+  if (command.ability) body.abilityBuffer = BUFFER_TICKS;
+  if (body.cooldown > 0) body.cooldown--;
+  if (body.slowed > 0) body.slowed--;
+
+  const occupied = isOccupied(body, character);
+  if (body.busy > 0) body.busy--;
+  if (occupied) {
+    body.moving = false;
+    if (character === 'rhino') {
+      body.moving = advance(body, body.facing, distance, {
+        hasBomb: (col, row) => world.hasBomb(col, row),
+        isSolid: (col, row) => world.isSolid(col, row) && !actor.smash(col, row),
+      });
+      // Whatever does not give way ends the charge.
+      if (!body.moving) body.busy = 0;
+    }
+    if (body.busy === 0) actor.endAbility();
+    return;
+  }
+
   if (body.bombBuffer > 0) {
-    const cell = occupiedCell(body);
-    if (tryPlaceBomb(cell)) {
-      placed = cell;
-      body.bombBuffer = 0;
-    } else {
-      body.bombBuffer--;
+    if (actor.placeBomb(occupiedCell(body))) body.bombBuffer = 0;
+    else body.bombBuffer--;
+  }
+
+  body.moving = false;
+  if (command.dir !== Dir.None) {
+    body.facing = command.dir;
+    body.moving = advance(body, command.dir, distance, world);
+    if (!body.moving && command.alt !== Dir.None && command.alt !== command.dir) {
+      body.moving = advance(body, command.alt, distance, world);
+      if (body.moving) body.facing = command.alt;
     }
   }
 
-  const distance = speed * tickSeconds;
-  if (command.dir === Dir.None) {
-    body.moving = false;
-    return placed;
+  if (body.abilityBuffer === 0) return;
+  if (body.cooldown === 0 && actor.useAbility()) {
+    body.abilityBuffer = 0;
+    body.cooldown = ticksIn(actor.rules.abilities[character].cooldownMs);
+  } else {
+    body.abilityBuffer--;
   }
-  body.facing = command.dir;
-  body.moving = advance(body, command.dir, distance, world);
-  if (!body.moving && command.alt !== Dir.None && command.alt !== command.dir) {
-    body.moving = advance(body, command.alt, distance, world);
-    if (body.moving) body.facing = command.alt;
-  }
-  return placed;
 }
 
 /** Moves up to `budget` tiles in a direction. Returns whether the body moved at all. */
@@ -102,7 +160,7 @@ function advance(body: MotionBody, dir: Dir, budget: number, world: MotionWorld)
   const blocked = (a: number, c: number): boolean => {
     const col = horizontal ? a : c;
     const row = horizontal ? c : a;
-    return world.isSolid(col, row) || world.hasBomb(col, row);
+    return world.hasBomb(col, row) || world.isSolid(col, row);
   };
 
   if (!Number.isInteger(across)) {

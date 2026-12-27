@@ -13,7 +13,7 @@ import {
 } from 'three';
 
 /** How a particle is drawn. */
-export const Shape = { Glow: 0, Puff: 1, Spark: 2, Star: 3, Ring: 4 } as const;
+export const Shape = { Glow: 0, Puff: 1, Spark: 2, Star: 3, Ring: 4, Note: 5 } as const;
 export type Shape = (typeof Shape)[keyof typeof Shape];
 
 export interface ParticleOptions {
@@ -69,6 +69,9 @@ const vertexShader = /* glsl */ `
       vec2 flow = (viewMatrix * vec4(speed, 0.0)).xy;
       angle = atan(flow.y, flow.x);
       corner.x *= 1.0 + min(length(speed) * 0.32, 5.0);
+    } else if (aColorB.w > 4.5) {
+      // Notes stay upright, and sway to the beat.
+      angle = sin(age * 7.0 + aTurn.x) * 0.35;
     }
     float c = cos(angle), s = sin(angle);
     view.xy += mat2(c, s, -s, c) * corner * size;
@@ -114,8 +117,15 @@ const fragmentShader = /* glsl */ `
       vec2 p = abs(vUv);
       float ray = max(0.0, 1.0 - (p.x * p.y * 26.0 + d * 0.95));
       alpha = ray * (0.6 + 0.4 * sin(vAge * 40.0 + vSeed * 6.3)) * fade;
-    } else {
+    } else if (vShape < 4.5) {
       alpha = smoothstep(0.62, 0.82, d) * smoothstep(1.0, 0.88, d) * (1.0 - vAge);
+    } else {
+      // A music note: a tilted head, a stem and a flag.
+      vec2 head = mat2(0.92, -0.39, 0.39, 0.92) * (vUv - vec2(-0.26, -0.56));
+      float note = length(head * vec2(1.0, 1.4)) - 0.36;
+      note = min(note, max(abs(vUv.x - 0.06) - 0.075, abs(vUv.y - 0.12) - 0.72));
+      note = min(note, max(abs(vUv.y - 0.7 + vUv.x * 0.7) - 0.15, abs(vUv.x - 0.32) - 0.33));
+      alpha = smoothstep(0.05, -0.03, note) * fade;
     }
     alpha *= vColor.a;
     if (alpha < 0.004) discard;

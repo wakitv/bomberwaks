@@ -1,16 +1,18 @@
 import { io, type Socket } from 'socket.io-client';
 import {
   PROTOCOL_VERSION,
+  withScheme,
   type ClientToServerEvents,
   type ConnectRefusal,
   type ErrorCode,
   type HandshakeAuth,
+  type Identity,
   type InputWire,
   type Reply,
   type ServerToClientEvents,
   type SessionReady,
 } from '@bomberwaks/shared';
-import { deviceStorage, tabStorage } from './storage';
+import { tabStorage } from './storage';
 
 export type LinkState =
   /** Trying to reach the server for the first time. */
@@ -25,6 +27,8 @@ export type LinkState =
   /** This build does not know where its server is. */
   | 'unconfigured';
 
+/** Why there is no connection. Only the last reason is found out by the page itself. */
+export type Refusal = ConnectRefusal | 'unknown-address';
 export type RequestError = ErrorCode | 'offline';
 export type Answer<T> = { ok: true; data: T } | { ok: false; error: RequestError };
 
@@ -34,14 +38,23 @@ type DataOf<E extends RequestName> = AckOf<E> extends (reply: Reply<infer T>) =>
 type PayloadOf<E extends RequestName> = Parameters<ClientToServerEvents[E]> extends [infer P, unknown] ? [P] : [];
 
 const WAKING_AFTER_MS = 4000;
-const PING_EVERY_MS = 2000;
+/** How often the server is asked for a sign of life: while every moment counts, and otherwise. */
+const ASK_EVERY_MS = { urgent: 1000, calm: 2000 };
+/** A dead line looks just like a quiet one. Without an answer for this long, a new line is quicker than waiting. */
+const GIVE_UP_MS = 3000;
+const LONGEST_GIVE_UP_MS = 12_000;
+const WATCH_EVERY_MS = 250;
+/** Browsers put pages in the background to sleep. After a break this long, nothing is known about the line. */
+const ASLEEP_MS = 2500;
+/** How long one attempt to connect may take: the first time, when a sleeping server has to wake up, and later. */
+const TIMEOUT_MS = { first: 10_000, again: 6000 };
 
 /** The address comes from the build settings. During development it is this machine. */
 export function serverAddress(): string | null {
   const configured = import.meta.env.VITE_SERVER_URL?.trim();
   if (!configured) return import.meta.env.DEV ? `${location.protocol}//${location.hostname}:3001` : null;
   try {
-    const url = new URL(configured.replace(/^ws/, 'http'));
+    const url = new URL(withScheme(configured).replace(/^ws/, 'http'));
     // A secure page may only talk to a secure server. This also turns ws:// into wss://.
     if (location.protocol === 'https:' && url.hostname !== 'localhost') url.protocol = 'https:';
     return url.origin;
@@ -51,6 +64,10 @@ export function serverAddress(): string | null {
 }
 
 export interface ConnectionHooks {
+  /** Who is playing. Asked again for every connection. */
+  identity(): Identity;
+  /** Whether a match is on, so that a dead line has to be noticed quickly. */
+  isUrgent(): boolean;
   onState(state: LinkState): void;
   onReady(session: SessionReady): void;
   events: Omit<{ [E in keyof ServerToClientEvents]: ServerToClientEvents[E] }, 'session:ready' | 'session:replaced'>;
@@ -59,16 +76,28 @@ export interface ConnectionHooks {
 /** The line to the game server. Reconnects by itself, and proves who we are each time. */
 export class Connection {
   state: LinkState = 'connecting';
-  refusal: ConnectRefusal | null = null;
+  refusal: Refusal | null = null;
   /** Round-trip time in milliseconds. */
   ping: number | null = null;
   playersOnline = 0;
   playerId: string | null = null;
-  name = deviceStorage.get('name') ?? '';
+  /** When the server was heard for the last time, on the clock of performance.now(). */
+  heardAt = 0;
   private readonly socket: Socket<ServerToClientEvents, ClientToServerEvents> | null;
   /** Server time minus local time, from the quickest recent pings. */
   private clockOffset = 0;
   private clockSamples: { rtt: number; offset: number }[] = [];
+  /** The first question the server has not answered yet, and the last one it was asked. */
+  private askedAt: number | null = null;
+  private lastAskedAt = 0;
+  private watchedAt = 0;
+  private giveUpMs = GIVE_UP_MS;
+  /** Attempts in a row that failed although the server was awake. */
+  private unexplained = 0;
+  private isDiagnosing = false;
+  /** Whether the server is being told about a new player, name or character, and whether that is outdated already. */
+  private isUpdating = false;
+  private isOutdated = false;
 
   constructor(private readonly hooks: ConnectionHooks) {
     const address = serverAddress();
@@ -80,7 +109,7 @@ export class Connection {
     const socket: Socket<ServerToClientEvents, ClientToServerEvents> = io(address, {
       // Called again for every attempt, so a reconnect always carries the token.
       auth: (send) => {
-        const auth: HandshakeAuth = { protocol: PROTOCOL_VERSION, name: this.name, token: tabStorage.get('token') };
+        const auth: HandshakeAuth = { protocol: PROTOCOL_VERSION, ...hooks.identity(), token: tabStorage.get('token') };
         send(auth);
       },
       // Straight to WebSocket. Plain HTTP is the fallback for networks that block it.
@@ -88,31 +117,49 @@ export class Connection {
       tryAllTransports: true,
       autoConnect: false,
       reconnectionDelay: 400,
-      reconnectionDelayMax: 3000,
-      timeout: 10_000,
+      reconnectionDelayMax: 2000,
+      timeout: TIMEOUT_MS.first,
     });
     this.socket = socket;
+    const heard = (): void => void (this.heardAt = performance.now());
+    socket.io.on('packet', heard);
+    socket.io.on('ping', heard);
 
     socket.on('session:ready', (session) => this.welcome(session));
     socket.on('session:replaced', () => this.setState('replaced'));
     for (const [event, listener] of Object.entries(hooks.events)) socket.on(event as 'room:state', listener as never);
 
     socket.on('connect_error', (error) => {
-      if (socket.active) return; // Socket.IO tries again by itself.
+      if (socket.active) {
+        // Socket.IO tries again by itself. Meanwhile we find out what is wrong.
+        void this.diagnose(address);
+        return;
+      }
       this.refusal = error.message as ConnectRefusal;
       this.setState('refused');
       if (this.refusal !== 'protocol-mismatch') setTimeout(() => this.retry(), 8000);
     });
     socket.on('disconnect', (reason) => {
-      this.ping = null;
+      this.ping = this.askedAt = null;
+      socket.io.timeout(TIMEOUT_MS.again);
       if (this.state === 'replaced') return;
       this.setState('reconnecting');
       if (reason === 'io server disconnect') setTimeout(() => this.retry(), 1000);
     });
-    setInterval(() => this.measure(), PING_EVERY_MS);
+    setInterval(() => this.watch(), WATCH_EVERY_MS);
     setTimeout(() => {
       if (this.state === 'connecting') this.setState('waking');
     }, WAKING_AFTER_MS);
+    // The device has found a network again, or someone looks at the page again.
+    window.addEventListener('online', () => this.hurry());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.hurry();
+    });
+  }
+
+  /** Whether there is no line at the moment, but there may be one soon. */
+  get isTrying(): boolean {
+    return this.state === 'connecting' || this.state === 'waking' || this.state === 'reconnecting';
   }
 
   open(): void {
@@ -142,11 +189,20 @@ export class Connection {
     if (this.socket?.connected) this.socket.emit('match:input', input);
   }
 
-  async rename(name: string): Promise<void> {
-    this.name = name;
-    deviceStorage.set('name', name);
-    const answer = await this.request('profile:rename', { name });
-    if (answer.ok) this.name = answer.data.name;
+  /** Call after a change of the player, the name or the character. While offline, the next connection brings it along. */
+  async updateProfile(): Promise<void> {
+    this.isOutdated = true;
+    if (this.isUpdating) return;
+    this.isUpdating = true;
+    while (this.isOutdated) {
+      this.isOutdated = false;
+      const answer = await this.request('profile:update', this.hooks.identity());
+      if (answer.ok || answer.error !== 'rate-limited') continue;
+      // Someone is trying on everything. In the end, only the last choice counts.
+      await new Promise((done) => setTimeout(done, 1000));
+      this.isOutdated = true;
+    }
+    this.isUpdating = false;
   }
 
   /** The current time on the server's clock. */
@@ -157,20 +213,71 @@ export class Connection {
   private welcome(session: SessionReady): void {
     if (session.token) tabStorage.set('token', session.token);
     this.playerId = session.playerId;
-    this.name = session.name;
     this.playersOnline = session.playersOnline;
     if (this.clockSamples.length === 0) this.clockOffset = session.serverTime - Date.now();
     this.refusal = null;
     this.setState('online');
     this.hooks.onReady(session);
-    this.measure();
+    this.ask();
   }
 
-  private measure(): void {
+  /** Finds out whether anyone is still there at the other end, as nobody tells us when a signal is lost. */
+  private watch(): void {
+    const now = performance.now();
+    const wasAsleep = now - this.watchedAt > ASLEEP_MS;
+    this.watchedAt = now;
+    if (!this.socket?.connected) return;
+    if (wasAsleep) this.askedAt = null;
+    if (this.askedAt !== null && now - Math.max(this.askedAt, this.heardAt) > this.giveUpMs) {
+      // If this does not help, the way may just be very long. So be more patient the next time.
+      this.giveUpMs = Math.min(LONGEST_GIVE_UP_MS, this.giveUpMs * 2);
+      this.startOver();
+    } else if (wasAsleep || now - this.lastAskedAt >= (this.hooks.isUrgent() ? ASK_EVERY_MS.urgent : ASK_EVERY_MS.calm)) {
+      this.ask();
+    }
+  }
+
+  /** Something has changed for the better, so do not wait for the next attempt. */
+  private hurry(): void {
+    if (this.isTrying) this.startOver();
+    else if (this.state === 'online') this.ask();
+  }
+
+  /** Drops the line, or the attempt to get one, and begins a new attempt at once. */
+  private startOver(): void {
+    this.socket?.disconnect();
+    this.socket?.connect();
+  }
+
+  /**
+   * A browser never says why a connection failed. But a server that answers its health
+   * check and still lets nobody in has not been told the address of this page.
+   */
+  private async diagnose(address: string): Promise<void> {
+    if (this.playerId || this.isDiagnosing) return;
+    this.isDiagnosing = true;
+    const isAwake = await fetch(`${address}/health`, { signal: AbortSignal.timeout(5000) }).then(
+      ({ ok }) => ok,
+      () => false,
+    );
+    this.isDiagnosing = false;
+    // Once proves nothing: the server may have woken up a moment after the attempt.
+    this.unexplained = isAwake ? this.unexplained + 1 : 0;
+    if (this.unexplained < 3 || this.playerId) return;
+    this.refusal = 'unknown-address';
+    this.setState('refused');
+  }
+
+  /** Asks the server for the time. The answer shows how long the way is, and that there is one. */
+  private ask(): void {
     if (!this.socket?.connected) return;
     const sentAt = performance.now();
+    this.lastAskedAt = sentAt;
+    this.askedAt ??= sentAt;
     this.socket.emit('net:ping', ({ serverTime, playersOnline }) => {
       const rtt = performance.now() - sentAt;
+      this.askedAt = null;
+      if (rtt < GIVE_UP_MS / 2) this.giveUpMs = GIVE_UP_MS;
       this.playersOnline = playersOnline;
       this.ping = this.ping === null ? rtt : this.ping * 0.6 + rtt * 0.4;
       this.clockSamples.push({ rtt, offset: serverTime + rtt / 2 - Date.now() });

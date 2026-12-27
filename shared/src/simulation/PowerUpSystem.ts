@@ -18,6 +18,15 @@ const PAD_WEIGHTS: readonly (readonly [PowerUpKind, number])[] = [
   ['speed', 1],
 ];
 
+/** What a dog digs up. Rather something that lasts. */
+const DIG_WEIGHTS: readonly (readonly [PowerUpKind, number])[] = [
+  ['bomb', 3],
+  ['fire', 3],
+  ['speed', 2],
+  ['special', 2],
+  ['shield', 1],
+];
+
 interface Pad extends GridPos {
   refillAt: number;
   powerUpId: number | null;
@@ -53,6 +62,10 @@ export class PowerUpSystem {
     this.pending.push({ col: index % cols, row: Math.floor(index / cols), kind });
   }
 
+  digUp(cell: GridPos, events: GameEvent[]): void {
+    this.add(cell, pickWeighted(DIG_WEIGHTS, this.random), false, events);
+  }
+
   /** Destroys power-ups lying in the path of a new blast. */
   burn(blasts: readonly BlastState[], clock: number, events: GameEvent[]): void {
     if (this.active.size === 0) return;
@@ -74,7 +87,7 @@ export class PowerUpSystem {
       const taker = reaching.length === 1 ? reaching[0]! : this.closest(reaching, powerUp);
       this.remove(powerUp, clock);
       this.apply(powerUp.kind, taker, clock);
-      events.push({ type: 'power-up-collected', id: powerUp.id, slot: taker.slot });
+      events.push({ type: 'power-up-collected', id: powerUp.id, kind: powerUp.kind, slot: taker.slot });
     }
   }
 

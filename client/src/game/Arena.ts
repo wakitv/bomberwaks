@@ -79,6 +79,8 @@ export class Arena {
   private readonly walls: InstancedMesh;
   private readonly crates: InstancedMesh;
   private readonly crateSlots = new Map<number, number>();
+  /** Crates that are gone, and where they stood. */
+  private readonly broken = new Map<number, { slot: number; matrix: Matrix4 }>();
   private readonly pads: Mesh[] = [];
   private readonly padMaterial: MeshBasicMaterial;
 
@@ -133,6 +135,7 @@ export class Arena {
     let walls = 0;
     let crates = 0;
     this.crateSlots.clear();
+    this.broken.clear();
 
     map.cells.forEach((cell, index) => {
       if (cell === Cell.Floor) return;
@@ -173,10 +176,23 @@ export class Arena {
   breakCrate(index: number): boolean {
     const slot = this.crateSlots.get(index);
     if (slot === undefined) return false;
+    const matrix = new Matrix4();
+    this.crates.getMatrixAt(slot, matrix);
+    this.broken.set(index, { slot, matrix });
     this.crateSlots.delete(index);
     this.crates.setMatrixAt(slot, HIDDEN);
     this.crates.instanceMatrix.needsUpdate = true;
     return true;
+  }
+
+  /** Puts a crate back that was removed by mistake. */
+  restoreCrate(index: number): void {
+    const crate = this.broken.get(index);
+    if (!crate) return;
+    this.broken.delete(index);
+    this.crateSlots.set(index, crate.slot);
+    this.crates.setMatrixAt(crate.slot, crate.matrix);
+    this.crates.instanceMatrix.needsUpdate = true;
   }
 
   update(time: number): void {

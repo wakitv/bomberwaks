@@ -178,7 +178,7 @@ export class Fire {
     this.start.setXYZW(this.next, x, y, z, this.time + delay);
     this.shape.setXYZW(this.next, radius, life, Math.random(), special ? 1 : 0);
     this.balls.instanceCount = Math.max(this.balls.instanceCount, this.next + 1);
-    this.burnedOutAt = this.time + delay + LONGEST_LIFE;
+    this.burnedOutAt = Math.max(this.burnedOutAt, this.time + delay + LONGEST_LIFE);
     this.next = (this.next + 1) % CAPACITY;
     this.start.needsUpdate = this.shape.needsUpdate = true;
   }

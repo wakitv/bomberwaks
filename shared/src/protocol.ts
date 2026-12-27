@@ -1,16 +1,20 @@
+import { parseCharacter } from './characters';
 import { MAX_NAME_LENGTH, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from './constants';
 import type { InputCommand } from './movement';
 import {
   Dir,
   type BlastState,
   type BombState,
+  type GridPos,
   type MatchResult,
   type MatchState,
   type MotionWire,
   type Pair,
   type PlayerSlot,
   type PlayerStats,
+  type PowerUpKind,
   type PowerUpState,
+  type Profile,
   type SeriesScore,
 } from './types';
 
@@ -23,8 +27,6 @@ export type ErrorCode =
   | 'match-in-progress'
   | 'already-in-room'
   | 'not-in-room'
-  | 'not-host'
-  | 'not-everyone-ready'
   | 'wrong-phase'
   | 'internal';
 
@@ -34,28 +36,34 @@ export type Ack<T> = (reply: Reply<T>) => void;
 /** Reasons the server refuses a connection outright. Sent as the error message. */
 export type ConnectRefusal = 'protocol-mismatch' | 'too-many-connections' | 'server-full';
 
+/** What a browser says about who is playing. */
+export interface Identity extends Profile {
+  /** A secret of this browser. It tells the server whose record a match belongs to, and nobody else ever sees it. */
+  account: string;
+}
+
 /** Sent with every connection attempt, including automatic reconnects. */
-export interface HandshakeAuth {
+export interface HandshakeAuth extends Identity {
   protocol: number;
-  name: string;
   /** Proves this browser owns an earlier session. Never shown to other players. */
   token: string | null;
 }
 
 export type RoomPhase = 'lobby' | 'countdown' | 'playing' | 'paused' | 'results';
 
-export interface MemberView {
+export interface MemberView extends Profile {
   playerId: string;
   slot: PlayerSlot;
-  name: string;
   isHost: boolean;
   ready: boolean;
   online: boolean;
   wantsRematch: boolean;
+  /** How long this player may stay away, if the connection is lost now. */
+  graceMs: number;
 }
 
 export interface PauseView {
-  /** Players the match is waiting for. Empty once everyone is back. */
+  /** Players the match is waiting for. Empty once nobody is awaited any more. */
   waitingFor: PlayerSlot[];
   /** Server time at which the first missing player forfeits. */
   forfeitAt: number | null;
@@ -79,10 +87,20 @@ export type RoomClosedReason = 'expired' | 'server-shutdown' | 'server-full';
 
 export type GameEvent =
   | { type: 'bomb-placed'; bomb: BombState }
+  /** Someone starts to use their ability. */
+  | { type: 'ability-used'; slot: PlayerSlot }
+  /** The lion has roared. These bombs will never go off. */
+  | { type: 'bombs-blown-out'; ids: number[] }
+  /** The robot has pressed the button. All of these go off together. */
+  | { type: 'bombs-set-off'; ids: number[]; detonatesAt: number }
+  /** The gorilla has thrown a bomb, maybe one that was there before. */
+  | { type: 'bomb-thrown'; bomb: BombState; from: GridPos }
+  /** The rhino came through. */
+  | { type: 'crate-smashed'; slot: PlayerSlot; index: number }
   /** Every bomb that went off this tick, including chain reactions. */
   | { type: 'explosion'; blasts: BlastState[]; crates: number[] }
   | { type: 'power-up-spawned'; powerUp: PowerUpState; fromPad: boolean }
-  | { type: 'power-up-collected'; id: number; slot: PlayerSlot }
+  | { type: 'power-up-collected'; id: number; kind: PowerUpKind; slot: PlayerSlot }
   | { type: 'power-up-burned'; id: number }
   | { type: 'player-hurt'; slot: PlayerSlot; by: PlayerSlot }
   | { type: 'shield-broken'; slot: PlayerSlot }
@@ -98,7 +116,6 @@ export interface Snapshot {
 
 export interface SessionReady {
   playerId: string;
-  name: string;
   /** Only sent when a new session is created. */
   token: string | null;
   serverTime: number;
@@ -109,22 +126,45 @@ export interface SessionReady {
   result: MatchResult | null;
 }
 
-/** seq, dir, alt, bomb */
-export type InputWire = [number, Dir, Dir, 0 | 1];
+/** A line of the leaderboard that all players share. */
+export interface RankingLine extends Profile {
+  rank: number;
+  /** The highest score in a single match. */
+  best: number;
+  wins: number;
+  matches: number;
+}
+
+export interface RankingView {
+  /** The best players, the very best first. */
+  top: RankingLine[];
+  /** Where the player who asks stands. null until they have finished a match online. */
+  me: RankingLine | null;
+  /** How many players have finished a match online. */
+  total: number;
+  /** Without a database, the server forgets everything when it stops. */
+  isKept: boolean;
+  /** Not yet, for as long as the server could not read what its database remembers. */
+  isComplete: boolean;
+}
+
+/** seq, dir, alt, bomb, ability */
+export type InputWire = [number, Dir, Dir, 0 | 1, 0 | 1];
 
 export interface ClientToServerEvents {
-  'profile:rename': (payload: { name: string }, ack: Ack<{ name: string }>) => void;
+  'profile:update': (payload: Identity, ack: Ack<null>) => void;
   'room:create': (ack: Ack<RoomView>) => void;
   'room:join': (payload: { code: string }, ack: Ack<RoomView>) => void;
   'room:leave': (ack: Ack<null>) => void;
+  /** The match starts as soon as both players are ready. */
   'room:ready': (payload: { ready: boolean }, ack: Ack<null>) => void;
-  'room:start': (ack: Ack<null>) => void;
   /** Go from the result screen back to the lobby. */
   'room:return': (ack: Ack<null>) => void;
   'queue:join': (ack: Ack<null>) => void;
   'queue:leave': (ack: Ack<null>) => void;
   'match:input': (input: InputWire) => void;
   'match:rematch': (payload: { want: boolean }, ack: Ack<null>) => void;
+  'ranking:get': (ack: Ack<RankingView>) => void;
   'net:ping': (ack: (reply: { serverTime: number; playersOnline: number }) => void) => void;
 }
 
@@ -144,18 +184,20 @@ export interface ServerToClientEvents {
 const isDir = (value: unknown): value is Dir =>
   typeof value === 'number' && Number.isInteger(value) && value >= Dir.None && value <= Dir.Right;
 
+const isBit = (value: unknown): value is 0 | 1 => value === 0 || value === 1;
+
 /** Returns null for anything that is not a well-formed input. */
 export function parseInput(value: unknown): InputCommand | null {
-  if (!Array.isArray(value) || value.length !== 4) return null;
-  const [seq, dir, alt, bomb] = value as unknown[];
+  if (!Array.isArray(value) || value.length !== 5) return null;
+  const [seq, dir, alt, bomb, ability] = value as unknown[];
   if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 1) return null;
   if (!isDir(dir) || !isDir(alt)) return null;
-  if (bomb !== 0 && bomb !== 1) return null;
-  return { seq, dir, alt, bomb: bomb === 1 };
+  if (!isBit(bomb) || !isBit(ability)) return null;
+  return { seq, dir, alt, bomb: bomb === 1, ability: ability === 1 };
 }
 
 export function encodeInput(command: InputCommand): InputWire {
-  return [command.seq, command.dir, command.alt, command.bomb ? 1 : 0];
+  return [command.seq, command.dir, command.alt, command.bomb ? 1 : 0, command.ability ? 1 : 0];
 }
 
 /** Trims, removes control and invisible characters, and limits the length. */
@@ -168,6 +210,18 @@ export function cleanName(value: unknown): string {
     .replace(/\s+/gu, ' ')
     .trim();
   return [...visible].slice(0, MAX_NAME_LENGTH).join('').trim();
+}
+
+/** Reads what a client says about its player. Whatever makes no sense is left out. */
+export function parseProfile(value: unknown): Partial<Profile> {
+  const { name, character } = (value ?? {}) as Record<keyof Profile, unknown>;
+  const [clean, known] = [cleanName(name), parseCharacter(character)];
+  return { ...(clean && { name: clean }), ...(known && { character: known }) };
+}
+
+/** Returns null for anything that cannot be the secret of an account. */
+export function parseAccount(value: unknown): string | null {
+  return typeof value === 'string' && /^[\w-]{12,64}$/.test(value) ? value : null;
 }
 
 const CODE_PATTERN = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`);
