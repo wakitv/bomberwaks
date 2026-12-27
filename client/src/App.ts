@@ -3,6 +3,8 @@ import {
   modeOf,
   slotsOf,
   type GameEvent,
+  type GameMode,
+  type InviteView,
   type MatchResult,
   type MatchState,
   type MemberView,
@@ -35,6 +37,7 @@ import { CharacterSelect } from './ui/CharacterSelect';
 import { Cover } from './ui/Cover';
 import { h, show } from './ui/dom';
 import { HowToPlay } from './ui/HowToPlay';
+import { InviteCard } from './ui/InviteCard';
 import { Hud, type HudPlayer } from './ui/Hud';
 import { Leaderboard } from './ui/Leaderboard';
 import { Lobby } from './ui/Lobby';
@@ -89,6 +92,7 @@ export class App {
   private readonly sound: SoundControl;
   private readonly howToPlay = new HowToPlay();
   private readonly searchDialog: SearchDialog;
+  private readonly inviteCard: InviteCard;
   private readonly cover = new Cover();
   private readonly insets = h('div', { class: 'safe-area', attrs: { 'aria-hidden': 'true' } });
 
@@ -102,6 +106,8 @@ export class App {
   /** What the server has been told about who is playing. */
   private identity = '';
   private searching = false;
+  /** What we search for. Someone who accepts an invitation keeps their own choice in the menu. */
+  private searchMode: GameMode = 'duel';
   /** Waiting for the server's answer to creating or joining a room. */
   private entering = false;
   /** The room we last walked out of. News from there may still be on its way. */
@@ -186,6 +192,7 @@ export class App {
       this.sound.element,
       this.notices.element,
     );
+    this.inviteCard = new InviteCard(root, { accept: ({ mode }) => void this.acceptInvite(mode), decline: () => void this.connection.request('queue:decline') }, () => this.connection.serverNow());
 
     this.connection = new Connection({
       identity: () => accounts.identity,
@@ -194,6 +201,7 @@ export class App {
       onReady: (session) => this.onSession(session),
       events: {
         'queue:state': (search) => this.onSearch(search),
+        'queue:invite': (invite) => this.onInvite(invite),
         'room:state': (room) => this.onRoom(room),
         'room:closed': ({ reason }) => this.onRoomClosed(reason),
         'match:start': (match) => this.startMatch(match),
@@ -286,6 +294,7 @@ export class App {
       void this.connection.request('room:leave');
       session = { ...session, room: null, match: null, result: null };
     }
+    this.inviteCard.set(null);
     const hadRoom = this.room !== null;
     this.room = session.room;
     this.menu.update(this.connection);
@@ -304,7 +313,7 @@ export class App {
         this.notices.say(isKnown ? 'You were away for too long, so your place is gone.' : 'The server has started anew, so your room is gone.', 'error');
       }
       this.client = null;
-      if (this.searching && !session.room) void this.quickMatch();
+      if (this.searching && !session.room) void this.quickMatch(this.searchMode);
     }
     this.useInvite();
     this.route();
@@ -385,6 +394,7 @@ export class App {
     });
     this.client.setRunning(this.isPlaying, performance.now());
     this.notices.clear();
+    this.inviteCard.set(null);
     this.endSearch();
     for (const dialog of [this.settingsDialog, this.howToPlay, this.leaderboard, this.nameDialog, this.turnHint]) dialog.close();
     (document.activeElement as HTMLElement | null)?.blur();
@@ -482,9 +492,10 @@ export class App {
 
   /* ---------------------------------------------------------------- actions */
 
-  private async quickMatch(): Promise<void> {
-    const { mode } = this.settings.values;
+  private async quickMatch(mode = this.settings.values.mode): Promise<void> {
+    this.searchMode = mode;
     this.searching = true;
+    this.inviteCard.set(null);
     this.menu.closeDialogs();
     this.searchDialog.begin(mode);
     const answer = await this.connection.request('queue:join', { mode });
@@ -499,7 +510,39 @@ export class App {
   }
 
   private onSearch(search: SearchView): void {
-    if (this.searching) this.searchDialog.set(search);
+    if (!this.searching) return;
+    if (!this.searchDialog.isOpen) this.searchDialog.begin(search.mode);
+    this.searchDialog.set(search);
+  }
+
+  private onInvite(invite: InviteView | null): void {
+    // Whoever has just begun to search or play does not need one any more.
+    if (invite && (this.searching || (this.room && this.room.phase !== 'lobby'))) return;
+    this.inviteCard.set(invite);
+    if (!invite) return;
+    this.audio.play('join');
+    if (document.hidden) document.title = `${invite.name} wants to play! Bomberwaks`;
+  }
+
+  private async acceptInvite(mode: GameMode): Promise<void> {
+    this.searchMode = mode;
+    this.searching = true;
+    const lobby = this.room?.code;
+    const answer = await this.connection.request('queue:accept', { mode });
+    if (!answer.ok) {
+      this.endSearch();
+      this.complain(answer.error);
+      return;
+    }
+    // The server has taken us out of the lobby where we sat with bots.
+    if (lobby && this.room?.code === lobby) {
+      this.leftRoom = lobby;
+      this.room = null;
+    }
+    this.isChoosing = false;
+    this.route();
+    // If that makes enough players, the match begins without a word.
+    if (answer.data.waiting < answer.data.needed) this.onSearch(answer.data);
   }
 
   /** Plays with bots instead of waiting for more people. */

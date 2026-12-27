@@ -212,9 +212,13 @@ export const match: Scenario = async (env, check, players) => {
     await keyboard.down('KeyS');
     await keyboard.press('Escape');
     await one.page.locator('.dialog[open]').waitFor({ state: 'hidden' });
-    // Whoever holds a key sees it repeat.
-    await keyboard.down('KeyS');
-    await one.until('its player to walk down', () => one.tile().row === 9, 1500);
+    // A key that is held repeats all the time.
+    let isHeld = true;
+    const holding = (async () => {
+      for (; isHeld; await pause(35)) await keyboard.down('KeyS');
+    })();
+    await one.until('its player to walk down', () => one.tile().row === 9, 1500).finally(() => (isHeld = false));
+    await holding;
     await keyboard.up('KeyS');
     await one.walk([{ col: 0, row: 8 }]);
     await two.until('it to come back', () => same(two.tile(0), { col: 0, row: 8 }), 1000);
@@ -817,6 +821,8 @@ export const unstable: Scenario = async (env, check, players) => {
 
 export const quick: Scenario = async (env, check, players) => {
   const [one, two] = await twoPlayers(env, players);
+  // Other scenarios have players who would be invited.
+  await moveAway(env, [one, two]);
   await check('+', 'Quick match pairs two waiting players', async () => {
     await one.click('Quick match', '.menu');
     await one.sees('.dialog[open] .search__time', 'the search');
@@ -841,7 +847,62 @@ export const quick: Scenario = async (env, check, players) => {
     await host.sees('.menu', 'the menu');
     await guest.until('the place to be free', () => guest.room!.members.filter(Boolean).length === 1, 2000);
     await guest.reads('.lobby__hint', /left/);
+  });
+
+  const nameOf = (player: Player): string => (player === one ? 'Ana' : 'Ben');
+  await check('+', 'Someone who is online is invited, and the match starts when they accept', async () => {
+    const [host, guest] = one.room ? [two, one] : [one, two];
+    host.room = null;
+    await host.click('Quick match', '.menu');
+    await guest.sees('.invite', 'the invitation');
+    await guest.reads('.invite__title', `${nameOf(host)} wants to play 1 vs 1`);
+    await host.reads('.dialog[open] [role="status"]', 'Asking 1 online player to join.');
+    const size = guest.page.viewportSize()!;
+    for (const [name, width, height] of [['invite-upright', 390, 760], ['invite-sideways', 760, 390], ['invite', size.width, size.height]] as const) {
+      await guest.page.setViewportSize({ width, height });
+      const { x, y, width: wide, height: high } = (await guest.page.locator('.invite').boundingBox())!;
+      assert(x >= 0 && x + wide <= width && y >= 0 && y + high <= height, `The invitation is cut off at ${width} × ${height}`);
+      await guest.shot(name);
+    }
+    const from = performance.now();
+    await guest.click('Accept', '.invite');
+    for (const player of [host, guest]) {
+      await player.until('the match to begin', () => player.room?.phase === 'playing', 8000);
+      await player.sees('.hud', 'the match');
+      assert(!(await player.page.locator('.invite').isVisible()), 'The invitation is still there');
+    }
+    assert(host.room!.code === guest.room!.code && host.match!.players.every(({ isBot }) => !isBot), 'They do not play each other');
+    return `${((performance.now() - from) / 1000).toFixed(1)} s after "Accept", countdown included`;
+  });
+
+  await check('+', 'An invitation can be turned down, and goes away after 10 seconds', async () => {
+    await one.page.keyboard.press('Escape');
+    await one.click('Leave match', '.dialog[open]');
+    await one.click('Yes, leave', '.dialog[open]');
+    await one.sees('.menu', 'the menu');
+    await two.click('Main menu', '.results');
+    await two.sees('.menu', 'the menu');
+    one.room = two.room = null;
+    // Also while a window is open.
+    await one.click('How to play', '.menu');
+    await two.click('Quick match', '.menu');
+    await one.sees('.dialog[open] .invite', 'the invitation');
+    await one.reads('.invite__title', 'Ben wants to play 1 vs 1');
+    await one.shot('invite-window');
+    await one.click('Not now', '.invite');
+    await two.reads('.dialog[open] [role="status"]', /^Nobody else is searching yet\./);
+    await two.click('Cancel', '.dialog[open]');
+    await one.page.keyboard.press('Escape');
+
+    await pause(3000);
+    await one.click('Quick match', '.menu');
+    await two.sees('.invite', 'the invitation', 1500);
+    const from = performance.now();
+    await two.page.locator('.invite').waitFor({ state: 'hidden', timeout: 12_000 });
+    const seconds = (performance.now() - from) / 1000;
+    assert(seconds > 8.5 && seconds < 10.8, `It was there for ${seconds.toFixed(1)} s`);
     noProblems([one, two]);
+    return `after ${seconds.toFixed(1)} s`;
   });
 };
 
@@ -1114,7 +1175,7 @@ export const bots: Scenario = async (env, check, players) => {
   await check('+', 'With "No", the search goes on, until a bot joins by itself', async () => {
     await player.click('No, keep searching', '.dialog[open]');
     await page.locator('.offer').waitFor({ state: 'hidden' });
-    await player.reads('.dialog[open] [role="status"]', /^Nobody else is searching yet\. If nobody comes, a bot joins in \d+ seconds?\.$/);
+    await player.reads('.dialog[open] [role="status"]', /^(Nobody else is searching yet|Asking 1 online player to join)\. If nobody comes, a bot joins in \d+ seconds?\.$/);
     await pause(1000);
     assert(!player.room, 'The bot comes although nobody wants it yet');
     assert(!(await page.locator('.offer').isVisible()), 'The question comes again');

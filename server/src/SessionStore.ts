@@ -56,9 +56,11 @@ export class SessionStore {
   }
 
   get online(): number {
-    let count = 0;
-    for (const session of this.byPlayer.values()) if (session.socketId) count++;
-    return count;
+    return this.playersOnline.length;
+  }
+
+  get playersOnline(): string[] {
+    return [...this.byPlayer.values()].filter(({ socketId }) => socketId).map(({ playerId }) => playerId);
   }
 
   /** Forgets players who have been gone for a while and are not in a room. */

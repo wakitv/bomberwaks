@@ -15,6 +15,7 @@ import {
 } from '@bomberwaks/shared';
 import type { BotRoster } from './bot/BotRoster';
 import type { ServerConfig } from './config';
+import { Invitations } from './Invitations';
 import { log } from './logger';
 import type { Leaderboards } from './Leaderboards';
 import { Matchmaking } from './Matchmaking';
@@ -45,6 +46,7 @@ export class SocketServer {
   private readonly sessions = new SessionStore();
   private readonly rooms: RoomManager;
   private readonly matchmaking: Matchmaking;
+  private readonly invitations: Invitations;
   private readonly loop: TickLoop;
   private readonly sweeper: NodeJS.Timeout;
   private readonly connections = new Map<string, number>();
@@ -85,8 +87,18 @@ export class SocketServer {
       fillMs: config.botFillMs,
       aloneMs: config.botAloneMs,
       online: () => this.sessions.online,
-      onFound: (mode, playerIds) => this.bringTogether(mode, playerIds),
+      asked: (mode) => this.invitations.count(mode),
+      onFound: (mode, playerIds, isAgreed) => this.bringTogether(mode, playerIds, isAgreed),
       onChange: (playerId, search) => this.socketOf(playerId)?.emit('queue:state', search),
+    });
+    this.invitations = new Invitations({
+      lastMs: config.inviteMs,
+      seekers: () => this.matchmaking.seekers,
+      idle: () => this.sessions.playersOnline.filter((playerId) => !this.matchmaking.has(playerId) && (this.rooms.roomOf(playerId)?.isIdle ?? true)),
+      onChange: (playerId, invitation) => {
+        const name = invitation && this.sessions.find(invitation.from)?.name;
+        this.socketOf(playerId)?.emit('queue:invite', name ? { mode: invitation.mode, name, endsAt: invitation.endsAt } : null);
+      },
     });
 
     this.io.use((socket, next) => {
@@ -97,6 +109,7 @@ export class SocketServer {
 
     this.loop = new TickLoop(() => {
       this.matchmaking.tick(Date.now());
+      this.invitations.tick(Date.now());
       this.rooms.tick();
     });
     this.loop.start();
@@ -275,6 +288,24 @@ export class SocketServer {
       // Nobody is matched before this answer is on its way.
       return ok(this.matchmaking.join(playerId, mode, Date.now()));
     });
+    this.handle(socket, 'queue:accept', actions, (payload) => {
+      const mode = modeIn(payload);
+      if (!mode) return fail('bad-request');
+      const room = this.rooms.roomOf(playerId);
+      if (room && !room.isIdle) return fail('already-in-room');
+      if (this.rooms.isFull) return fail('server-full');
+      if (!this.invitations.accept(playerId, mode, Date.now())) return fail('invite-over');
+      const reply = this.matchmaking.accept(playerId, mode, Date.now());
+      if (reply.ok && room) {
+        void socket.leave(channelName(room.code));
+        this.rooms.leave(playerId);
+      }
+      return reply;
+    });
+    this.handle(socket, 'queue:decline', actions, () => {
+      this.invitations.decline(playerId, Date.now());
+      return ok(null);
+    });
     this.handle(socket, 'queue:bots', actions, () => this.matchmaking.takeBots(playerId, Date.now()));
     this.handle(socket, 'queue:leave', actions, () => {
       this.matchmaking.leave(playerId);
@@ -322,7 +353,7 @@ export class SocketServer {
   }
 
   /** A quick match has been found. Bots take the places for which there is nobody. */
-  private bringTogether(mode: GameMode, playerIds: string[]): void {
+  private bringTogether(mode: GameMode, playerIds: string[], isAgreed: boolean): void {
     const players = playerIds.flatMap((playerId) => {
       const [session, socket] = [this.sessions.find(playerId), this.socketOf(playerId)];
       return session && socket ? [{ session, socket }] : [];
@@ -337,7 +368,7 @@ export class SocketServer {
     const { code } = created.data;
     for (const { socket } of players) this.enter(socket, code);
     for (const { session } of others) this.rooms.join(session.playerId, session, code);
-    this.rooms.roomOf(host.session.playerId)!.fillWithBots(Date.now());
+    this.rooms.roomOf(host.session.playerId)!.fillWithBots(Date.now(), isAgreed);
   }
 
   private socketOf(playerId: string): GameSocket | undefined {

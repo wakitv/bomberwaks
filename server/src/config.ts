@@ -29,6 +29,8 @@ export interface ServerConfig {
   botFillMs: number;
   /** When they come if nobody else is online. */
   botAloneMs: number;
+  /** How long people who are online have to accept an invitation to a quick match. */
+  inviteMs: number;
   forfeitRule: ForfeitRule;
   /** The database of the leaderboards. Without one, the server forgets them when it stops. */
   database: { url: string; token: string } | null;
@@ -109,6 +111,7 @@ export function loadConfig(env: Env): ServerConfig {
     rematchMs: number(env, 'REMATCH_SECONDS', 15, 3, 600) * 1000,
     botOfferMs: offerSeconds * 1000,
     botFillMs: Math.max(offerSeconds, number(env, 'BOT_FILL_SECONDS', 30, 1, 600)) * 1000,
+    inviteMs: number(env, 'INVITE_SECONDS', 10, 3, 60) * 1000,
     botAloneMs: number(env, 'BOT_ALONE_SECONDS', 10, 1, 600) * 1000,
     forfeitRule,
     database: parseDatabase(env),

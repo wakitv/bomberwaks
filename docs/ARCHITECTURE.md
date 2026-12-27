@@ -103,6 +103,8 @@ All settings come from environment variables (`config.ts`). The page contains no
 
 `Matchmaking.ts` has a queue for each mode. As soon as enough people wait, they get a room together. The page is told how many are waiting and at which times bots are offered (`BOT_OFFER_SECONDS`) and join by themselves (`BOT_FILL_SECONDS`). If everyone who is online already waits for the same mode, nobody else can come, and bots join after `BOT_ALONE_SECONDS`. `fillAt` is then earlier than `offerAt`, which is how the page knows. The server sends it again whenever that changes. If one person says yes, everyone who waits for the same mode comes along.
 
+`Invitations.ts` asks everyone who is online and idle whether they want to join: those without a room, and those who sit alone or with bots in the lobby of a quick match. Each search asks everyone once, for `INVITE_SECONDS`. After "Not now", the same people do not ask again for a minute. The page gets `queue:invite`, with `null` when it is over, and answers with `queue:accept` or `queue:decline`. Accepting only works while someone waits and has a place left. It puts the player into the queue, and once somebody in a group has accepted, nobody has to be ready first. `SearchView.asked` tells those who wait how many are being asked.
+
 `GameRoom.fillWithBots` gives the open places to bots. A bot is a member of the room like any other, with `isBot`. The search window says when bots join, but no label marks them in the lobby, the match or the leaderboard. Bots are always ready and always want a rematch. Private rooms have no bots.
 
 `bot/BotRoster.ts` knows all bots there are. Each one keeps its name (a word and four digits), its character, its record and the number of its matches. Twenty are there from the beginning, two for each character. They take turns: an open place goes to the free bot with the fewest matches, and among equals to one whose character nobody in the room has. If all bots are in a room at the moment, a new one is made up, saved, and takes turns with the others from then on. A match counts when it begins, and so does a rematch, which keeps its bots.
@@ -145,7 +147,7 @@ When Vercel builds the page, `visitorCount` in `client/vite.config.ts` adds the 
 
 One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. Arrows at the edge then point to opponents outside the picture (`Hud.pointAt`). Whoever is out watches the closest player who is still in (`App.whomToWatch`).
 
-Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help.
+Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help. Below 28 frames a second it never undoes it. With medium graphics, where phones begin, shadows are drawn in every second frame.
 
 ## Accounts and the leaderboard
 

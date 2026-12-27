@@ -97,6 +97,8 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 
 ## Quick match and bots
 
+- Whoever is online and not playing is invited when someone searches. The invitation goes away after 10 seconds, when the search ends, or with "Not now". After "Accept", the match begins without "Ready", about 4 seconds later with the countdown. Of two who accept at the same moment, one gets the place. Tried in two browsers, also from the lobby, with a window open, and at the size of a phone.
+
 These browser tests use a server that brings bots after 3 seconds to someone who is all alone, and otherwise offers them after 4 and lets them join after 11. A unit test makes sure that the real values are 10, 15 and 30.
 
 - Whoever finds nobody is asked whether to play with a bot. With "Yes", the match begins at once. With "No", the search goes on, and a bot joins by itself when the time is up.
@@ -130,11 +132,12 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 
 ## Also tested
 
-- 381 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 72 checks ran in real browsers.
+- 382 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 72 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.
-- Graphics become simpler on a slow computer, however slow it is.
+- Graphics become simpler on a slow computer, however slow it is, and stay simple there.
+- With the processor slowed down to a quarter, as a stand-in for a weak phone, 1 vs 3 ran at 15 to 38 frames per second. The results differ a lot from run to run, because other programs were running. A real phone was not measured.
 - The buttons to X and Telegram open a new tab, and the game stays where it is. A button without an address does not appear. These tests use made-up addresses. The two in `client/src/links.ts` were opened by hand, and both lead to the right page.
 - The volume can be changed on every screen. At 0 and when muted there is no sound at all, and the page remembers the choice.
 - All screens and windows were measured at 30 page sizes from 320 × 568 to 2560 × 1300, with the longest names and texts. Nothing overlaps or leaves the page. On the smallest phones, the numbers of a result scroll while its buttons stay in sight. At 320 × 568, the note on an empty place in a room for four fills almost its whole field.

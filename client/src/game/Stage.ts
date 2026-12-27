@@ -28,13 +28,15 @@ export type Quality = 'low' | 'medium' | 'high';
 interface QualitySettings {
   pixelRatio: number;
   shadowSize: number;
+  /** Shadows are drawn anew every so many frames. They are about half of the work. */
+  shadowEvery: number;
   particles: number;
 }
 
 const QUALITY: Record<Quality, QualitySettings> = {
-  low: { pixelRatio: 1, shadowSize: 0, particles: 0.4 },
-  medium: { pixelRatio: 1.5, shadowSize: 1024, particles: 0.7 },
-  high: { pixelRatio: 2, shadowSize: 2048, particles: 1 },
+  low: { pixelRatio: 1, shadowSize: 0, shadowEvery: 1, particles: 0.4 },
+  medium: { pixelRatio: 1.5, shadowSize: 1024, shadowEvery: 2, particles: 0.7 },
+  high: { pixelRatio: 2, shadowSize: 2048, shadowEvery: 1, particles: 1 },
 };
 
 /** The renderer, the one shared scene, and its light. */
@@ -51,6 +53,8 @@ export class Stage {
   /** Every place that has been shown, with what metal reflects there: a blurred copy of the island and sky. */
   private readonly places = new Map<PlaceId, { backdrop: Backdrop; reflection: Texture }>();
   quality: Quality = 'high';
+  /** Frames since the shadows were drawn. */
+  private shadowAge = Infinity;
   private width = 1;
   private height = 1;
 
@@ -91,6 +95,7 @@ export class Stage {
     const { shadowSize } = QUALITY[quality];
     const { shadow } = this.sun;
     this.sun.castShadow = shadowSize > 0;
+    this.shadowAge = Infinity;
     if (shadowSize > 0 && shadow.mapSize.x !== shadowSize) {
       shadow.mapSize.set(shadowSize, shadowSize);
       shadow.map?.dispose();
@@ -105,6 +110,7 @@ export class Stage {
 
   /** Goes to a place and makes room for an arena of this size: the island grows, and so does the area with shadows. */
   setArena(size: GridSize, place: PlaceId): void {
+    this.shadowAge = Infinity;
     this.goTo(place);
     this.backdrop.setArena(size);
     const { camera } = this.sun.shadow;
@@ -159,7 +165,10 @@ export class Stage {
 
   beginFrame(): void {
     this.applySize();
-    this.renderer.shadowMap.needsUpdate = true;
+    if (++this.shadowAge >= QUALITY[this.quality].shadowEvery) {
+      this.shadowAge = 0;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.renderer.setViewport(0, 0, this.width, this.height);
     this.renderer.setScissor(0, 0, this.width, this.height);
     this.renderer.clear();

@@ -52,9 +52,83 @@ describe('quick match', () => {
     const { url } = await startServer();
     const client = await TestClient.connect(url);
     for (const payload of [null, 5, {}, { mode: 'solo' }, { mode: ['duel'] }, { mode: '__proto__' }]) {
-      for (const event of ['queue:join', 'room:create', 'ranking:get']) expect(await client.ask(event, payload)).toEqual({ ok: false, error: 'bad-request' });
+      for (const event of ['queue:join', 'queue:accept', 'room:create', 'ranking:get']) expect(await client.ask(event, payload)).toEqual({ ok: false, error: 'bad-request' });
       await sleep(450);
     }
+  });
+});
+
+describe('an invitation to a quick match', () => {
+  it('reaches whoever is online and free, and the match begins as soon as one of them accepts', async () => {
+    const { url } = await startServer();
+    const [ana, ben, cy, dee, eve] = (await Promise.all(['Ana', 'Ben', 'Cy', 'Dee', 'Eve'].map((name) => TestClient.connect(url, { name })))) as [TestClient, TestClient, TestClient, TestClient, TestClient];
+    // Dee waits for a friend, and is not disturbed.
+    await dee.ask('room:create', { mode: 'duel' });
+    expect(await ben.ask('queue:accept', { mode: 'duel' })).toEqual({ ok: false, error: 'invite-over' });
+    await ana.find();
+    await until('the invitations', () => ben.invite && cy.invite && eve.invite);
+    expect(ben.invite).toEqual({ mode: 'duel', name: 'Ana', endsAt: expect.any(Number) });
+    expect(ben.invite!.endsAt - Date.now()).toBeGreaterThan(9000);
+    expect([ana.invite, dee.invite]).toEqual([null, null]);
+    await until('the number of them', () => ana.search!.asked === 3);
+    await eve.ask('queue:decline');
+    await until('one less', () => ana.search!.asked === 2);
+    expect(await ben.ask('queue:accept', { mode: 'squad' })).toEqual({ ok: false, error: 'invite-over' });
+
+    // Two at the same moment, but there is only one place.
+    const answers = await Promise.all([ben.ask('queue:accept', { mode: 'duel' }), cy.ask('queue:accept', { mode: 'duel' })]);
+    expect(answers.map(({ ok }) => ok).sort()).toEqual([false, true]);
+    const [faster, slower] = answers[0]!.ok ? [ben, cy] : [cy, ben];
+    // Nobody has to say that they are ready.
+    await until('play to begin', () => ana.snapshots.length > 0 && faster.snapshots.length > 0);
+    expect(ana.match!.players.map(({ isBot }) => isBot)).toEqual([false, false]);
+    expect(slower.room).toBeNull();
+    expect(await ana.ask('queue:accept', { mode: 'duel' })).toEqual({ ok: false, error: 'already-in-room' });
+  });
+
+  it('goes away when the time is up or the search ends', async () => {
+    const { url } = await startServer({ inviteMs: 300 });
+    const [ana, ben] = (await Promise.all(['Ana', 'Ben'].map((name) => TestClient.connect(url, { name })))) as [TestClient, TestClient];
+    await ana.find();
+    await until('the invitation', () => ben.invite);
+    await until('the end of it', () => !ben.invite);
+    expect(await ben.ask('queue:accept', { mode: 'duel' })).toEqual({ ok: false, error: 'invite-over' });
+    const cy = await TestClient.connect(url, { name: 'Cy' });
+    await until('the invitation', () => cy.invite);
+    await ana.ask('queue:leave');
+    await until('the end of it', () => !cy.invite);
+    expect(ben.invite).toBeNull();
+  });
+
+  it('gets someone out of a lobby with nobody but bots', async () => {
+    const { url } = await startServer({ ...SOON, botAloneMs: 50 }, { ...FAST, startingLives: 1 });
+    const ben = await TestClient.connect(url, { name: 'Ben' });
+    await ben.find();
+    await until('play to begin', () => ben.snapshots.length > 0);
+    ben.bomb = true;
+    await until('the result', () => ben.result, 8000);
+    await ben.ask('room:return');
+    await until('the lobby', () => ben.room!.phase === 'lobby');
+    const { code } = ben.room!;
+    const ana = await TestClient.connect(url, { name: 'Ana' });
+    await ana.find();
+    await until('the invitation', () => ben.invite);
+    expect(await ben.ask('queue:accept', { mode: 'duel' })).toMatchObject({ ok: true });
+    await until('play to begin', () => ana.snapshots.length > 0);
+    expect(ben.room!.code).toBe(ana.room!.code);
+    expect(ben.room!.code).not.toBe(code);
+    expect(ana.match!.players.map(({ name }) => name)).toEqual(['Ana', 'Ben']);
+  });
+
+  it('to a squad fills one place, and bots still take the others', async () => {
+    const { url } = await startServer({ botOfferMs: 400, botFillMs: 1200 });
+    const [ana, ben] = (await Promise.all(['Ana', 'Ben'].map((name) => TestClient.connect(url, { name })))) as [TestClient, TestClient];
+    await ana.find('squad');
+    await until('the invitation', () => ben.invite);
+    expect(ben.invite!.mode).toBe('squad');
+    expect(await ben.ask('queue:accept', { mode: 'squad' })).toMatchObject({ ok: true, data: { waiting: 2, needed: 4 } });
+    await until('play to begin', () => ana.snapshots.length > 0 && ben.snapshots.length > 0);
+    expect(ana.match!.players.map(({ isBot }) => isBot)).toEqual([false, false, true, true]);
   });
 });
 

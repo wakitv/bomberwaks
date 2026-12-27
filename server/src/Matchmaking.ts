@@ -6,6 +6,8 @@ const REMEMBER_MS = 20_000;
 
 interface Search {
   mode: GameMode;
+  /** They have already said yes to this very match. */
+  accepted?: boolean;
   since: number;
 }
 
@@ -17,8 +19,13 @@ export interface MatchmakingOptions {
   aloneMs: number;
   /** How many people have the game open, including those who are searching. */
   online(): number;
-  /** These players belong together. If there are fewer than the mode needs, bots take the other places. */
-  onFound(mode: GameMode, playerIds: string[]): void;
+  /** How many people are being asked right now whether they want to join. */
+  asked(mode: GameMode): number;
+  /**
+   * These players belong together. If there are fewer than the mode needs, bots take the other places.
+   * `isAgreed` says that someone has accepted an invitation, so that nobody has to be asked again.
+   */
+  onFound(mode: GameMode, playerIds: string[], isAgreed: boolean): void;
   /** Something has changed for someone who is still searching. */
   onChange(playerId: string, search: SearchView): void;
 }
@@ -34,11 +41,17 @@ export class Matchmaking {
   private readonly interrupted = new Map<string, Search & { until: number }>();
   /** What those who wait were told last: whether nobody else is online. */
   private readonly toldAlone = new Map<GameMode, boolean>();
+  private readonly toldAsked = new Map<GameMode, number>();
 
   constructor(private readonly options: MatchmakingOptions) {}
 
   get size(): number {
     return this.queue.length;
+  }
+
+  /** Everyone who is waiting, the longest first. */
+  get seekers(): readonly { playerId: string; mode: GameMode; since: number }[] {
+    return this.queue;
   }
 
   has(playerId: string): boolean {
@@ -53,6 +66,15 @@ export class Matchmaking {
     this.queue.sort((a, b) => a.since - b.since);
     this.tellOthers(mode, playerId);
     return this.view(playerId)!;
+  }
+
+  /** Like `join`, but only if there is still a place next to those who wait. */
+  accept(playerId: string, mode: GameMode, now: number): Reply<SearchView> {
+    const waiting = this.waitingFor(mode).length;
+    if (this.has(playerId) || waiting === 0 || waiting >= MODES[mode].players) return fail('invite-over');
+    this.join(playerId, mode, now);
+    this.queue.find((search) => search.playerId === playerId)!.accepted = true;
+    return ok(this.view(playerId)!);
   }
 
   leave(playerId: string): void {
@@ -86,7 +108,7 @@ export class Matchmaking {
       const [first] = this.waitingFor(mode);
       if (!first) continue;
       if (now >= first.since + this.fillMs(mode)) this.start(mode);
-      else if (this.toldAlone.get(mode) !== this.isAlone(mode)) this.tellOthers(mode);
+      else if (this.toldAlone.get(mode) !== this.isAlone(mode) || this.toldAsked.get(mode) !== this.options.asked(mode)) this.tellOthers(mode);
     }
   }
 
@@ -109,11 +131,12 @@ export class Matchmaking {
     if (!search) return null;
     const { mode, since } = search;
     const needed = MODES[mode].players;
-    return { mode, waiting: Math.min(needed, this.waitingFor(mode).length), needed, since, offerAt: since + this.options.offerMs, fillAt: since + this.fillMs(mode) };
+    return { mode, waiting: Math.min(needed, this.waitingFor(mode).length), needed, since, offerAt: since + this.options.offerMs, fillAt: since + this.fillMs(mode), asked: this.options.asked(mode) };
   }
 
   private tellOthers(mode: GameMode, except?: string): void {
     this.toldAlone.set(mode, this.isAlone(mode));
+    this.toldAsked.set(mode, this.options.asked(mode));
     for (const { playerId } of this.waitingFor(mode)) if (playerId !== except) this.options.onChange(playerId, this.view(playerId)!);
   }
 
@@ -123,6 +146,6 @@ export class Matchmaking {
     const found = waiting.slice(0, MODES[mode].players);
     this.queue = this.queue.filter((search) => !found.includes(search));
     this.tellOthers(mode);
-    this.options.onFound(mode, found.map(({ playerId }) => playerId));
+    this.options.onFound(mode, found.map(({ playerId }) => playerId), found.some(({ accepted }) => accepted));
   }
 }

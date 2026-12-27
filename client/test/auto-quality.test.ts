@@ -40,6 +40,10 @@ describe('automatic graphics', () => {
     expect(new Device({ high: 1 / 30, medium: 1 / 30, low: 1 / 30 }).play(60).levels).toEqual(['medium', 'high']);
   });
 
+  it('stay low on a slow phone, even if that did not seem to help at first', () => {
+    expect(new Device({ high: 1 / 10, medium: 1 / 16, low: 1 / 17 }, 'medium').play(60).levels).toEqual(['low']);
+  });
+
   it('also go down on a device that needs a very long time for each frame', () => {
     for (const time of [0.24, 0.26, 0.4, 0.9]) {
       const device = new Device({ high: time, medium: time / 2, low: time / 4 });

@@ -121,6 +121,11 @@ export class GameRoom {
     return this.people.length === 0;
   }
 
+  /** Someone sits alone with bots in a lobby that nobody was invited to. They may as well play with people. */
+  get isIdle(): boolean {
+    return this.kind === 'quick' && this.phase === 'lobby' && this.people.length === 1;
+  }
+
   get inMatch(): boolean {
     return this.phase === 'countdown' || this.phase === 'playing' || this.phase === 'paused';
   }
@@ -192,14 +197,15 @@ export class GameRoom {
 
   /**
    * Bots take every place that is still open. Whoever is alone with them does not
-   * have to say that they are ready, and the match starts at once.
+   * have to say that they are ready, and the match starts at once. The same goes for
+   * people who have agreed to play.
    */
-  fillWithBots(now: number): void {
+  fillWithBots(now: number, isAgreed = false): void {
     this.takeOpenPlaces(now);
     // Pages have to know the room before a match begins in it.
     this.publish();
     const { people } = this;
-    if (people.length === 1) people[0]!.ready = true;
+    if (isAgreed || people.length === 1) for (const person of people) person.ready = true;
     this.beginIfAll('ready', now);
   }
 

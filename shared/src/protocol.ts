@@ -29,6 +29,7 @@ export type ErrorCode =
   | 'already-in-room'
   | 'not-in-room'
   | 'wrong-phase'
+  | 'invite-over'
   | 'internal';
 
 export type Reply<T> = { ok: true; data: T } | { ok: false; error: ErrorCode };
@@ -173,6 +174,17 @@ export interface SearchView {
    */
   offerAt: number;
   fillAt: number;
+  /** How many people who are online are being asked right now whether they want to join. */
+  asked: number;
+}
+
+/** Someone looks for a quick match, and asks whoever is online and not playing. */
+export interface InviteView {
+  mode: GameMode;
+  /** Who asks. */
+  name: string;
+  /** Server time until which it can be accepted. */
+  endsAt: number;
 }
 
 /** seq, dir, alt, bomb, ability */
@@ -191,6 +203,9 @@ export interface ClientToServerEvents {
   /** Take bots for the places that are still open, and start. Only possible once they have been offered. */
   'queue:bots': (ack: Ack<null>) => void;
   'queue:leave': (ack: Ack<null>) => void;
+  /** Only possible while there is an invitation to this mode. The match starts as soon as there are enough players. */
+  'queue:accept': (payload: { mode: GameMode }, ack: Ack<SearchView>) => void;
+  'queue:decline': (ack: Ack<null>) => void;
   'match:input': (input: InputWire) => void;
   'match:rematch': (payload: { want: boolean }, ack: Ack<null>) => void;
   'ranking:get': (payload: { mode: GameMode }, ack: Ack<RankingView>) => void;
@@ -202,6 +217,8 @@ export interface ServerToClientEvents {
   /** The same session was opened somewhere else, for example in a duplicated tab. */
   'session:replaced': () => void;
   'queue:state': (search: SearchView) => void;
+  /** `null` takes the last one back. */
+  'queue:invite': (invite: InviteView | null) => void;
   'room:state': (room: RoomView) => void;
   'room:closed': (payload: { reason: RoomClosedReason }) => void;
   'match:start': (match: MatchState) => void;

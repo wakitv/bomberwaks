@@ -53,7 +53,7 @@ export class SearchDialog extends Dialog {
   /** The server has not answered yet. */
   begin(mode: GameMode): void {
     const now = this.serverNow();
-    this.set({ mode, waiting: 1, needed: MODES[mode].players, since: now, offerAt: Infinity, fillAt: Infinity });
+    this.set({ mode, waiting: 1, needed: MODES[mode].players, since: now, offerAt: Infinity, fillAt: Infinity, asked: 0 });
     this.open();
     clearInterval(this.timer);
     // Not once per frame: whoever looks at another tab should hear about the offer, too.
@@ -82,7 +82,7 @@ export class SearchDialog extends Dialog {
   private update(): void {
     const { search } = this;
     if (!search) return;
-    const { mode, waiting, needed, since, offerAt, fillAt } = search;
+    const { mode, waiting, needed, since, offerAt, fillAt, asked } = search;
     const now = this.serverNow();
     const seconds = Math.max(0, Math.floor((now - since) / 1000));
     setText(this.time, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
@@ -90,8 +90,11 @@ export class SearchDialog extends Dialog {
     const isSquad = mode === 'squad';
     const isOffered = now >= offerAt && this.declined !== since;
     const missing = needed - waiting;
-    const found = isSquad ? `${waiting} of ${needed} players are here.` : 'Nobody else is searching yet.';
+    const here = isSquad ? `${waiting} of ${needed} players are here.` : 'Nobody else is searching yet.';
+    const asking = `Asking ${asked} online ${asked === 1 ? 'player' : 'players'} to join.`;
+    const found = asked === 0 ? here : isSquad ? `${here} ${asking}` : asking;
     let text = isSquad ? `${found} The match starts when all four are.` : 'You will be paired with the next player who searches too.';
+    if (asked > 0) text = found;
     // Bots only come before they are offered if there is nobody to wait for.
     const isAlone = fillAt < offerAt;
     if (isOffered) text = found;

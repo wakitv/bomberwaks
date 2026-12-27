@@ -17,6 +17,7 @@ export const REQUEST_ERRORS: Record<RequestError, string> = {
   'already-in-room': 'You are already in a room.',
   'not-in-room': 'This room is no longer open.',
   'wrong-phase': 'That is not possible right now.',
+  'invite-over': 'Someone else was faster, or the search has ended.',
   internal: 'Something went wrong on the server. Please try again.',
   offline: 'The server did not answer. Try again in a moment.',
 };

@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { CHARACTERS, cleanName, parseCharacter, parseInput, parseProfile, parseRoomCode, type GameMode } from '@bomberwaks/shared';
 import { loadConfig } from '../src/config';
+import { Invitations, type Seeker } from '../src/Invitations';
 import { Matchmaking } from '../src/Matchmaking';
 import { KeyedRateLimiter, RateLimiter } from '../src/RateLimiter';
 import { SessionStore, accountKey } from '../src/SessionStore';
 
 describe('configuration', () => {
   it('offers bots after 15 seconds, and lets them in after 30, or after 10 when nobody else is online', () => {
-    expect(loadConfig({})).toMatchObject({ botOfferMs: 15_000, botFillMs: 30_000, botAloneMs: 10_000 });
+    expect(loadConfig({})).toMatchObject({ botOfferMs: 15_000, botFillMs: 30_000, botAloneMs: 10_000, inviteMs: 10_000, rematchMs: 15_000 });
     // They never come before they were offered.
     expect(loadConfig({ BOT_OFFER_SECONDS: '40' })).toMatchObject({ botOfferMs: 40_000, botFillMs: 40_000 });
   });
@@ -118,6 +119,7 @@ describe('matchmaking', () => {
       fillMs: 55_000,
       aloneMs: 10_000,
       online,
+      asked: () => 0,
       onFound: (mode, playerIds) => found.push([mode, playerIds]),
       onChange: (playerId, search) => {
         told.push(`${playerId}: ${search.waiting}`);
@@ -148,7 +150,7 @@ describe('matchmaking', () => {
     for (const id of ['a', 'b', 'c']) queue.join(id, 'squad', 0);
     queue.join('x', 'duel', 0);
     // Changing over means starting again at the end of the other line.
-    expect(queue.join('c', 'duel', 1000)).toEqual({ mode: 'duel', waiting: 2, needed: 2, since: 1000, offerAt: 31_000, fillAt: 56_000 });
+    expect(queue.join('c', 'duel', 1000)).toEqual({ mode: 'duel', waiting: 2, needed: 2, since: 1000, offerAt: 31_000, fillAt: 56_000, asked: 0 });
     queue.tick(1000);
     expect(found).toEqual([['duel', ['x', 'c']]]);
     expect(told).toEqual(['a: 2', 'a: 3', 'b: 3', 'a: 2', 'b: 2', 'x: 2']);
@@ -206,6 +208,82 @@ describe('matchmaking', () => {
     expect(queue.join('a', 'duel', 50_000)).toMatchObject({ offerAt: 80_000 });
     queue.leave('a');
     expect(queue.join('a', 'duel', 51_000)).toMatchObject({ offerAt: 81_000 });
+  });
+});
+
+describe('invitations', () => {
+  const hall = () => {
+    const seekers: Seeker[] = [];
+    const idle = new Set<string>();
+    const told: string[] = [];
+    const invitations = new Invitations({
+      lastMs: 10_000,
+      seekers: () => seekers,
+      idle: () => [...idle],
+      onChange: (playerId, invitation) => told.push(`${playerId}: ${invitation ? `${invitation.from}, ${invitation.mode}, ${invitation.endsAt}` : 'over'}`),
+    });
+    return { invitations, seekers, idle, told };
+  };
+
+  it('ask everyone who has nothing to do, once for each search', () => {
+    const { invitations, seekers, idle, told } = hall();
+    idle.add('b').add('c');
+    seekers.push({ playerId: 'a', mode: 'duel', since: 0 });
+    invitations.tick(0);
+    expect(told.splice(0)).toEqual(['b: a, duel, 10000', 'c: a, duel, 10000']);
+    expect([invitations.count('duel'), invitations.count('squad')]).toEqual([2, 0]);
+    // Someone comes later, and someone else begins to play.
+    idle.add('d').delete('c');
+    invitations.tick(4000);
+    expect(told.splice(0)).toEqual(['c: over', 'd: a, duel, 14000']);
+    // An answer may take its time, but not for ever.
+    invitations.tick(10_500);
+    expect(told).toEqual([]);
+    for (let now = 11_000; now < 60_000; now += 250) invitations.tick(now);
+    expect(told).toEqual(['b: over', 'd: over']);
+    expect(invitations.count('duel')).toBe(0);
+  });
+
+  it('are over when the search is, and come again with the next one, but not all the time', () => {
+    const { invitations, seekers, idle, told } = hall();
+    idle.add('b');
+    for (let now = 0; now < 30_000; now += 250) {
+      // Somebody searches for a second, stops, and starts again.
+      seekers.length = 0;
+      if (now % 2000 < 1000) seekers.push({ playerId: 'a', mode: 'duel', since: now - (now % 2000) });
+      invitations.tick(now);
+    }
+    // Every other search, because three seconds have to pass.
+    expect(told).toEqual([0, 4000, 8000, 12_000, 16_000, 20_000, 24_000, 28_000].flatMap((at) => [`b: a, duel, ${at + 10_000}`, 'b: over']));
+  });
+
+  it('leave whoever says no alone for a minute, except for other people', () => {
+    const { invitations, seekers, idle, told } = hall();
+    idle.add('b');
+    seekers.push({ playerId: 'a', mode: 'duel', since: 0 });
+    invitations.tick(0);
+    invitations.decline('b', 2000);
+    expect(invitations.accept('b', 'duel', 2100)).toBe(false);
+    seekers[0] = { playerId: 'a', mode: 'duel', since: 20_000 };
+    for (let now = 20_000; now < 61_000; now += 250) invitations.tick(now);
+    expect(told).toHaveLength(1);
+    seekers.push({ playerId: 'x', mode: 'squad', since: 61_000 });
+    invitations.tick(61_000);
+    expect(told.at(-1)).toBe('b: x, squad, 71000');
+  });
+
+  it('can be accepted once, in time, for the right mode, and while someone is there', () => {
+    const { invitations, seekers, idle } = hall();
+    for (const id of ['b', 'c', 'd']) idle.add(id);
+    expect(invitations.accept('b', 'duel', 0)).toBe(false);
+    seekers.push({ playerId: 'a', mode: 'duel', since: 0 });
+    invitations.tick(0);
+    expect(invitations.accept('b', 'squad', 100)).toBe(false);
+    expect(invitations.accept('b', 'duel', 10_900)).toBe(true);
+    expect(invitations.accept('b', 'duel', 10_900)).toBe(false);
+    expect(invitations.accept('c', 'duel', 11_000)).toBe(false);
+    seekers.length = 0;
+    expect(invitations.accept('d', 'duel', 5000)).toBe(false);
   });
 });
 

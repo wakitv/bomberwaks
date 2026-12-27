@@ -3,6 +3,8 @@ import type { Quality } from './Stage';
 const LOWER: Record<Quality, Quality | null> = { high: 'medium', medium: 'low', low: null };
 const WINDOW_SECONDS = 2.5;
 const GOOD_FPS = 50;
+/** Nobody limits pages to fewer frames than this. Whoever has less needs lower graphics, whatever one trial says. */
+const LOWEST_LIMIT = 28;
 /** Seconds between two frames that are more than just slow. */
 const GAP_SECONDS = 0.25;
 /** This many gaps in a row come from switching tabs or from loading. If there are more, drawing takes that long. */
@@ -11,7 +13,8 @@ const GAPS_IGNORED = 4;
 /**
  * Lowers the graphics when frames take too long, but only if that helps. Some
  * laptops limit every page to 30 frames a second on battery. Lower graphics
- * change nothing there, so the better ones come back.
+ * change nothing there, so the better ones come back. A slow phone never gets them
+ * back, even if so much happened during the trial that it did not seem to help.
  */
 export class AutoQuality {
   private seconds = 0;
@@ -42,7 +45,7 @@ export class AutoQuality {
     const fps = this.frames / this.seconds;
     this.seconds = this.frames = 0;
 
-    if (this.trial && fps < this.trial.fps * 1.12) {
+    if (this.trial && fps >= LOWEST_LIMIT && fps < this.trial.fps * 1.12) {
       this.change(this.trial.from);
       this.settled = true;
       return;

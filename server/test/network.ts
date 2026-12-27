@@ -12,6 +12,7 @@ import {
   type Reply,
   type RoomView,
   type CharacterId,
+  type InviteView,
   type RankingView,
   type SearchView,
   type SessionReady,
@@ -78,6 +79,7 @@ export class TestClient {
   refused: string | null = null;
   replaced = false;
   closed: string | null = null;
+  invite: InviteView | null = null;
   search: SearchView | null = null;
   readonly snapshots: Snapshot[] = [];
   readonly events: GameEvent[] = [];
@@ -105,6 +107,7 @@ export class TestClient {
     });
     this.socket.on('session:replaced', () => (this.replaced = true));
     this.socket.on('queue:state', (search: SearchView) => (this.search = search));
+    this.socket.on('queue:invite', (invite: InviteView | null) => (this.invite = invite));
     this.socket.on('room:state', (room: RoomView) => (this.room = room));
     this.socket.on('room:closed', ({ reason }: { reason: string }) => (this.closed = reason));
     this.socket.on('match:start', (match: MatchState) => {

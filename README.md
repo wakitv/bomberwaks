@@ -130,6 +130,16 @@ Kapag may pumindot ng **Rematch**, may 15 segundo ang ibang tao para tanggapin i
 - **May bumalik sa lobby:** sa lobby rin pupunta ang mga naghihintay.
 - **Bot ang kalaban:** tinatanggap nito agad ang rematch.
 
+### Paanyaya sa Quick match
+
+Kapag may naghanap sa **Quick match**, may lalabas na paanyaya sa lahat ng online na hindi naglalaro, gaya ng "Ana wants to play 1 vs 1".
+
+- May 10 segundo para pindutin ang **Accept**. Pagkatapos noon, kusa itong nawawala.
+- Kapag may tumanggap at kumpleto na ang players, magsisimula agad ang match. Hindi na kailangan ang **Ready**.
+- Sa **1 vs 1**, ang unang tumanggap ang makakalaban. Sa **1 vs 3**, sasali sa grupo ang tumanggap, at bot ang pupuno kapag may kulang pa rin.
+- Kapag **Not now**, hindi ka aanyayahan ng taong iyon sa loob ng isang minuto.
+- Lumalabas ito sa main menu, at sa lobby ng Quick match kapag puro bot ang kasama mo. Walang paanyaya sa mga nasa match o nasa room na may code.
+
 ### Kapag walang mahanap na kalaban
 
 Pagkalipas ng 10 segundo sa **Quick match**, tinitingnan ng laro kung may iba pang nakabukas ang laro:
@@ -340,7 +350,7 @@ $env:E2E_URL = "https://bomberwaks.vercel.app/"; npm.cmd run test:e2e
 | `client/` | Three.js at Vite: ang 3D na mundo, camera, tunog at menu |
 | `e2e/` | Mga test sa totoong browser |
 
-Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan papasok ang bot kapag walang ibang online (`BOT_ALONE_SECONDS`), kung kailan ito iaalok (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), tagal ng paghihintay sa rematch (`REMATCH_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
+Nasa `shared/src/rules.ts` ang lahat ng numero ng mga ability at power-up. Nasa [server/.env.example](server/.env.example) ang mga setting ng server, gaya ng database, haba ng match, bilang ng lives, kung kailan papasok ang bot kapag walang ibang online (`BOT_ALONE_SECONDS`), kung kailan ito iaalok (`BOT_OFFER_SECONDS`), kung kailan ito kusang papasok (`BOT_FILL_SECONDS`), tagal ng paanyaya (`INVITE_SECONDS`), tagal ng paghihintay sa rematch (`REMATCH_SECONDS`), at tagal ng paghihintay sa nawalan ng koneksyon. Kopyahin ito bilang `server/.env` para sa sarili mong computer. Sa Render, ilagay ang parehong mga pangalan sa **Environment** ng service.
 
 Basahin din ang [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) para sa loob ng laro at ang [docs/TEST_REPORT.md](docs/TEST_REPORT.md) para sa resulta ng mga test.
 
