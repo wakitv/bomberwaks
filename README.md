@@ -229,6 +229,16 @@ May sariling address ang bawat deployment sa Vercel. Ang nasa ilalim ng **Domain
 
 Ulitin lang ang Hakbang 1. Kusang ina-update ng Vercel ang page, at ng Render ang server kapag may nagbago rito. Kapag "There is a newer version of the game" ang lumabas, hintaying matapos ang dalawa, saka i-reload ang page. Hindi hinihintay ng dalawa ang mga test na pinapatakbo ng GitHub, kaya tingnan din ang resulta sa **Actions** ng repository.
 
+### Bilang ng mga bumubukas ng laro
+
+May code na ang laro para sa **Web Analytics** ng Vercel. Kailangan mo lang itong i-on nang isang beses:
+
+1. Sa Vercel, buksan ang project, saka ang **Analytics**, at i-click ang **Enable**.
+2. Buksan ang **Deployments**. Sa pinakabagong deployment, i-click ang **⋯** > **Redeploy**.
+3. Buksan ang laro sa address na nasa ilalim ng **Domains**. Pagkalipas ng ilang sandali, dapat may bilang na sa **Analytics**.
+
+Makikita roon ang mga bumisita, kung ilang beses binuksan ang laro, at kung saan sila galing. Hanggang 50,000 na bilang bawat buwan ang libreng plan. Hindi ipinapadala sa Vercel ang code ng mga private room, at hindi kasama ang click sa X at Telegram.
+
 ### Mga link sa X at Telegram
 
 May button ang main menu para sa X at Telegram mo. Nasa [client/src/links.ts](client/src/links.ts) ang dalawang address. Para palitan ang isa, baguhin ang nasa loob ng mga quote, i-save ang file, at ulitin ang Hakbang 1. Kapag walang laman ang address, hindi lalabas ang button nito.

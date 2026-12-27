@@ -134,6 +134,10 @@ Each place has a special (`SPECIALS`). `MapGenerator.ts` turns it into two parts
 
 `client/src/game/places.ts` describes each place: sky, light, ground, colours of walls and floor, and what stands and floats around. `scenery.ts` builds the trees and other things. To add a place, add its ID to `PLACES`, its special to `SPECIALS` and its look to `LOOKS`. `Specials.ts` draws gates, water and ice. The page builds a place when it is first needed, during the countdown.
 
+## Counting visitors
+
+When Vercel builds the page, `visitorCount` in `client/vite.config.ts` adds the script of its Web Analytics. Other builds do not have it, because no other host serves that script. The room code in an invite link is cut off before anything is sent.
+
 ## Drawing
 
 One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. Arrows at the edge then point to opponents outside the picture (`Hud.pointAt`). Whoever is out watches the closest player who is still in (`App.whomToWatch`).

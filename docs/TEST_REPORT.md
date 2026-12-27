@@ -47,18 +47,18 @@ For the balance, equally good bots played 3,600 matches for two, 80 for each pai
 
 | Character | Together | Normal bots | Hard bots |
 | --- | --- | --- | --- |
-| Panda | 56 % | 57 % | 54 % |
-| Cat | 55 % | 55 % | 55 % |
-| Lion | 55 % | 55 % | 55 % |
-| Alien | 52 % | 58 % | 47 % |
-| Tiger | 50 % | 47 % | 53 % |
-| Robot | 49 % | 45 % | 54 % |
-| Gorilla | 49 % | 51 % | 47 % |
-| Dragon | 45 % | 44 % | 45 % |
-| Rhino | 45 % | 41 % | 48 % |
-| Dog | 44 % | 47 % | 42 % |
+| Panda | 54 % | 51 % | 57 % |
+| Cat | 54 % | 56 % | 52 % |
+| Alien | 52 % | 55 % | 49 % |
+| Dragon | 51 % | 46 % | 55 % |
+| Lion | 50 % | 54 % | 47 % |
+| Robot | 50 % | 50 % | 50 % |
+| Gorilla | 49 % | 47 % | 51 % |
+| Rhino | 48 % | 47 % | 48 % |
+| Tiger | 47 % | 45 % | 48 % |
+| Dog | 45 % | 48 % | 42 % |
 
-With this many matches, plus or minus 4 points is chance. All ten are between 44 and 56 %. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. The balance of 1 vs 3 was not measured. `npm.cmd run balance` repeats the test.
+With this many matches, plus or minus 4 points is chance. All ten are between 45 and 54 %. These matches were played with the specials of all three places. Bots are not people, so this shows that no ability is far too strong or too weak, and not more. The balance of 1 vs 3 was not measured. `npm.cmd run balance` repeats the test.
 
 ## Bad connections
 
@@ -113,7 +113,7 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
 
 ## Also tested
 
-- 271 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 62 checks ran in real browsers.
+- 363 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 62 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.
@@ -130,6 +130,7 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
   $env:E2E_URL = "https://your-game.vercel.app/"; npm.cmd run test:e2e
   ```
 
+- The visitor count of Vercel. The script is in the page when Vercel builds it and in no other build, but only a real deployment can show the numbers.
 - Real phones, and browsers other than Chrome.
 - How the sound feels. Its levels were measured, but only a person can judge it.
 - How strong the bots and how balanced the characters are with real people. So far, bots have only played each other.
