@@ -1,6 +1,6 @@
 # Bomberwaks
 
-Isang 3D na bomb-arena game sa browser. May dalawang mode: **1 vs 1**, at **1 vs 3** na may apat na manlalaro sa mas malaking arena. Sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, tatlong lugar na random na pinaglalaruan, at leaderboard na nakikita ng lahat. Kapag walang mahanap na kalaban, puwedeng bot ang pumalit.
+Isang 3D na bomb-arena game sa browser. May dalawang mode: **1 vs 1**, at **1 vs 3** na may apat na manlalaro sa mas malaking arena. Sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, tatlong lugar na random na pinaglalaruan at may kani-kaniyang special, at leaderboard na nakikita ng lahat. Kapag walang mahanap na kalaban, puwedeng bot ang pumalit.
 
 ![Isang match habang sumasabog ang mga bomba](docs/screenshot.jpg)
 
@@ -115,7 +115,7 @@ Sa **1 vs 3**, puwede mong panoorin ang natitirang manlalaro kapag natalo ka na.
 - Random ang pangalan ng bot, na may apat na numero sa dulo, gaya ng `Kulas0321`. Walang nakasulat na "Bot" sa tabi nito sa match at sa leaderboard.
 - Naka-save sa database ang bawat bot: ang pangalan, character at mga score nito. Kapag naghanap ka ulit, ang bot na nakalaban mo na ang unang ibibigay sa iyo.
 - Kapag may kalaro nang iba ang bot na iyon, ibang bakanteng bot ang papasok. Gagawa lang ng bagong bot kapag naglalaro na ang lahat ng naka-save.
-- Normal ang galing ng lahat ng bot. Pareho ang rules at bilis nila sa tao, at alam lang nila ang nakikita rin sa screen.
+- Medyo madali lang talunin ang lahat ng bot: mas mabagal silang mag-isip at umiwas, at hindi sila gumagawa ng patibong. Pareho ang rules at bilis nila sa tao, at alam lang nila ang nakikita rin sa screen.
 - Walang bot sa room na may code. Kailangang kumpleto ang 2 o 4 na tao bago magsimula ang match.
 - Sa game server tumatakbo ang bawat match, kaya kailangan ng internet kahit bot ang kalaban.
 
@@ -125,7 +125,7 @@ Walang sign-up at walang password. Naka-save sa mismong browser ang pangalan mo,
 
 Magkahiwalay ang leaderboard ng **2 players** at **4 players**. May dalawang listahan ang bawat isa:
 
-- **Everyone:** iisang listahan ng top players na nakikita ng lahat ng naglalaro. Ang game server ang nagtatala nito, kaya walang makakapagdagdag ng sariling score. Binibilang din ang match laban sa bot, at may sariling puwesto rito ang mga bot.
+- **Everyone:** iisang listahan ng top 100 players na nakikita ng lahat ng naglalaro. Ang game server ang nagtatala nito, kaya walang makakapagdagdag ng sariling score. Binibilang din ang match laban sa bot, at may sariling puwesto rito ang mga bot.
 - **This browser:** ang mga match na nilaro sa browser na ito. Ikaw lang ang nakakakita nito.
 
 Nauuna ang may pinakamataas na score sa isang match. Kapag pareho ang score, mauuna ang mas maraming panalo.

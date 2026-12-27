@@ -1,5 +1,5 @@
-/** Everyone in the game meets the normal one. The hard one is there to try out the rules. */
-export type Level = 'normal' | 'hard';
+/** Everyone in the game meets the easy one. The others are there to try out the rules. */
+export type Level = 'easy' | 'normal' | 'hard';
 
 /**
  * How well a bot plays. Every bot follows the rules of the game, walks as fast as
@@ -31,6 +31,19 @@ export interface Skill {
 }
 
 export const SKILLS: Readonly<Record<Level, Skill>> = {
+  easy: {
+    thinkMs: 330,
+    reactionMs: 600,
+    restMs: 1000,
+    care: 90,
+    seesChains: true,
+    aggression: 0.65,
+    setsTraps: false,
+    avoidsTraps: false,
+    error: 0.4,
+    careless: 0.03,
+    wit: 0.3,
+  },
   normal: {
     thinkMs: 230,
     reactionMs: 380,

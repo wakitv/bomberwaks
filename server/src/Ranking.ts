@@ -15,7 +15,7 @@ export interface Standing extends Profile {
 export type RankingStore = Store<Standing>;
 
 /** How many players the leaderboard shows, and how many the server remembers. */
-const SHOWN = 50;
+const SHOWN = 100;
 const MAX_PLAYERS = 5000;
 /** Someone who leaves sooner than this gives nobody a win. They have hardly played. */
 const MIN_FORFEIT_MS = 15_000;

@@ -4,17 +4,20 @@ import { compare, play } from './bot-matches';
 /** These are whole matches, which take a while on a slow computer. */
 const TIMEOUT = 90_000;
 
-it('the hard bot is stronger than the normal one', { timeout: TIMEOUT }, () => {
-  const { won, lost } = compare('hard', 'normal', 12);
+it.each([
+  ['hard', 'normal'],
+  ['normal', 'easy'],
+] as const)('the %s bot is stronger than the %s one', { timeout: TIMEOUT }, (better, worse) => {
+  const { won, lost } = compare(better, worse, 12);
   expect(won).toBeGreaterThan(lost * 1.5);
 });
 
-it('four normal bots fight it out, whatever corner they start in', { timeout: TIMEOUT }, () => {
+it('four easy bots fight it out, whatever corner they start in', { timeout: TIMEOUT }, () => {
   const wins = [0, 0, 0, 0];
   let drawn = 0;
   let hits = 0;
   for (let seed = 1; seed <= 16; seed++) {
-    const { winner, players } = play(['normal', 'normal', 'normal', 'normal'], seed);
+    const { winner, players } = play(['easy', 'easy', 'easy', 'easy'], seed);
     if (winner === null) drawn++;
     else wins[winner]!++;
     hits += players.reduce((sum, { stats }) => sum + stats.hits, 0);

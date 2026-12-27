@@ -55,7 +55,7 @@ To add a character, add its ID to `CHARACTERS`, its ability to `AbilitySystem.ts
 - **Page to server:** one numbered input per step, with the direction keys, the bomb button and the ability button.
 - **Server to page:** one snapshot per step, with all positions and the number of the last input used. What happened (a bomb, an explosion, a hit) travels as events, which always arrive. Snapshots without events may be skipped on a slow connection.
 - **Your own player** moves at once. The page runs the same movement code as the server. When a snapshot arrives, it starts from there and replays the inputs the server has not used yet (`MatchClient.ts`).
-- **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`).
+- **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`). After a gap in the line they catch up at twice their speed (`moveOpponents`).
 - **Cheating by speed** does not work: the server uses one input per step on average, however many arrive (`PlayerSystem.ts`).
 
 ## Rooms and lost connections
@@ -117,7 +117,7 @@ A bot (`server/src/bot/Bot.ts`) is shown the same state a player sees and answer
 3. Everything worth doing there gets a score: a power-up, crates to break, an attack, or just getting closer.
 4. The best idea that leaves a way out is carried out. Right before it places a bomb, the bot checks the way out again.
 
-`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes how well a bot plays: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. Matches use the normal level. The hard one is there to compare characters. All bots walk as fast as people. To check a change, let bots play each other: `server/test/bot-matches.ts`.
+`tricks.ts` knows what each ability is good for and when it is worth using. `skills.ts` describes how well a bot plays: how often a bot thinks, how soon it notices a bomb, whether it sees chain reactions coming and sets traps, and how far off its judgement can be. Matches use the easy level. The normal and the hard one are there to compare characters. All bots walk as fast as people. To check a change, let bots play each other: `server/test/bot-matches.ts`.
 
 Four bots take about 13 ms of computing time for each second of a match.
 

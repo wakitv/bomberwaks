@@ -500,6 +500,28 @@ describe('the opponent', () => {
     expect(steps.length).toBeGreaterThan(20);
     expect(Math.max(...steps)).toBeLessThan(0.13);
   });
+
+  it.each([150, 300, 450])('hurries after the line was dead for %i ms, instead of jumping', (ms) => {
+    const net = new Network(80, 50, { startingLives: 1000, padFirstSpawnMs: 100_000 });
+    net.run(1000);
+    let largest = 0;
+    let before = net.shown(0, 1);
+    for (let i = 0; i < 24; i++) {
+      net.controls[1].dir = i % 2 === 0 ? Dir.Up : Dir.Down;
+      if (i % 6 === 2) net.silence(0, ms);
+      net.run(250, () => {
+        const shown = net.shown(0, 1);
+        largest = Math.max(largest, distance(shown, before));
+        before = shown;
+      });
+    }
+    // Twice as fast as walking, and some more on ice.
+    expect(largest).toBeGreaterThan(0.05);
+    expect(largest).toBeLessThan(0.2);
+    net.controls[1].dir = Dir.None;
+    net.run(1500);
+    expect(distance(net.shown(0, 1), net.real(1))).toBeLessThan(0.001);
+  });
 });
 
 describe('a squad', () => {

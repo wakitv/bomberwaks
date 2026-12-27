@@ -452,7 +452,7 @@ export class GameRoom {
       random,
     });
     this.accounts = members.map(({ account }) => account);
-    this.bots = slotsOf(members).filter((slot) => members[slot]!.isBot).map((slot) => ({ slot, bot: new Bot(slot, SKILLS.normal, random) }));
+    this.bots = slotsOf(members).filter((slot) => members[slot]!.isBot).map((slot) => ({ slot, bot: new Bot(slot, SKILLS.easy, random) }));
     for (const member of members) {
       member.wantsRematch = member.isBot;
       // However many play, a match never stands still for longer than a duel.

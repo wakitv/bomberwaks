@@ -652,7 +652,8 @@ export const slow: Scenario = async (env, check, players) => {
     const fastest = speeds[Math.floor(speeds.length * 0.995)]!;
     // On a busy computer some frames take long. Whatever is walked in the extra time is no jump.
     const largest = Math.max(...jumps.map(({ step, ms }) => step - (Math.max(0, ms - 17) / 1000) * DEFAULT_RULES.baseSpeed));
-    assert(largest < 0.3, `Player 1 jumps by ${largest.toFixed(2)} tiles`);
+    const worst = jumps.filter(({ step }) => step > 0.25).map(({ step, ms }) => `${step.toFixed(2)} tiles in ${ms.toFixed(0)} ms`);
+    assert(largest < 0.3, `Player 1 jumps by ${largest.toFixed(2)} tiles at "${two.match!.map.place}": ${worst.join(', ')}`);
     const [here, there] = [one.position(0), path.at(-1)!];
     assert(Math.abs(here.y - 5 - there.z) < 0.02, 'Player 1 ends up in a different place on the other screen');
     return `largest step between two frames ${largest.toFixed(2)} tiles, top speed ${fastest.toFixed(1)} tiles/s (walking is 3.6)`;

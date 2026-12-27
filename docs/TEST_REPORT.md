@@ -65,6 +65,7 @@ With this many matches, plus or minus 4 points is chance. All ten are between 45
 Two players played for 15 seconds while both lines were slow and uneven. One of them had 170 ms each way. The signal of the other one was gone about ten times, for up to 0.7 seconds each. The match never stopped, and in the end both pages showed the same arena, bombs, lives and positions.
 
 - With about 150 ms to the server and back, and an uneven line, a key press shows after about 30 ms. The opponent never jumps by more than 0.06 tiles between two frames.
+- After a gap in the line, the opponent catches up at no more than twice their speed instead of jumping. Only after more than a second do they appear at their new position at once.
 - A warning appears while the signal is weak, and the opponent sees who is having trouble.
 - An ability that was going on when the line broke goes on afterwards, with the same cooldown.
 - Without internet, the page says so and offers a way out. As soon as there is a connection again, it is used at once.
@@ -80,6 +81,7 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 - Names appear as text, whatever they contain.
 - The records of the browser itself stay after a reload.
 - Matches for two and for four have separate lists, in the browser as well as for everyone.
+- The list shows the best 100. Whoever is further down sees their own line below it.
 
 ## Quick match and bots
 
@@ -89,6 +91,7 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
 - Two people who look for a 1 vs 3 match get into the same room, and two bots take the other places.
 - A bot has a name with four digits. It walks, places bombs, uses its ability and always wants a rematch.
 - Matches against bots count, and the bots are on the leaderboard as well.
+- The bots people meet are easier than those of the balance test. They lost 35 of 40 matches against normal bots and won 4, and they beat someone who just stands there in 38 of 40.
 - Bots are saved. After a new search, and after the server was started again with the same database, a player meets the bot they know. If it is playing somewhere else, another free one comes, and a new one is made only when none is free. No bot is ever in two rooms.
 - A bot does not know what is hidden in crates: in two arenas that differ only in that, it pressed the same keys until the first power-up appeared.
 - The forecast of all fires that bots use matched the simulation on every tile and at every step of many busy arenas.
@@ -109,11 +112,11 @@ These browser tests use a server that offers bots after 4 seconds and lets them 
 - Ice makes everyone 1.5 times as fast, and water 0.7 times. Fire stops at the first water, but hurts whoever stands in it.
 - After minutes of random walking over a slow and uneven line, the page and the server agreed on every position at all three places. Nobody was ever seen gliding across the arena instead of passing through a tunnel.
 - Bots know how long the way takes on ice, in water and through a tunnel, and get out of a trap through a tunnel.
-- The first match at a new place stops the picture for up to 0.7 seconds at the beginning of the countdown, while the place is built. This was measured with two games running at once.
+- The first match at a new place stops the picture for up to 0.2 seconds at the beginning of the countdown, while the place is built. With two games running at once on the same computer, it was up to 1.2 seconds.
 
 ## Also tested
 
-- 363 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 62 checks ran in real browsers.
+- 368 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 68 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.

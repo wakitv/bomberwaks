@@ -90,11 +90,11 @@ describe('the shared leaderboard', () => {
 
   it('tells players further down where they stand, and never shows anybody an account', () => {
     const ranking = new Ranking();
-    for (let i = 0; i < 60; i += 2) play(ranking, 0, [`account-${i}`, 1000 - i], [`account-${i + 1}`, 999 - i]);
-    const view = ranking.view('account-57');
-    expect(view.top).toHaveLength(50);
-    expect(view.me).toMatchObject({ rank: 58, best: 943 });
-    expect(view.total).toBe(60);
+    for (let i = 0; i < 120; i += 2) play(ranking, 0, [`account-${i}`, 1000 - i], [`account-${i + 1}`, 999 - i]);
+    const view = ranking.view('account-107');
+    expect(view.top).toHaveLength(100);
+    expect(view.me).toMatchObject({ rank: 108, best: 893 });
+    expect(view.total).toBe(120);
     expect(Object.keys(view.me!).sort()).toEqual(['best', 'character', 'isBot', 'matches', 'name', 'rank', 'wins']);
     expect(ranking.view('somebody else').me).toBeNull();
   });

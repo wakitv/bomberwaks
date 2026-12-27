@@ -104,6 +104,9 @@ interface RemoteSample {
 
 /** More of a gap than this is shown as a jump instead of a glide, in tiles. */
 const TELEPORT = 1.5;
+/** After a gap in the line, the opponents catch up at this many times their speed. If they are too far behind, in ticks, they jump. */
+const CATCH_UP = 2;
+const MAX_BEHIND = 30;
 /** How quickly a corrected position is blended in, per second. */
 const CORRECTION_RATE = 14;
 /** How often to say "still here" while there is nothing else to say. */
@@ -157,6 +160,8 @@ export class MatchClient {
   private motion: PerPlayer<MotionWire>;
   /** Where everyone else has been lately. */
   private readonly remote: PerPlayer<RemoteSample[]>;
+  /** The tick at which the opponents are shown. Null means the latest one. */
+  private remoteTick: number | null = null;
 
   private tick: number;
   private shownClock: number;
@@ -211,6 +216,7 @@ export class MatchClient {
     this.running = running;
     this.isCutOff = false;
     this.timeline.reset();
+    this.remoteTick = null;
     this.signal.start(now);
     this.heardAt.fill(now);
     this.lastInputAt = now;
@@ -321,7 +327,7 @@ export class MatchClient {
       if (slot === this.slot) continue;
       const { x, y, facing, moving, busy, slowed } = this.bodyFrom(motion[slot]);
       this.remote[slot].push({ tick, x, y, facing, moving, busy, slowed });
-      if (this.remote[slot].length > 30) this.remote[slot].shift();
+      if (this.remote[slot].length > 45) this.remote[slot].shift();
     }
   }
 
@@ -455,7 +461,10 @@ export class MatchClient {
       }
       // Never run far ahead of what the server has confirmed.
       const tick = Math.min(this.timeline.tickAt(now), this.tick + 8);
-      if (this.timeline.isKnown) this.shownClock = Math.max(this.shownClock, tick * TICK_MS);
+      if (this.timeline.isKnown) {
+        this.shownClock = Math.max(this.shownClock, tick * TICK_MS);
+        this.moveOpponents(Math.min(this.tick, this.timeline.tickAt(now) - this.timeline.delay), elapsed / TICK_MS);
+      }
     } else if (now - this.lastInputAt > HEARTBEAT_MS) {
       this.lastInputAt = now;
       this.heartbeat();
@@ -469,8 +478,15 @@ export class MatchClient {
     this.error.y *= fade;
   }
 
+  /** Never backwards, and never much faster than time goes by, so that nobody jumps after a gap in the line. */
+  private moveOpponents(wanted: number, ticks: number): void {
+    const before = this.remoteTick;
+    if (before === null || wanted - before > MAX_BEHIND) this.remoteTick = wanted;
+    else this.remoteTick = Math.max(before, Math.min(wanted, before + ticks * CATCH_UP));
+  }
+
   pose(slot: PlayerSlot, now: number): Pose {
-    if (slot !== this.slot) return this.remotePose(slot, now);
+    if (slot !== this.slot) return this.remotePose(slot);
     return { ...this.localPosition(now), ...this.gait(slot, this.body) };
   }
 
@@ -534,10 +550,10 @@ export class MatchClient {
     };
   }
 
-  private remotePose(slot: PlayerSlot, now: number): Pose {
+  private remotePose(slot: PlayerSlot): Pose {
     const remote = this.remote[slot];
     const latest = remote.at(-1)!;
-    const at = this.running ? Math.min(latest.tick, this.timeline.tickAt(now) - this.timeline.delay) : latest.tick;
+    const at = this.remoteTick ?? latest.tick;
     let next = latest;
     let past = latest;
     for (let i = remote.length - 1; i >= 0; i--) {
