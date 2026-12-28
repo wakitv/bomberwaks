@@ -95,6 +95,7 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 ## Leaderboard and accounts
 
 - A visitor who has the leaderboard open sees a match that has just ended, without doing anything. All three browsers show the same lines.
+- The score of every match is added to the player's total, also after a defeat and in a rematch. Totals of up to seven digits and more fit on screens from 320 pixels.
 - The list is still there after the server has started anew, because it is in the database.
 - Matches count while the database is out of order, and are written as soon as it is back.
 - Nobody can send in a score, take over the account of someone else with their name, or find out the account of someone else.

@@ -29,28 +29,38 @@ function play(ranking: Ranking, winner: PlayerSlot | null, one: Side, two: Side,
 const names = (ranking: Ranking): string[] => ranking.view(null).top.map(({ name }) => name);
 
 describe('the shared leaderboard', () => {
-  it('puts the highest score of a single match first', () => {
+  it('adds up the scores of all matches, and puts the most points first', () => {
     const ranking = new Ranking();
     play(ranking, 0, ['ana', 900], ['ben', 300]);
     play(ranking, 1, ['ana', 200], ['ben', 1200]);
     play(ranking, null, ['cy', 700], ['ana', 100]);
     expect(ranking.view('ana')).toEqual({
       top: [
-        { rank: 1, isBot: false, name: 'Ben', character: 'cat', best: 1200, wins: 1, matches: 2 },
-        { rank: 2, isBot: false, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
-        { rank: 3, isBot: false, name: 'Cy', character: 'cat', best: 700, wins: 0, matches: 1 },
+        { rank: 1, isBot: false, name: 'Ben', character: 'cat', score: 1500, best: 1200, wins: 1, matches: 2 },
+        { rank: 2, isBot: false, name: 'Ana', character: 'cat', score: 1200, best: 900, wins: 1, matches: 3 },
+        { rank: 3, isBot: false, name: 'Cy', character: 'cat', score: 700, best: 700, wins: 0, matches: 1 },
       ],
-      me: { rank: 2, isBot: false, name: 'Ana', character: 'cat', best: 900, wins: 1, matches: 3 },
+      me: { rank: 2, isBot: false, name: 'Ana', character: 'cat', score: 1200, best: 900, wins: 1, matches: 3 },
       total: 3,
       isKept: false,
       isComplete: true,
     });
   });
 
+  it('puts someone who keeps playing before someone with one great match', () => {
+    const ranking = new Ranking();
+    play(ranking, 0, ['ana', 1000], ['ben', 300]);
+    expect(names(ranking)).toEqual(['Ana', 'Ben']);
+    // Lost matches count as well.
+    for (let i = 0; i < 3; i++) play(ranking, 0, ['cy', 10], ['ben', 300]);
+    expect(names(ranking)).toEqual(['Ben', 'Ana', 'Cy']);
+    expect(ranking.view('ben').me).toMatchObject({ score: 1200, best: 300, wins: 0, matches: 4 });
+  });
+
   it('settles equal scores by wins, and then by fewer matches', () => {
     const ranking = new Ranking();
-    play(ranking, 0, ['ana', 500], ['ben', 500]);
-    play(ranking, 0, ['cy', 500], ['ben', 10]);
+    play(ranking, 0, ['ana', 500], ['ben', 480]);
+    play(ranking, 0, ['cy', 490], ['ben', 10]);
     play(ranking, 1, ['cy', 10], ['ben', 10]);
     // Everyone has 500 points and one win. Ana needed one match for that, Cy two and Ben three.
     expect(names(ranking)).toEqual(['Ana', 'Cy', 'Ben']);
@@ -95,7 +105,7 @@ describe('the shared leaderboard', () => {
     expect(view.top).toHaveLength(100);
     expect(view.me).toMatchObject({ rank: 108, best: 893 });
     expect(view.total).toBe(120);
-    expect(Object.keys(view.me!).sort()).toEqual(['best', 'character', 'isBot', 'matches', 'name', 'rank', 'wins']);
+    expect(Object.keys(view.me!).sort()).toEqual(['best', 'character', 'isBot', 'matches', 'name', 'rank', 'score', 'wins']);
     expect(ranking.view('somebody else').me).toBeNull();
   });
 
@@ -165,7 +175,7 @@ class FakeStore implements RankingStore {
   }
 }
 
-const standing = (name: string, best: number, matches = 1, wins = 0): Standing => ({ name, character: 'lion', matches, wins, draws: 0, best });
+const standing = (name: string, best: number, matches = 1, wins = 0): Standing => ({ name, character: 'lion', matches, wins, draws: 0, score: best * matches, best });
 
 describe('a leaderboard with a database', () => {
   beforeEach(() => {
@@ -185,15 +195,15 @@ describe('a leaderboard with a database', () => {
     expect(first.view('ana')).toMatchObject({ top: [], isKept: true, isComplete: false });
     await vi.advanceTimersByTimeAsync(0);
     expect(first.state).toBe('kept');
-    expect(first.view('ana')).toMatchObject({ me: { rank: 1, best: 800, wins: 3, matches: 4 }, isKept: true, isComplete: true });
+    expect(first.view('ana')).toMatchObject({ me: { rank: 1, score: 3200, best: 800, wins: 3, matches: 4 }, isKept: true, isComplete: true });
     play(first, 0, ['ana', 500], ['ben', 950]);
     await first.close();
 
     const second = new Ranking(store);
     await vi.advanceTimersByTimeAsync(0);
     expect(second.view('ana')).toEqual(first.view('ana'));
-    expect(second.view('ben').me).toMatchObject({ rank: 1, best: 950, matches: 1 });
-    expect(second.view('ana').me).toMatchObject({ rank: 2, best: 800, wins: 4, matches: 5 });
+    expect(second.view('ben').me).toMatchObject({ rank: 2, score: 950, best: 950, matches: 1 });
+    expect(second.view('ana').me).toMatchObject({ rank: 1, score: 3700, best: 800, wins: 4, matches: 5 });
   });
 
   it('counts matches while the database is out of order, and brings everything together afterwards', async () => {
@@ -210,8 +220,8 @@ describe('a leaderboard with a database', () => {
     store.isDown = false;
     await vi.advanceTimersByTimeAsync(60_000);
     expect(ranking.state).toBe('kept');
-    expect(ranking.view('ana')).toMatchObject({ me: { rank: 2, best: 800, wins: 4, matches: 5 }, total: 3, isComplete: true });
-    expect(store.saved.get('ana')).toMatchObject({ best: 800, wins: 4, matches: 5 });
+    expect(ranking.view('ana')).toMatchObject({ me: { rank: 1, score: 3700, best: 800, wins: 4, matches: 5 }, total: 3, isComplete: true });
+    expect(store.saved.get('ana')).toMatchObject({ score: 3700, best: 800, wins: 4, matches: 5 });
     expect(store.saved.get('ben')).toMatchObject({ best: 950, matches: 1 });
   });
 
@@ -277,7 +287,7 @@ describe('a leaderboard with a database', () => {
     play(ranking, 0, ['ana', 700], ['cy', 100]);
     open();
     await ranking.close();
-    expect(store.saved.get('ana')).toMatchObject({ best: 700, wins: 2, matches: 2 });
+    expect(store.saved.get('ana')).toMatchObject({ score: 1200, best: 700, wins: 2, matches: 2 });
     expect([...store.saved.keys()].sort()).toEqual(['ana', 'ben', 'cy']);
   });
 });
@@ -305,10 +315,23 @@ describe('the database at Upstash', () => {
     const { url, token, hash } = await openDatabase();
     const good = standing('Ana', 800, 4, 3);
     hash.set('good', JSON.stringify(good));
-    for (const [i, bad] of ['', 'null', '5', '[]', '{', '{}', JSON.stringify({ ...good, name: ' ' }), JSON.stringify({ ...good, character: 'wolf' }), JSON.stringify({ ...good, best: '9' }), JSON.stringify({ ...good, wins: -1 }), JSON.stringify({ ...good, matches: 1.5 })].entries()) {
+    for (const [i, bad] of ['', 'null', '5', '[]', '{', '{}', JSON.stringify({ ...good, name: ' ' }), JSON.stringify({ ...good, character: 'wolf' }), JSON.stringify({ ...good, best: '9' }), JSON.stringify({ ...good, score: -5 }), JSON.stringify({ ...good, wins: -1 }), JSON.stringify({ ...good, matches: 1.5 })].entries()) {
       hash.set(`bad-${i}`, bad);
     }
     expect(await rankingStore({ url, token }, 'duel').load()).toEqual(new Map([['good', good]]));
+  });
+
+  it('lets players from before scores were added up begin with their best one', async () => {
+    const { url, token, hash } = await openDatabase();
+    const { score: _, ...old } = standing('Ana', 800, 4, 3);
+    hash.set('ana', JSON.stringify(old));
+    const ranking = new Ranking(rankingStore({ url, token }, 'duel'));
+    await until('the leaderboard', () => ranking.state === 'kept');
+    expect(ranking.view('ana').me).toMatchObject({ score: 800, best: 800, matches: 4 });
+    play(ranking, 1, ['ana', 150], ['ben', 100]);
+    expect(ranking.view('ana').me).toMatchObject({ score: 950, best: 800, matches: 5 });
+    await ranking.close();
+    expect(JSON.parse(hash.get('ana')!)).toMatchObject({ score: 950, best: 800 });
   });
 
   it('says what is wrong, but not the password', async () => {

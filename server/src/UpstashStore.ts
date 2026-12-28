@@ -11,10 +11,11 @@ const TIMEOUT_MS = 8000;
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 function parseStanding(value: Partial<Record<keyof Standing, unknown>>): Standing | null {
-  const { matches, wins, draws, best } = value;
+  // Before scores were added up, only the best one was saved. That is what those players begin with.
+  const { matches, wins, draws, best, score = best } = value;
   const [name, character] = [cleanName(value.name), parseCharacter(value.character)];
-  if (!name || !character || !isCount(matches) || !isCount(wins) || !isCount(draws) || !isCount(best)) return null;
-  return { name, character, matches, wins, draws, best };
+  if (!name || !character || !isCount(matches) || !isCount(wins) || !isCount(draws) || !isCount(best) || !isCount(score)) return null;
+  return { name, character, matches, wins, draws, score, best };
 }
 
 function parseBot(value: Partial<Record<keyof SavedBot, unknown>>): SavedBot | null {

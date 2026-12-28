@@ -40,7 +40,7 @@ class Browser {
   }
 }
 
-const NOTHING = { matches: 0, wins: 0, draws: 0, best: 0 };
+const NOTHING = { matches: 0, wins: 0, draws: 0, score: 0, best: 0 };
 
 let matches = 0;
 
@@ -145,7 +145,7 @@ describe('the accounts of a browser', () => {
     }
     const browser = new Browser();
     browser.device.set('accounts', '{"accounts":[{"id":"a","name":"Ana","character":"dodo","matches":-4,"wins":2,"draws":"1","best":1e999}]}');
-    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], isNameSuggested: false, records: { duel: { matches: 2, wins: 2, draws: 0, best: 0 }, squad: NOTHING } });
+    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], isNameSuggested: false, records: { duel: { matches: 2, wins: 2, draws: 0, score: 0, best: 0 }, squad: NOTHING } });
   });
 
   it('keep what they had before there were squads', async () => {
@@ -158,10 +158,10 @@ describe('the accounts of a browser', () => {
       }),
     );
     const accounts = await browser.open();
-    expect(accounts.board('duel')).toMatchObject([{ name: 'Ana', matches: 3, wins: 2, best: 900 }, { name: 'Ben', matches: 3, wins: 1, best: 700 }]);
+    expect(accounts.board('duel')).toMatchObject([{ name: 'Ana', matches: 3, wins: 2, score: 900, best: 900 }, { name: 'Ben', matches: 3, wins: 1, score: 700, best: 700 }]);
     expect(accounts.board('squad')).toEqual([]);
     accounts.record('duel', finished(0, ['Ana', 100], ['Ben', 50]), 0);
-    expect((await browser.open()).board('duel')).toMatchObject([{ name: 'Ana', matches: 4, wins: 3, best: 900 }, { matches: 4 }]);
+    expect((await browser.open()).board('duel')).toMatchObject([{ name: 'Ana', matches: 4, wins: 3, score: 1000, best: 900 }, { matches: 4 }]);
   });
 });
 
@@ -172,15 +172,15 @@ describe('the leaderboard', () => {
     return accounts;
   }
 
-  it('shows everyone who has played, the best score first', async () => {
+  it('shows everyone who has played, the most points first', async () => {
     const accounts = await ana();
     expect(accounts.board('duel')).toEqual([]);
     accounts.record('duel', finished(1, ['Ana', 340], ['Ben', 900]), 0);
     accounts.record('duel', finished(null, ['Kiko', 410, { isBot: true }], ['Ana', 220]), 1);
     expect(accounts.board('duel')).toMatchObject([
       { name: 'Ben', kind: 'rival', matches: 1, wins: 1, draws: 0, best: 900 },
-      { name: 'Kiko', kind: 'bot', matches: 1, wins: 0, draws: 1, best: 410 },
-      { name: 'Ana', kind: 'me', matches: 2, wins: 0, draws: 1, best: 340 },
+      { name: 'Ana', kind: 'me', matches: 2, wins: 0, draws: 1, score: 560, best: 340 },
+      { name: 'Kiko', kind: 'bot', matches: 1, wins: 0, draws: 1, score: 410, best: 410 },
     ]);
   });
 

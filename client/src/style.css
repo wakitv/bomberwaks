@@ -1090,7 +1090,7 @@ kbd {
 }
 
 .board thead th:nth-child(3) {
-  width: 104px;
+  width: 118px;
 }
 
 .board thead th:nth-child(4) {
@@ -1174,7 +1174,7 @@ kbd {
   cursor: pointer;
 }
 
-.board__best {
+.board__score {
   font: 400 18px/1.2 var(--display);
 }
 
@@ -2741,7 +2741,7 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
   }
 
   .board thead th:nth-child(3) {
-    width: 72px;
+    width: 90px;
   }
 
   .board thead th:nth-child(4) {
@@ -2752,8 +2752,8 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     display: none;
   }
 
-  .board__best {
-    font-size: 16px;
+  .board__score {
+    font-size: 14px;
   }
 
   /* Below the number, like the line below the name. */
@@ -3635,7 +3635,7 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
   }
 
   .board thead th:nth-child(3) {
-    width: 63px;
+    width: 77px;
   }
 
   .board thead th:nth-child(4) {
@@ -3655,8 +3655,8 @@ body:is([data-screen="results"], [data-screen="choose"]) .corner {
     font-size: 16px;
   }
 
-  .board__best {
-    font-size: 14px;
+  .board__score {
+    font-size: 12px;
   }
 
   .medal {

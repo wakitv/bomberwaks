@@ -140,6 +140,8 @@ export interface SessionReady {
 export interface RankingLine extends Profile {
   rank: number;
   isBot: boolean;
+  /** The scores of all their matches, added up. The list is in this order. */
+  score: number;
   /** The highest score in a single match. */
   best: number;
   wins: number;

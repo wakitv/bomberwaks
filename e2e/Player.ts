@@ -369,7 +369,7 @@ export class Player {
     await this.click('Done', '.choose');
   }
 
-  /** Opens the leaderboard, reads its lines and closes it: name, who that is, best score, matches won. */
+  /** Opens the leaderboard, reads its lines and closes it: name, who that is, score, matches won. */
   async board(side: 'Everyone' | 'This browser', inside = '.menu', mode: '2 players' | '4 players' = '2 players'): Promise<string[]> {
     const wanted = mode === '2 players' ? 'duel' : 'squad';
     const before = this.boards[wanted];
@@ -381,7 +381,7 @@ export class Player {
     const lines = await this.page.locator('.board tbody tr').evaluateAll((rows) =>
       rows.map((row) => {
         const text = (selector: string): string => row.querySelector(selector)?.textContent ?? '?';
-        return `${text('.board__names b')} | ${text('.board__who, .board__switch')} | ${text('.board__best')} | ${row.querySelector('td[aria-label]')?.getAttribute('aria-label')}`;
+        return `${text('.board__names b')} | ${text('.board__who, .board__switch')} | ${text('.board__score')} | ${row.querySelector('td[aria-label]')?.getAttribute('aria-label')}`;
       }),
     );
     await this.page.keyboard.press('Escape');

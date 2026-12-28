@@ -25,13 +25,29 @@ describe('the leaderboard over the network', () => {
     const { players, winner } = await finish(host, guest);
     expect(winner).toBe(0);
     const lines = [
-      { rank: 1, isBot: false, name: 'Ana', character: 'tiger', best: players[0].stats.score, wins: 1, matches: 1 },
-      { rank: 2, isBot: false, name: 'Ben', character: 'panda', best: players[1].stats.score, wins: 0, matches: 1 },
+      { rank: 1, isBot: false, name: 'Ana', character: 'tiger', score: players[0].stats.score, best: players[0].stats.score, wins: 1, matches: 1 },
+      { rank: 2, isBot: false, name: 'Ben', character: 'panda', score: players[1].stats.score, best: players[1].stats.score, wins: 0, matches: 1 },
     ];
     const [one, two, three] = await Promise.all([host, guest, visitor].map((client) => client.ranking()));
     expect(one).toEqual({ mode: 'duel', top: lines, me: lines[0], total: 2, isKept: false, isComplete: true });
     expect(two).toEqual({ ...one, me: lines[1] });
     expect(three).toEqual({ ...one, me: null });
+  });
+
+  it('adds the score of a rematch to that of the first match', async () => {
+    const { url } = await startServer({}, ONE_LIFE);
+    const [host, guest] = await openRoom(url, [ANA, BEN]);
+    const first = await finish(host, guest);
+    await host.ask('match:rematch', { want: true });
+    await guest.ask('match:rematch', { want: true });
+    await until('the next match', () => host.result === null && host.snapshots.length > 0);
+    guest.bomb = true;
+    await until('the next result', () => host.result && guest.result);
+    const second = (host as { result: MatchResult | null }).result!;
+    const [ana, ben] = [0, 1].map((slot) => first.players[slot]!.stats.score + second.players[slot]!.stats.score);
+    expect((await host.ranking()).me).toMatchObject({ score: ana, wins: 2, matches: 2 });
+    expect((await guest.ranking()).me).toMatchObject({ score: ben, wins: 0, matches: 2 });
+    expect(ana).toBeGreaterThan(first.players[0].stats.score);
   });
 
   it('knows a player again after a new visit, and nobody by their name alone', async () => {

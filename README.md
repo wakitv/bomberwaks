@@ -174,7 +174,9 @@ Magkahiwalay ang leaderboard ng **2 players** at **4 players**. May dalawang lis
 - **Everyone:** iisang listahan ng top 100 players na nakikita ng lahat ng naglalaro. Ang game server ang nagtatala nito, kaya walang makakapagdagdag ng sariling score. Binibilang din ang match laban sa bot, at may sariling puwesto rito ang mga bot.
 - **This browser:** ang mga match na nilaro sa browser na ito. Ikaw lang ang nakakakita nito.
 
-Nauuna ang may pinakamataas na score sa isang match. Kapag pareho ang score, mauuna ang mas maraming panalo.
+Naiipon ang score. Tuwing matatapos ka ng match, panalo man o talo, idinadagdag ang score mo roon sa kabuuan mo, kaya umaakyat sa ranking ang laging naglalaro. Kapag pareho ang kabuuan, mauuna ang mas maraming panalo.
+
+Nagsimula sa dati nilang pinakamataas na score ang mga nasa leaderboard na bago nagkaroon ng ipon.
 
 | Nagawa mo | Points |
 | --- | --- |

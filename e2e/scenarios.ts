@@ -486,7 +486,7 @@ export const leaderboard: Scenario = async (env, check, players) => {
       const all = await player.board('Everyone', inside);
       assert(equal(ours(all), expected(player)), `${player.label} sees "${ours(all).join('", "')}" instead of "${expected(player).join('", "')}"`);
       const scores = all.map((line) => Number(line.split(' | ').at(-2)!.replaceAll(',', '')));
-      assert(equal(scores, scores.toSorted((a, b) => b - a)), 'The best score is not first');
+      assert(equal(scores, scores.toSorted((a, b) => b - a)), 'The highest score is not first');
     }
     const place = await one.page.locator('.board__place').textContent();
     assert(/^You are number \d+ of \d+\.$/.test(place ?? ''), `Player 1 reads "${place}"`);

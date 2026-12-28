@@ -7,6 +7,8 @@ export interface Totals {
   matches: number;
   wins: number;
   draws: number;
+  /** The scores of all matches, added up. */
+  score: number;
   /** The highest score in a single match. */
   best: number;
 }
@@ -76,8 +78,9 @@ function parseJson(text: string | null): unknown {
 }
 
 function parseTotals(value: Record<string, unknown>): Totals {
-  const [wins, draws] = [count(value.wins), count(value.draws)];
-  return { matches: Math.max(count(value.matches), wins + draws), wins, draws, best: count(value.best) };
+  const [wins, draws, best] = [count(value.wins), count(value.draws), count(value.best)];
+  // Before scores were added up, only the best one was saved. That is what those players begin with.
+  return { matches: Math.max(count(value.matches), wins + draws), wins, draws, best, score: Math.max(count(value.score), best) };
 }
 
 function parsePlayer(value: Record<string, unknown>): (Profile & { records: Records }) | null {
@@ -161,13 +164,13 @@ function newId(): string {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_');
 }
 
-const nothing = (): Records => ({ duel: { matches: 0, wins: 0, draws: 0, best: 0 }, squad: { matches: 0, wins: 0, draws: 0, best: 0 } });
+const nothing = (): Records => ({ duel: { matches: 0, wins: 0, draws: 0, score: 0, best: 0 }, squad: { matches: 0, wins: 0, draws: 0, score: 0, best: 0 } });
 
 const matchesIn = (records: Records): number => Object.values(records).reduce((sum, { matches }) => sum + matches, 0);
 
-function withMatch<T extends { records: Records }>(player: T, mode: GameMode, outcome: 'win' | 'draw' | 'loss', score: number): T {
-  const { matches, wins, draws, best } = player.records[mode];
-  const totals: Totals = { matches: matches + 1, wins: wins + Number(outcome === 'win'), draws: draws + Number(outcome === 'draw'), best: Math.max(best, score) };
+function withMatch<T extends { records: Records }>(player: T, mode: GameMode, outcome: 'win' | 'draw' | 'loss', points: number): T {
+  const { matches, wins, draws, score, best } = player.records[mode];
+  const totals: Totals = { matches: matches + 1, wins: wins + Number(outcome === 'win'), draws: draws + Number(outcome === 'draw'), score: score + points, best: Math.max(best, points) };
   return { ...player, records: { ...player.records, [mode]: totals } };
 }
 
@@ -316,7 +319,7 @@ export class Accounts {
     return Math.max(...Object.values(this.current.records).map(({ best }) => best));
   }
 
-  /** Everyone who has finished a match in this mode, the best score first. */
+  /** Everyone who has finished a match in this mode, the most points first. */
   board(mode: GameMode): BoardLine[] {
     const { accounts, rivals } = this.load();
     const lines: BoardLine[] = [
@@ -325,7 +328,7 @@ export class Accounts {
     ];
     return lines
       .filter(({ matches }) => matches > 0)
-      .sort((a, b) => b.best - a.best || b.wins - a.wins || a.matches - b.matches || a.name.localeCompare(b.name));
+      .sort((a, b) => b.score - a.score || b.wins - a.wins || a.matches - b.matches || a.name.localeCompare(b.name));
   }
 
   private load(): Saved {

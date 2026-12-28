@@ -20,6 +20,8 @@ const SIDES: Readonly<Record<Side, string>> = { everyone: 'Everyone', browser: '
 const WHO: Readonly<Record<Exclude<BoardLine['kind'], 'account'>, string>> = { me: 'You', rival: 'Met online', bot: 'Met online' };
 
 export const points = (score: number): string => score.toLocaleString('en-US');
+/** A total never stops growing, but its column does. */
+const total = (score: number): string => (score < 1_000_000 ? points(score) : score.toLocaleString('en-US', { notation: 'compact', minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
 /** The best players of each mode: all of them on one side, and those of this browser on the other. */
 export class Leaderboard extends Dialog {
@@ -29,7 +31,7 @@ export class Leaderboard extends Dialog {
   private readonly table = h(
     'table',
     { class: 'board' },
-    h('thead', {}, h('tr', {}, h('th', { scope: 'col', title: 'Rank' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Best', h('span', { class: 'board__more' }, ' score')), h('th', { scope: 'col' }, 'Won'))),
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col', title: 'Rank' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col', title: 'All matches added up' }, h('span', { class: 'board__more' }, 'Total '), 'Score'), h('th', { scope: 'col' }, 'Won'))),
     this.lines,
     this.own,
   );
@@ -139,7 +141,7 @@ export class Leaderboard extends Dialog {
       return this.row({ ...line, isBot: kind === 'bot', rank: i + 1 }, isOurs, kind === 'me', who);
     });
     this.show(rows, [], `Nobody has finished a match with ${BOARDS[this.mode]} here yet. Play one, and you are number one.`);
-    setText(this.note, 'What was played in this browser. Only you can see this list.');
+    setText(this.note, 'What was played in this browser. The score of every match is added up. Only you can see this list.');
     show(this.place, false);
   }
 
@@ -147,14 +149,15 @@ export class Leaderboard extends Dialog {
     const { isCutOff } = this;
     const row = (line: RankingLine): HTMLElement => {
       const isMe = line.rank === view?.me?.rank;
-      return this.row(line, isMe, isMe, h('span', { class: `board__who ${isMe ? 'board__who--me' : ''}` }, isMe ? WHO.me : CAST[line.character].name));
+      // For a few minutes after an update, the page can be newer than the server.
+      return this.row({ ...line, score: line.score ?? line.best }, isMe, isMe, h('span', { class: `board__who ${isMe ? 'board__who--me' : ''}` }, isMe ? WHO.me : CAST[line.character].name));
     };
     const { top = [], me = null, total = 0, isKept = true, isComplete = false } = view ?? {};
     const waiting = isCutOff ? 'There is no connection to the game server right now. The list comes as soon as it is back.' : 'Loading the leaderboard.';
     this.show(top.map(row), me && me.rank > top.length ? [row(me)] : [], isComplete ? `Nobody has finished a match with ${BOARDS[this.mode]} yet. Play one, and you are number one.` : waiting);
     setText(
       this.note,
-      `Everyone can see this list. Matches against other players/bots count too, and the players/bots have their own places on it.${isKept ? '' : ' It starts over whenever the game server restarts.'}${isComplete || top.length === 0 ? '' : ' Older results are still on their way.'}`,
+      `Everyone can see this list. Matches against other players/bots count too, and the players/bots have their own places on it. The score of every match is added up.${isKept ? '' : ' It starts over whenever the game server restarts.'}${isComplete || top.length === 0 ? '' : ' Older results are still on their way.'}`,
     );
     const place = me ? `You are number ${points(me.rank)} of ${points(total)}.` : `Finish a match with ${BOARDS[this.mode]}, and you are on this list.`;
     setText(this.place, isCutOff ? 'No connection. This is how it was before.' : place);
@@ -169,7 +172,7 @@ export class Leaderboard extends Dialog {
     show(this.empty, rows.length === 0);
   }
 
-  private row({ rank, name, character, best, wins, matches }: Profile & Omit<RankingLine, 'name' | 'character'>, isBlue: boolean, isMe: boolean, who: HTMLElement): HTMLElement {
+  private row({ rank, name, character, score, wins, matches }: Profile & Omit<RankingLine, 'name' | 'character' | 'best'>, isBlue: boolean, isMe: boolean, who: HTMLElement): HTMLElement {
     const face = portraitCanvas('board__face');
     this.paint(face, character, isBlue ? 0 : 1);
     return h(
@@ -177,7 +180,7 @@ export class Leaderboard extends Dialog {
       { class: isMe ? 'board__me' : '' },
       h('td', {}, h('span', { class: `medal medal--${rank}` }, points(rank))),
       h('th', { scope: 'row' }, h('div', { class: 'board__player' }, face, h('div', { class: 'board__names' }, h('b', {}, name), who))),
-      h('td', { class: 'board__best' }, points(best)),
+      h('td', { class: 'board__score' }, total(score)),
       h('td', { attrs: { 'aria-label': `${wins} of ${matches}` } }, h('b', {}, points(wins)), h('span', { class: 'board__of' }, points(matches))),
     );
   }

@@ -7,6 +7,8 @@ export interface Standing extends Profile {
   matches: number;
   wins: number;
   draws: number;
+  /** The scores of all matches, added up. */
+  score: number;
   /** The highest score in a single match. */
   best: number;
 }
@@ -27,6 +29,7 @@ const add = (before: Standing, more: Standing): Standing => ({
   matches: before.matches + more.matches,
   wins: before.wins + more.wins,
   draws: before.draws + more.draws,
+  score: before.score + more.score,
   best: Math.max(before.best, more.best),
 });
 
@@ -65,7 +68,7 @@ export class Ranking {
     for (const [slot, { name, character, stats, place }] of players.entries()) {
       const account = accounts[slot] ?? null;
       if (account === null) continue;
-      const match: Standing = { name, character, matches: 1, wins: winner === slot ? 1 : 0, draws: winner === null && place === 1 ? 1 : 0, best: stats.score };
+      const match: Standing = { name, character, matches: 1, wins: winner === slot ? 1 : 0, draws: winner === null && place === 1 ? 1 : 0, score: stats.score, best: stats.score };
       const before = this.standings.entries.get(account);
       this.standings.set(account, before ? add(before, match) : match);
     }
@@ -85,8 +88,8 @@ export class Ranking {
   view(account: string | null): Omit<RankingView, 'mode'> {
     const { order } = this;
     const line = (place: number): RankingLine => {
-      const [owner, { name, character, best, wins, matches }] = order[place]!;
-      return { rank: place + 1, isBot: isBotAccount(owner), name, character, best, wins, matches };
+      const [owner, { name, character, score, best, wins, matches }] = order[place]!;
+      return { rank: place + 1, isBot: isBotAccount(owner), name, character, score, best, wins, matches };
     };
     const mine = account === null ? -1 : order.findIndex(([each]) => each === account);
     return {
@@ -104,7 +107,7 @@ export class Ranking {
   }
 
   private get order(): [string, Standing][] {
-    this.sorted ??= [...this.standings.entries].sort(([, a], [, b]) => b.best - a.best || b.wins - a.wins || a.matches - b.matches || a.name.localeCompare(b.name));
+    this.sorted ??= [...this.standings.entries].sort(([, a], [, b]) => b.score - a.score || b.wins - a.wins || a.matches - b.matches || a.name.localeCompare(b.name));
     return this.sorted;
   }
 

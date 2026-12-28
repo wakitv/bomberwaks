@@ -158,6 +158,8 @@ There are two lists for each mode:
 - **This browser** is made by the page itself, and only this browser can see it.
 - **Everyone** is made by the server (`Leaderboards.ts`, with one `Ranking` for each mode). After a match, the room hands over the result together with the accounts that began it. A page cannot send in a score.
 
+The lists are in the order of `score`, the points of all matches added up. The highest score of a single match is kept as `best`, for "New best score!" and the menu. Entries from before there was a sum begin with their `best`.
+
 Matches against bots count like all others. Every bot has an account of its own, so bots appear on the list as well.
 
 These matches do not count: everyone gone, two sides with the same account, and someone leaving a duel within the first 15 seconds. Nothing stops a person from playing against themselves with two browsers. Real accounts with a sign-in would make that harder.
