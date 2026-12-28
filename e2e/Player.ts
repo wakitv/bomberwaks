@@ -62,6 +62,8 @@ export function expectedBlast(map: MatchState['map'], bomb: Pick<BombState, 'col
         crates.push(cellIndex(tile.col, tile.row, map));
         break;
       }
+      // Water puts the fire out.
+      if (map.ground[cellIndex(tile.col, tile.row, map)] === 2) break;
     }
     arms.push(length);
   }

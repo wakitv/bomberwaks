@@ -46,6 +46,8 @@ const LONGEST_GIVE_UP_MS = 12_000;
 const WATCH_EVERY_MS = 250;
 /** Browsers put pages in the background to sleep. After a break this long, nothing is known about the line. */
 const ASLEEP_MS = 2500;
+/** The ping on the screen is the middle one of this many. One answer that had to wait for a slow frame says nothing about the line. */
+const PINGS = 5;
 /** How long one attempt to connect may take: the first time, when a sleeping server has to wake up, and later. */
 const TIMEOUT_MS = { first: 10_000, again: 6000 };
 
@@ -86,6 +88,7 @@ export class Connection {
   private readonly socket: Socket<ServerToClientEvents, ClientToServerEvents> | null;
   /** Server time minus local time, from the quickest recent pings. */
   private clockOffset = 0;
+  private pings: number[] = [];
   private clockSamples: { rtt: number; offset: number }[] = [];
   /** The first question the server has not answered yet, and the last one it was asked. */
   private askedAt: number | null = null;
@@ -141,6 +144,7 @@ export class Connection {
     });
     socket.on('disconnect', (reason) => {
       this.ping = this.askedAt = null;
+      this.pings = [];
       socket.io.timeout(TIMEOUT_MS.again);
       if (this.state === 'replaced') return;
       this.setState('reconnecting');
@@ -279,7 +283,8 @@ export class Connection {
       this.askedAt = null;
       if (rtt < GIVE_UP_MS / 2) this.giveUpMs = GIVE_UP_MS;
       this.playersOnline = playersOnline;
-      this.ping = this.ping === null ? rtt : this.ping * 0.6 + rtt * 0.4;
+      this.pings = [...this.pings, rtt].slice(-PINGS);
+      this.ping = [...this.pings].sort((a, b) => a - b)[(this.pings.length - 1) >> 1]!;
       this.clockSamples.push({ rtt, offset: serverTime + rtt / 2 - Date.now() });
       if (this.clockSamples.length > 8) this.clockSamples.shift();
       // The quickest reply says the most about the clock.

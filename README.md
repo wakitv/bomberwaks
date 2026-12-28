@@ -196,7 +196,8 @@ Mga dapat tandaan:
 | Nangyari | Ano ang ginagawa ng laro |
 | --- | --- |
 | Mabagal ang koneksyon | Agad pa ring gumagalaw ang sarili mong character. Lumalabas ang babalang **Your signal is weak**. |
-| Saglit na nawala ang signal | Tuloy ang match. Nakatayo lang ang character mo hanggang makabalik ang signal. |
+| Naputol ang signal nang wala pang kalahating segundo | Tuloy ang lakad mo at ng kalaban sa screen, kaya halos hindi ito mapapansin. |
+| Mas matagal na nawala ang signal | Tuloy ang match. Nakatayo lang ang character mo hanggang makabalik ang signal. |
 | Naputol ang internet nang mahigit isang segundo | Humihinto ang match para sa lahat, at kusang kumokonekta ulit ang laro. Hanggang 20 segundo ang hihintayin, at makikita ng lahat kung ilan na lang ang natitira. |
 | Nakabalik ka | May bilang na 3 segundo, saka itutuloy ang match sa mismong pinaghintuan, pati ang ability na ginagamit mo. |
 | Hindi ka nakabalik | Talo ka. Sa **1 vs 1**, panalo ang kalaban. Sa **1 vs 3**, itutuloy ng iba ang match. |
@@ -204,7 +205,13 @@ Mga dapat tandaan:
 
 Kapag umabot na sa 60 segundo ang kabuuang paghihintay sa iisang manlalaro, tig-5 segundo na lang ang hihintayin sa bawat putol. Dahil dito, hindi ito magagamit na pampatagal.
 
-Layo sa server ang isa sa pinakamalaking sanhi ng lag. Nasa Singapore ang server para malapit ito sa mga manlalaro sa Pilipinas.
+Layo sa server ang isa sa pinakamalaking sanhi ng lag. Nasa Singapore ang server para malapit ito sa mga manlalaro sa Pilipinas. Nasa 70 hanggang 90 ms ang normal na ping doon mula sa Pilipinas.
+
+Kung mas mataas ang ping mo o paputol-putol ang laro:
+
+1. Lumapit sa router, o gumamit ng LAN cable. Kung naka-mobile data, lumipat sa lugar na mas malakas ang signal.
+2. Isara ang mga download, video at VPN.
+3. Kung mabagal din ang mismong galaw ng screen, ang device ang nahihirapan. Piliin ang **Low** sa **Settings > Graphics**, at isara ang ibang tab.
 
 ## Ilagay online
 

@@ -30,7 +30,7 @@ export class Timeline {
     while (this.samples[0]!.at < now - WINDOW_MS) this.samples.shift();
     const sorted = this.samples.map((sample) => sample.offset).sort((a, b) => a - b);
     const quickest = sorted[0]!;
-    const slowest = sorted[Math.floor((sorted.length - 1) * 0.95)]!;
+    const slowest = sorted[Math.floor((sorted.length - 1) * 0.9)]!;
     // Small steps, so the adjustment is never visible.
     this.offset = first ? quickest : this.offset + (quickest - this.offset) * 0.08;
     const wanted = Math.min(8, Math.max(1.8, 1.3 + (slowest - quickest) / TICK_MS));

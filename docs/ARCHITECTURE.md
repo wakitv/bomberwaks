@@ -56,7 +56,7 @@ To add a character, add its ID to `CHARACTERS`, its ability to `AbilitySystem.ts
 - **Server to page:** one snapshot per step, with all positions and the number of the last input used. What happened (a bomb, an explosion, a hit) travels as events, which always arrive. Snapshots without events may be skipped on a slow connection.
 - **Your own player** moves at once. The page runs the same movement code as the server. When a snapshot arrives, it starts from there and replays the inputs the server has not used yet (`MatchClient.ts`).
 - **Turns** do not have to be exact. `MatchClient.wayToTurn` keeps the old direction for a few steps if that leads into the turn that is pressed, and `CORNER_ASSIST` in `movement.ts` rounds the corner. The server gets the inputs as they were used, so nothing has to be corrected.
-- **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`). After a gap in the line they catch up at twice their speed (`moveOpponents`).
+- **Opponents** are drawn slightly in the past, between two snapshots. The more unevenly snapshots arrive, the longer that delay (`Timeline.ts`). If nothing new arrives in time, they go on the way they were going for up to 8 steps, by the same movement code (`guess`). When the news comes, any difference fades away. After a longer gap they catch up at twice their speed (`moveOpponents`).
 - **Cheating by speed** does not work: the server uses one input per step on average, however many arrive (`PlayerSystem.ts`).
 
 ## Rooms and lost connections
@@ -67,7 +67,7 @@ The first vote for a rematch starts a clock (`REMATCH_SECONDS`, sent as `rematch
 
 | What happens | What the server does |
 | --- | --- |
-| Inputs arrive late or in bursts | Makes up for the last half second. The player catches up instead of being pulled back |
+| Inputs arrive late or in bursts | Makes up for the last 0.6 seconds. The player catches up instead of being pulled back |
 | Nothing heard from a player for up to 1.2 s in a match | Goes on. The player stands still |
 | Nothing heard for longer, or the connection breaks | Pauses the match and tells the others. Nobody waits for a player who is out already |
 | The player returns within 20 s | Counts down 3 s, then continues exactly where it stopped, in the middle of an ability if need be |

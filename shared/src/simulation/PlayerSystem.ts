@@ -9,14 +9,14 @@ import type { BombSystem } from './BombSystem';
 import type { CollisionSystem } from './CollisionSystem';
 import type { PlayerEntity } from './types';
 
-/** Inputs kept for a player whose connection delivers them in bursts: half a second. */
-const MAX_QUEUE = 15;
+/** Inputs kept for a player whose connection delivers them in bursts: 0.8 seconds. */
+const MAX_QUEUE = 24;
 /** Ticks of movement a player may catch up on after a network hiccup. */
-const MAX_CREDIT = 10;
+const MAX_CREDIT = 18;
 /** A longer queue than this is worked off at double speed. */
-const CATCH_UP_QUEUE = 4;
+const CATCH_UP_QUEUE = 3;
 /** How often to check whether the queue is longer than it needs to be. */
-const QUEUE_WINDOW_TICKS = 45;
+const QUEUE_WINDOW_TICKS = 20;
 
 const HIT_SCORE = 200;
 

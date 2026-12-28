@@ -567,6 +567,59 @@ describe('the opponent', () => {
   });
 });
 
+describe('an opponent during a gap', () => {
+  const open = (cells: Cell[]): Cell[] => cells.map((cell) => (cell === Cell.Crate ? Cell.Floor : cell));
+  /** Player 2 walks up from the corner at the bottom right. */
+  const walking = (): Network => {
+    const net = new Network(40, 10, {}, ['lion', 'panda'], 'lanterns', open);
+    net.run(1000);
+    net.controls[1].dir = Dir.Down;
+    net.run(700);
+    return net;
+  };
+
+  it('goes on walking, and does not have to rush afterwards', () => {
+    const net = walking();
+    let before = net.shown(0, 1);
+    const speeds: number[] = [];
+    net.silence(0, 280);
+    net.run(700, () => {
+      const shown = net.shown(0, 1);
+      speeds.push((distance(shown, before) / FRAME_MS) * 1000);
+      before = shown;
+    });
+    expect(Math.min(...speeds)).toBeGreaterThan(DEFAULT_RULES.baseSpeed * 0.8);
+    expect(Math.max(...speeds)).toBeLessThan(DEFAULT_RULES.baseSpeed * 1.3);
+  });
+
+  it('comes back without a jump if they did something else', () => {
+    const net = walking();
+    let before = net.shown(0, 1);
+    let biggest = 0;
+    net.silence(0, 300);
+    net.controls[1].dir = Dir.None;
+    net.run(1500, () => {
+      const shown = net.shown(0, 1);
+      biggest = Math.max(biggest, distance(shown, before));
+      before = shown;
+    });
+    expect(biggest).toBeLessThan(0.25);
+    expect(distance(net.shown(0, 1), net.real(1))).toBeLessThan(0.01);
+  });
+
+  it('never walks into a wall, and stops when nothing comes for long', () => {
+    const net = walking();
+    const from = net.shown(0, 1);
+    net.silence(0, 2000);
+    net.run(1900, () => {
+      const { x, y } = net.shown(0, 1);
+      expect(x).toBeCloseTo(12, 5);
+      expect(y).toBeLessThanOrEqual(10.001);
+    });
+    expect(distance(net.shown(0, 1), from)).toBeLessThan(2.5);
+  });
+});
+
 describe('a squad', () => {
   it('sees the same everywhere after random play over uneven lines', () => {
     const net = new Network(70, 40, { startingLives: 1000 }, ['rhino', 'gorilla', 'alien', 'lion']);

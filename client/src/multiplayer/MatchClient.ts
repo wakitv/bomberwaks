@@ -108,6 +108,10 @@ const TELEPORT = 1.5;
 /** After a gap in the line, the opponents catch up at this many times their speed. If they are too far behind, in ticks, they jump. */
 const CATCH_UP = 2;
 const MAX_BEHIND = 30;
+/** While nothing new arrives, the opponents go on the way they were going, for this many ticks at most. */
+const MAX_GUESS = 8;
+/** How quickly the difference fades away when they did something else, per second. */
+const GUESS_RATE = 9;
 /** How quickly a corrected position is blended in, per second. */
 const CORRECTION_RATE = 10;
 /** How often to say "still here" while there is nothing else to say. */
@@ -172,6 +176,10 @@ export class MatchClient {
   private readonly remote: PerPlayer<RemoteSample[]>;
   /** The tick at which the opponents are shown. Null means the latest one. */
   private remoteTick: number | null = null;
+  /** Where they are shown, compared to where they should be. */
+  private readonly remoteError: PerPlayer<{ x: number; y: number }>;
+  /** How they go on after the last snapshot, one entry per tick, as far as somebody has asked. */
+  private readonly guesses: PerPlayer<MotionBody[]>;
 
   private tick: number;
   private shownClock: number;
@@ -194,6 +202,8 @@ export class MatchClient {
     this.stats = match.stats.map((stats) => ({ ...stats })) as PerPlayer<PlayerStats>;
     this.remote = match.players.map((): RemoteSample[] => []) as PerPlayer<RemoteSample[]>;
     this.heardAt = match.players.map(() => 0) as PerPlayer<number>;
+    this.remoteError = match.players.map(() => ({ x: 0, y: 0 })) as PerPlayer<{ x: number; y: number }>;
+    this.guesses = match.players.map((): MotionBody[] => []) as PerPlayer<MotionBody[]>;
     this.cells = [...match.map.cells];
     for (const bomb of match.bombs) this.bombs.set(bomb.id, bomb);
     this.blasts = match.blasts;
@@ -275,6 +285,7 @@ export class MatchClient {
 
   receive(snapshot: Snapshot, now: number): void {
     if (snapshot.tick <= this.tick) return;
+    const before = this.match.players.map((_, slot) => (slot === this.slot ? null : this.remotePose(slot as PlayerSlot)));
     this.tick = snapshot.tick;
     for (const slot of slotsOf(snapshot.motion)) if (snapshot.motion[slot][4] !== this.motion[slot][4]) this.heardAt[slot] = now;
     this.motion = snapshot.motion;
@@ -285,6 +296,7 @@ export class MatchClient {
     snapshot.stats?.forEach((stats, slot) => {
       if (stats) this.stats[slot as PlayerSlot] = stats;
     });
+    before.forEach((pose, slot) => pose && this.settle(slot as PlayerSlot, pose));
     this.reconcile(now);
     for (const event of snapshot.events ?? []) this.hooks.onEvent(event);
     for (const [index, seq] of this.shownSmashes) {
@@ -330,6 +342,27 @@ export class MatchClient {
         this.left.add(event.slot);
         break;
     }
+  }
+
+  /** We know more about an opponent now. Keep showing them where they were, and let the difference fade away. */
+  private settle(slot: PlayerSlot, before: { x: number; y: number }): void {
+    this.guesses[slot] = [];
+    this.remoteError[slot] = { x: 0, y: 0 };
+    const after = this.remotePose(slot);
+    if (!isJump(before, after)) this.remoteError[slot] = { x: before.x - after.x, y: before.y - after.y };
+  }
+
+  /** Where an opponent is this many ticks after the last snapshot, if they just go on. */
+  private guess(slot: PlayerSlot, ticks: number): MotionBody {
+    const steps = this.guesses[slot];
+    if (steps.length === 0) steps.push(this.bodyFrom(this.motion[slot]));
+    const actor = { ...this.traitsOf(slot), world: this.world, placeBomb: () => false, useAbility: () => false, endAbility: () => undefined, smash: () => false };
+    while (steps.length <= ticks) {
+      const body = { ...steps.at(-1)! };
+      stepBody(body, { seq: 0, dir: body.moving ? body.facing : Dir.None, alt: Dir.None, bomb: false, ability: false }, actor);
+      steps.push(body);
+    }
+    return steps[ticks]!;
   }
 
   private remember(tick: number, motion: PerPlayer<MotionWire>): void {
@@ -499,7 +532,7 @@ export class MatchClient {
       const tick = Math.min(this.timeline.tickAt(now), this.tick + 8);
       if (this.timeline.isKnown) {
         this.shownClock = Math.max(this.shownClock, tick * TICK_MS);
-        this.moveOpponents(Math.min(this.tick, this.timeline.tickAt(now) - this.timeline.delay), elapsed / TICK_MS);
+        this.moveOpponents(Math.min(this.tick + MAX_GUESS, this.timeline.tickAt(now) - this.timeline.delay), elapsed / TICK_MS);
       }
     } else if (now - this.lastInputAt > HEARTBEAT_MS) {
       this.lastInputAt = now;
@@ -512,6 +545,11 @@ export class MatchClient {
     const fade = Math.exp(-CORRECTION_RATE * dt);
     this.error.x *= fade;
     this.error.y *= fade;
+    const settling = Math.exp(-GUESS_RATE * dt);
+    for (const error of this.remoteError) {
+      error.x *= settling;
+      error.y *= settling;
+    }
   }
 
   /** Never backwards, and never much faster than time goes by, so that nobody jumps after a gap in the line. */
@@ -590,6 +628,12 @@ export class MatchClient {
     const remote = this.remote[slot];
     const latest = remote.at(-1)!;
     const at = this.remoteTick ?? latest.tick;
+    const error = this.remoteError[slot];
+    if (at > latest.tick && this.stats[slot].alive) {
+      const ahead = at - latest.tick;
+      const [from, to] = [this.guess(slot, Math.floor(ahead)), this.guess(slot, Math.ceil(ahead))];
+      return { x: lerp(from.x, to.x, ahead % 1) + error.x, y: lerp(from.y, to.y, ahead % 1) + error.y, ...this.gait(slot, to) };
+    }
     let next = latest;
     let past = latest;
     for (let i = remote.length - 1; i >= 0; i--) {
@@ -600,6 +644,6 @@ export class MatchClient {
     let t = next.tick > past.tick ? Math.min(1, Math.max(0, (at - past.tick) / (next.tick - past.tick))) : 1;
     // Nobody glides through walls: an alien is gone from one place and appears in the other.
     if (isJump(past, next)) t = Math.floor(t);
-    return { x: lerp(past.x, next.x, t), y: lerp(past.y, next.y, t), ...this.gait(slot, next) };
+    return { x: lerp(past.x, next.x, t) + error.x, y: lerp(past.y, next.y, t) + error.y, ...this.gait(slot, next) };
   }
 }

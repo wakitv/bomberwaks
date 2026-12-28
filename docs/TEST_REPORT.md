@@ -78,6 +78,15 @@ Two players played for 15 seconds while both lines were slow and uneven. One of 
 
 - With about 150 ms to the server and back, and an uneven line, a key press shows after about 30 ms. The opponent never jumps by more than 0.06 tiles between two frames.
 - After a gap in the line, the opponent catches up at no more than twice their speed instead of jumping. Only after more than a second do they appear at their new position at once.
+- Short gaps hardly show. This was measured with the real client and the real rules on imitated lines, for 4 minutes each, with an opponent who never stands still. On a perfect line, the first two numbers are 1.4 % and 0.1 % because of the turns.
+
+  | Line | Opponent stands still | Opponent rushes | Inputs wait at the server |
+  | --- | --- | --- | --- |
+  | Phone signal, 110 ms with short gaps | 4.7 % before, 2.1 % now | 3.6 % before, 1.2 % now | 76 ms before, 35 ms now |
+  | Weak signal, 200 ms with gaps up to 0.6 s | 8.6 % before, 4.3 % now | 6.7 % before, 2.1 % now | 117 ms before, 58 ms now |
+
+- With gaps of up to a second, our own player was pulled back 11 times a minute before, and once now.
+- On 2026-12-28, a match of 25 seconds with three bots on the public server had a ping of 80 ms from the Philippines, between 70 and 92 ms. No two snapshots were more than 89 ms apart.
 - A warning appears while the signal is weak, and the opponent sees who is having trouble.
 - An ability that was going on when the line broke goes on afterwards, with the same cooldown.
 - Without internet, the page says so and offers a way out. As soon as there is a connection again, it is used at once.
@@ -132,7 +141,7 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 
 ## Also tested
 
-- 382 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 72 checks ran in real browsers.
+- 393 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 74 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.
