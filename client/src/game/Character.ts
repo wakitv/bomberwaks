@@ -1,8 +1,11 @@
-import { Color, Group, MeshStandardMaterial, type Mesh } from 'three';
+import { Color, Group, type Object3D } from 'three';
 import { Dir, type CharacterId, type PlayerSlot } from '@bomberwaks/shared';
 import { BODY_CENTER, buildCharacter, type CharacterRig } from './characters';
 import { buildArmor } from './characters/armor';
 import type { ArmorLevel } from './might';
+import { TEAM } from './palette';
+import { hair, hairMaterial, peltMaterial } from './pelt';
+import { addBurning } from './surfaces';
 
 export type Mood = 'play' | 'victory' | 'defeat';
 
@@ -18,6 +21,8 @@ const PLACE_SECONDS = 0.32;
 const HURT_SECONDS = 0.55;
 const FALL_SECONDS = 0.75;
 const DRESS_SECONDS = 0.45;
+/** Whoever is out burns away, from and until so long after the hit. */
+const BURN_SECONDS = [0.5, 1.5] as const;
 /** How long the gesture for each ability takes. A tiger and a rhino have none, they are busy running. */
 const GESTURE_SECONDS: Readonly<Record<CharacterId, number>> = {
   tiger: 0,
@@ -44,10 +49,13 @@ export const damp = (value: number, target: number, rate: number, dt: number): n
 export class Character {
   readonly root = new Group();
   mood: Mood = 'play';
-  private rig: CharacterRig;
-  private readonly material: MeshStandardMaterial;
-  private readonly metal: MeshStandardMaterial;
+  private model: CharacterRig | null = null;
+  private readonly material = peltMaterial();
+  private readonly fur = hairMaterial();
+  private readonly metal = peltMaterial();
   private readonly flash = new Color(0xffffff);
+  /** How much of the body and of the armor is gone, from 0 to 1. */
+  private readonly burnt: { value: number }[];
   private armor: { level: ArmorLevel; pieces: Group[]; age: number } = { level: 0, pieces: [], age: 0 };
 
   private time = Math.random() * 10;
@@ -67,18 +75,23 @@ export class Character {
   private flicker = false;
 
   constructor(
-    public id: CharacterId,
+    private chosen: CharacterId | null,
     private readonly slot: PlayerSlot,
   ) {
-    this.material = new MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.58,
-      emissive: 0xffffff,
-      emissiveIntensity: 0,
-    });
-    this.metal = new MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.4, emissive: 0xffffff, emissiveIntensity: 0 });
-    this.rig = buildCharacter(id, slot, this.material);
-    this.root.add(this.rig.body);
+    const { main } = TEAM[slot];
+    this.burnt = [this.material, this.fur, this.metal].map((material) => addBurning(material, main));
+  }
+
+  get id(): CharacterId {
+    return this.chosen ?? 'tiger';
+  }
+
+  /** Not modelled before someone wants to see it. */
+  private get rig(): CharacterRig {
+    if (this.model) return this.model;
+    this.model = buildCharacter(this.id, this.slot, this.material, this.fur);
+    this.root.add(this.model.body);
+    return this.model;
   }
 
   /** Puts armor on, or takes it off. Returns true if it is better than before. */
@@ -92,20 +105,15 @@ export class Character {
   }
 
   private removeArmor(): void {
-    for (const piece of this.armor.pieces) {
-      piece.removeFromParent();
-      piece.traverse((node) => (node as Mesh).geometry?.dispose());
-    }
+    for (const piece of this.armor.pieces) piece.removeFromParent();
     this.armor = { level: 0, pieces: [], age: 0 };
   }
 
   /** Turns into another character, in the middle of whatever this one was doing. Returns false if it was the same. */
   become(id: CharacterId): boolean {
-    if (id === this.id) return false;
-    this.id = id;
+    if (id === this.chosen) return false;
     this.removeModel();
-    this.rig = buildCharacter(id, this.slot, this.material);
-    this.root.add(this.rig.body);
+    this.chosen = id;
     return true;
   }
 
@@ -118,13 +126,14 @@ export class Character {
   dispose(): void {
     this.removeModel();
     this.material.dispose();
+    this.fur.dispose();
     this.metal.dispose();
   }
 
   private removeModel(): void {
     this.removeArmor();
-    this.root.remove(this.rig.body);
-    this.rig.body.traverse((node) => (node as Mesh).geometry?.dispose());
+    this.model?.body.removeFromParent();
+    this.model = null;
   }
 
   face(dir: Dir, instantly = false): void {
@@ -144,8 +153,14 @@ export class Character {
     this.hurt = 0;
   }
 
-  playEliminated(): void {
-    this.fall ??= 0;
+  /** `isOver` if that was a while ago. */
+  playEliminated(isOver = false): void {
+    this.fall ??= isOver ? BURN_SECONDS[1] : 0;
+  }
+
+  /** The model as it stands right now. */
+  get body(): Object3D {
+    return this.rig.body;
   }
 
   /** The gesture that belongs to the ability of this character. */
@@ -174,6 +189,8 @@ export class Character {
 
   /** `speed` is in tiles per second. */
   update(dt: number, speed: number): void {
+    // Nobody stands here yet.
+    if (!this.chosen) return;
     this.time += dt;
     this.place += dt;
     this.hurt += dt;
@@ -200,6 +217,10 @@ export class Character {
       this.addHurt();
     }
     this.updateEyes(dt);
+    const [from, until] = BURN_SECONDS;
+    const burnt = this.fall === null ? 0 : clamp01((this.fall - from) / (until - from));
+    for (const each of this.burnt) each.value = burnt;
+    this.root.visible = burnt < 1;
     this.armor.age += dt;
     const dressed = clamp01(this.armor.age / DRESS_SECONDS);
     // Each piece snaps into place from a little further out.
@@ -211,6 +232,9 @@ export class Character {
     this.flash.setHex(flashing ? 0xffffff : 0xff5a3c);
     material.emissive.copy(this.flash);
     material.emissiveIntensity = flashing ? 0.34 + 0.34 * Math.sin(this.time * 30) : hit * hit * 1.3;
+    this.fur.visible = hair.isDrawn;
+    this.fur.emissive.copy(this.flash);
+    this.fur.emissiveIntensity = material.emissiveIntensity;
     this.metal.emissive.copy(this.flash);
     this.metal.emissiveIntensity = material.emissiveIntensity * 0.6;
   }

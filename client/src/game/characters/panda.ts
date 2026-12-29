@@ -1,62 +1,55 @@
-import { CylinderGeometry } from 'three';
-import { block, solid } from '../kit';
-import { both, eyes, CREAM, type Builder, type CharacterRig } from './rig';
+import { WET, METAL } from '../pelt';
+import { arm, collar, egg, garment, leg, limb, lines, mirrored, slab, trunk, type ArmLook, type LegLook, type TrunkLook } from './anatomy';
+import { both, eyeballs, type Builder, type CharacterRig } from './rig';
 
-const WHITE = 0xfffaf0;
-const BLACK = 0x2f2c3c;
-const BAMBOO = 0x7fbf3f;
+const WHITE = 0xf1ece0;
+const BLACK = 0x1c1a1c;
+const BAMBOO = 0x6f9a3a;
 
-/** The DJ: big headphones, a hoodie, and a snack for later on the back. */
+/** The DJ: big headphones, a vest, and a snack for later on the back. */
 export function panda(b: Builder): CharacterRig {
   const { main, deep, bright } = b.team;
-  const legs = b.legs(0.125, () => [
-    block({ size: [0.19, 0.19, 0.2], color: BLACK, at: [0, -0.07, 0], bevel: 0.05 }),
-    block({ size: [0.2, 0.11, 0.26], color: BLACK, at: [0, -0.21, 0.03], bevel: 0.045 }),
-    block({ size: [0.12, 0.05, 0.03], color: 0x6b6478, at: [0, -0.215, 0.155], bevel: 0.02 }),
-  ]);
-  const torso = b.torso([
-    block({ size: [0.46, 0.36, 0.36], color: main, at: [0, 0.17, 0], bevel: 0.09, shade: 0.15 }),
-    block({ size: [0.45, 0.06, 0.35], color: deep, at: [0, 0.005, 0], bevel: 0.025 }),
-    block({ size: [0.24, 0.11, 0.03], color: deep, at: [0, 0.1, 0.178], bevel: 0.025 }),
-    // The hood lies on the shoulders.
-    block({ size: [0.5, 0.1, 0.42], color: main, at: [0, 0.345, 0], bevel: 0.045 }),
-    block({ size: [0.34, 0.14, 0.12], color: deep, at: [0, 0.31, -0.2], bevel: 0.05 }),
-    ...both((side) => [
-      block({ size: [0.022, 0.13, 0.02], color: CREAM, at: [side * 0.055, 0.255, 0.2], bevel: 0.007 }),
-      block({ size: [0.03, 0.035, 0.028], color: CREAM, at: [side * 0.055, 0.185, 0.2], bevel: 0.01 }),
-    ]),
+  const limbs: LegLook & ArmLook = { color: BLACK, thick: 1.14, claws: 0x6a625c, hair: 1.2 };
+  const body: TrunkLook = { color: WHITE, hips: 1.17, chest: 1.06, neck: 1.1, hair: 1.2 };
+  const legs = b.legs(0.115, () => leg(limbs));
+  const torso = b.torso(() => [
+    trunk({ ...body, marks: [{ far: (_x, y) => 0.235 - y, color: BLACK, soft: 0.02 }] }),
+    garment(body, main, { from: 0.03, to: 0.31, open: 0.13 }),
+    garment(body, deep, { from: 0.03, to: 0.06, open: 0.0, loose: 0.024 }),
+    collar(deep, 0.325, 0.15, 0.034, 1.1),
     // Bamboo.
-    ...[0, 1, 2].map((i) => solid(new CylinderGeometry(0.042, 0.042, 0.19, 8), i % 2 ? 0x94d04c : BAMBOO, { at: [0.2 - i * 0.14, 0.05 + i * 0.14, -0.235], rotate: [0, 0, Math.PI / 4] })),
-    block({ size: [0.05, 0.16, 0.02], color: 0x4f9a3a, at: [-0.2, 0.42, -0.235], rotate: [0, 0, 1.1], bevel: 0.009 }),
-    block({ size: [0.05, 0.16, 0.02], color: 0x5fae44, at: [-0.12, 0.47, -0.235], rotate: [0, 0, 0.2], bevel: 0.009 }),
+    { hair: 0, detail: 0.017, lumps: [-0.06, 0.02].map((x, i) => ({ far: limb([x, 0.02, -0.215], [x + 0.13, 0.42 + i * 0.05, -0.215], 0.021), color: BAMBOO, melt: 0.004 })), marks: [{ far: (_x, y) => Math.abs(y / 0.1 - Math.round(y / 0.1)) * 0.1 - 0.006, color: 0x41601e }] },
   ]);
-  const arms = b.arms(torso, [0.265, 0.27, 0], (side) => [
-    block({ size: [0.18, 0.15, 0.2], color: main, at: [side * 0.01, -0.04, 0], bevel: 0.05, shade: 0.1 }),
-    block({ size: [0.185, 0.035, 0.205], color: deep, at: [side * 0.01, -0.105, 0], bevel: 0.014 }),
-    block({ size: [0.155, 0.14, 0.17], color: BLACK, at: [side * 0.01, -0.165, 0], bevel: 0.045 }),
-    block({ size: [0.16, 0.11, 0.175], color: BLACK, at: [side * 0.01, -0.245, 0], bevel: 0.05 }),
+  const arms = b.arms(torso, [0.235, 0.265, 0], (side) => [arm(side, limbs)]);
+  const head = b.part(torso, [0, 0.35, 0], () => [
+    {
+      hair: 1.2,
+      detail: 0.022,
+      ragged: 0.01,
+      lumps: [
+        { far: egg([0, 0.24, -0.01], [0.24, 0.2, 0.21]), color: WHITE },
+        { far: mirrored(egg([0.15, 0.155, 0.04], [0.115, 0.1, 0.12])), color: WHITE, hair: 1.7 },
+        { far: egg([0, 0.1, 0.08], [0.15, 0.075, 0.14]), color: WHITE },
+        { far: limb([0, 0.235, 0.15], [0, 0.17, 0.225], 0.08, 0.055), color: WHITE, hair: 0.6 },
+        { far: mirrored(egg([0.036, 0.135, 0.22], [0.052, 0.042, 0.055])), color: WHITE, hair: 0.6, melt: 0.025 },
+        { far: egg([0, 0.085, 0.2], [0.046, 0.03, 0.05]), color: WHITE, hair: 0.7, melt: 0.03 },
+        { far: mirrored(egg([0.102, 0.232, 0.21], [0.034, 0.03, 0.045])), color: 0x000000, isHollow: true },
+        { far: mirrored(egg([0.175, 0.425, -0.02], [0.074, 0.07, 0.042], [0, 0, -0.5])), color: BLACK, hair: 1.3, melt: 0.03 },
+      ],
+      marks: [
+        // The patches slant down towards the cheeks.
+        { far: mirrored(egg([0.115, 0.215, 0.19], [0.055, 0.082, 0.09], [0, 0, 0.55])), color: BLACK, hair: 0.7, soft: 0.014 },
+        { far: egg([0, 0.11, 0.27], [0.09, 0.03, 0.06]), color: WHITE, hair: 0.12, soft: 0.02 },
+      ],
+    },
+    { hair: WET, detail: 0.011, lumps: [{ far: egg([0, 0.178, 0.272], [0.036, 0.023, 0.02]), color: 0x141114 }, { far: mirrored(egg([0.016, 0.172, 0.291], [0.008, 0.006, 0.01])), color: 0x000000, isHollow: true, melt: 0.004 }] },
+    lines(0x1c1214, 0.0052, [[0, 0.156, 0.284], [0, 0.128, 0.278]], [[0, 0.128, 0.278], [0.036, 0.106, 0.268], [0.066, 0.112, 0.24]], [[0, 0.128, 0.278], [-0.036, 0.106, 0.268], [-0.066, 0.112, 0.24]]),
+    // Headphones.
+    { hair: METAL, detail: 0.018, cut: (_x, y) => 0.24 - y, lumps: [{ far: Object.assign((x: number, y: number, z: number) => Math.hypot(Math.hypot(x, (y - 0.24) * 1.12) - 0.268, z - 0.0) - 0.016, { ball: [0, 0.24, 0, 0.3] as [number, number, number, number] }), color: 0x3a4152 }] },
+    { hair: -2, detail: 0.022, lumps: both((side) => [{ far: limb([side * 0.245, 0.225, 0], [side * 0.262, 0.225, 0], 0.075), color: BLACK, melt: 0.01 }]) },
+    { hair: METAL, detail: 0.018, lumps: both((side) => [{ far: slab([side * 0.32, 0.225, 0], [0.045, 0.12, 0.12], 0.022), color: main, melt: 0.004 }, { far: slab([side * 0.338, 0.225, 0], [0.028, 0.06, 0.06], 0.014), color: bright, melt: 0.004 }]) },
   ]);
-  const head = b.part(torso, [0, 0.35, 0], [
-    block({ size: [0.66, 0.46, 0.53], color: WHITE, at: [0, 0.25, 0], bevel: 0.13 }),
-    block({ size: [0.24, 0.14, 0.08], color: 0xffffff, at: [0, 0.135, 0.255], bevel: 0.036 }),
-    block({ size: [0.09, 0.055, 0.035], color: BLACK, at: [0, 0.19, 0.295], bevel: 0.016 }),
-    block({ size: [0.1, 0.02, 0.015], color: BLACK, at: [0, 0.122, 0.296], bevel: 0.005 }),
-    ...both((side) => [
-      block({ size: [0.018, 0.026, 0.015], color: BLACK, at: [side * 0.054, 0.132, 0.295], bevel: 0.005 }),
-      block({ size: [0.17, 0.22, 0.03], color: BLACK, at: [side * 0.165, 0.25, 0.257], rotate: [0, 0, side * -0.5], bevel: 0.014 }),
-      block({ size: [0.09, 0.045, 0.02], color: 0xffb3bd, at: [side * 0.245, 0.13, 0.25], bevel: 0.009 }),
-      // Round ears in front of the band.
-      block({ size: [0.18, 0.17, 0.1], color: BLACK, at: [side * 0.225, 0.505, 0.06], rotate: [0, 0, side * -0.35], bevel: 0.048 }),
-      // Headphones.
-      solid(new CylinderGeometry(0.135, 0.135, 0.07, 14), main, { at: [side * 0.36, 0.235, -0.02], rotate: [0, 0, Math.PI / 2] }),
-      solid(new CylinderGeometry(0.115, 0.115, 0.05, 14), 0x272438, { at: [side * 0.325, 0.235, -0.02], rotate: [0, 0, Math.PI / 2] }),
-      solid(new CylinderGeometry(0.07, 0.07, 0.03, 12), bright, { at: [side * 0.392, 0.235, -0.02], rotate: [0, 0, Math.PI / 2] }),
-      block({ size: [0.045, 0.24, 0.1], color: deep, at: [side * 0.352, 0.39, -0.04], rotate: [0, 0, side * 0.14], bevel: 0.018 }),
-    ]),
-    block({ size: [0.62, 0.06, 0.13], color: main, at: [0, 0.505, -0.05], bevel: 0.026 }),
-    block({ size: [0.36, 0.045, 0.15], color: deep, at: [0, 0.53, -0.05], bevel: 0.02 }),
-  ]);
-  const look = b.part(head, [0, 0.26, 0.278], eyes(0.155, 0.075, 0.1, 0x0e0d18));
-  b.addTail(torso, [0, 0.04, -0.17], [block({ size: [0.13, 0.13, 0.11], color: WHITE, at: [0, 0, -0.03], bevel: 0.05 })]);
+  const look = b.part(head, [0, 0.232, 0.162], () => eyeballs([0.098, 0, 0], { size: 0.034, iris: 0x4a2c14, pupil: 0.5, wide: 0.92, sleepy: 0.05, lid: 0x141214 }));
+  b.addTail(torso, [0, 0.04, -0.17], () => [{ hair: 1.4, detail: 0.022, lumps: [{ far: egg([0, 0, -0.01], [0.055, 0.05, 0.05]), color: WHITE }] }]);
   return b.finish({ torso, head, eyes: look, arms, legs });
 }

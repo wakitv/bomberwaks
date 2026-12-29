@@ -150,7 +150,8 @@ export class MatchClient {
   /** Those who have left the match, as far as we have seen it. */
   readonly left = new Set<PlayerSlot>();
   readonly powerUps = new Map<number, PowerUpState>();
-  private readonly cells: Cell[];
+  /** The arena as it is now. */
+  readonly cells: Cell[];
   private readonly bombs = new Map<number, BombState>();
   /** Everything that has gone off, until its fire is out. */
   private blasts: BlastState[];
@@ -591,6 +592,27 @@ export class MatchClient {
       const breath = breathOf(slot, occupiedCell(body), body.facing, rules);
       return blastCells({ ...breath, ...blastReach(breath, { ...this.world, isCrate: () => false }) });
     });
+  }
+
+  /**
+   * Every tile the fire of a bomb will reach, and when. A bomb in the fire of another one goes off
+   * together with it.
+   */
+  get threats(): (GridPos & { at: number })[] {
+    const world = { ...this.world, isCrate: (col: number, row: number) => this.cells[cellIndex(col, row, this.match.map)] === Cell.Crate };
+    const bombs = this.shownBombs.map((bomb) => ({ bomb, at: bomb.detonatesAt, cells: blastCells({ ...bomb, ...blastReach(bomb, world) }) }));
+    const first = [...bombs].sort((a, b) => a.at - b.at);
+    const tiles = new Map<number, GridPos & { at: number }>();
+    while (first.length > 0) {
+      const { at, cells } = first.shift()!;
+      for (const { col, row } of cells) {
+        const index = cellIndex(col, row, this.match.map);
+        if (!tiles.has(index)) tiles.set(index, { col, row, at });
+        for (const other of first) if (other.bomb.col === col && other.bomb.row === row) other.at = Math.min(other.at, at);
+      }
+      first.sort((a, b) => a.at - b.at);
+    }
+    return [...tiles.values()];
   }
 
   /** Whatever still burns, by the clock on the screen. */

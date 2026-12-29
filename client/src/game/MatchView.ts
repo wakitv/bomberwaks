@@ -17,10 +17,11 @@ import {
   type PowerUpState,
   type Terrain,
 } from '@bomberwaks/shared';
-import type { FollowCamera } from '../camera/FollowCamera';
+import type { MatchCamera } from '../camera/MatchCamera';
 import { AbilityEffects, panOf, type SoundPlayer } from './AbilityEffects';
 import { Arena } from './Arena';
 import { BombFactory, BombView } from './BombView';
+import { makeSoon } from './characters';
 import { Debris } from './Debris';
 import { Fire } from './Fire';
 import { fireKind } from './might';
@@ -28,6 +29,7 @@ import { Effects, Shape } from './Particles';
 import { PlayerView, type PlayerFrame } from './PlayerView';
 import { PowerUpFactory, PowerUpView } from './PowerUpView';
 import type { Stage } from './Stage';
+import { Threats, type Threat } from './Threats';
 import { FIRE, POWER_UP_COLOR, TEAM, arena, tileX, tileZ } from './palette';
 
 /** A bomb to draw. Bombs the server has not confirmed yet have no ID. */
@@ -50,6 +52,8 @@ export interface MatchFrame {
   powerUps: Iterable<PowerUpState>;
   /** Tiles that are about to burn because of a dragon. */
   danger: readonly GridPos[];
+  /** Tiles that the fire of a bomb will reach. */
+  threats: readonly Threat[];
   /** Whatever burns right now. */
   fires: readonly BlastState[];
 }
@@ -66,11 +70,12 @@ const between = (min: number, max: number): number => min + Math.random() * (max
 /** Draws a match: turns game state and events into models, fire, and sound. */
 export class MatchView {
   /** As many as there can be. Those who do not take part are hidden. */
-  readonly players = ([0, 1, 2, 3] as const).map((slot) => new PlayerView(slot, 'tiger')) as PerPlayer<PlayerView>;
+  readonly players = ([0, 1, 2, 3] as const).map((slot) => new PlayerView(slot)) as PerPlayer<PlayerView>;
   readonly effects = new Effects();
   private readonly arena = new Arena();
   private readonly fire = new Fire();
   private readonly debris = new Debris();
+  private readonly threats = new Threats();
   private readonly bombFactory: BombFactory;
   private readonly powerUpFactory: PowerUpFactory;
   private readonly bombs = new Map<number, BombView & { id?: number | null }>();
@@ -94,7 +99,7 @@ export class MatchView {
 
   constructor(
     private readonly stage: Stage,
-    private readonly camera: FollowCamera,
+    private readonly camera: MatchCamera,
     private readonly sound: SoundPlayer,
   ) {
     this.bombFactory = new BombFactory(stage.glow);
@@ -103,6 +108,7 @@ export class MatchView {
     stage.scene.add(
       this.arena.group,
       this.abilities.group,
+      this.threats.mesh,
       ...this.players.map(({ group }) => group),
       this.fire.mesh,
       this.fire.scorch,
@@ -121,6 +127,7 @@ export class MatchView {
     Object.assign(arena, { cols: match.map.cols, rows: match.map.rows });
     this.stage.setArena(match.map, match.map.place);
     this.arena.load(match.map);
+    this.stage.dress();
     this.groundAt = terrainOf(match.map).groundAt;
     for (const { group } of this.players) group.visible = false;
     for (const slot of slotsOf(match.players)) {
@@ -129,9 +136,14 @@ export class MatchView {
       view.group.visible = true;
       view.setIdentity(match.players[slot].name, slot === localSlot);
       view.character.become(match.players[slot].character);
+      // What they will wear later on, while there is time.
+      if (localSlot !== null) makeSoon(match.players[slot].character, slot);
       view.setLabels(true);
       view.character.face(match.motion[slot][2], true);
-      if (!match.stats[slot].alive) view.character.playEliminated();
+      if (!match.stats[slot].alive) {
+        view.character.playEliminated(true);
+        view.setLabels(false);
+      }
     }
   }
 
@@ -155,7 +167,9 @@ export class MatchView {
   /** Call after the stage's quality changes. */
   applyQuality(): void {
     this.effects.setDensity(this.stage.particleDensity);
-    this.flash.visible = this.stage.quality === 'high';
+    // One light more or less changes how everything is painted. So whoever began with it keeps it, or the match would stop for a moment.
+    const { quality, hasBegun } = this.stage;
+    this.flash.visible = quality === 'high' || (quality === 'medium' && hasBegun && this.flash.visible);
   }
 
   /** Shows something that just happened. */
@@ -205,8 +219,8 @@ export class MatchView {
         break;
       case 'player-eliminated':
       case 'player-left':
-        this.players[event.slot].character.playEliminated();
         this.showHit(event.slot, 2);
+        this.showDeparture(event.slot);
         this.sound.play('eliminated');
         break;
     }
@@ -239,7 +253,8 @@ export class MatchView {
   update(dt: number, frame: MatchFrame): void {
     this.time += dt;
     this.stage.backdrop.update(this.time);
-    this.arena.update(this.time);
+    this.arena.update(this.time, this.localSlot === null ? 0 : frame.clock);
+    this.threats.update(dt, frame.threats, frame.fires, frame.clock, this.rules.fuseMs);
     this.syncBombs(frame.bombs);
     this.syncPowerUps(frame.powerUps);
     for (const bomb of this.bombs.values()) {
@@ -362,6 +377,8 @@ export class MatchView {
   private showExplosion(blasts: BlastState[], crates: number[]): void {
     const { light, smoke } = this.effects;
     const scorched = new Set<number>();
+    // From inside the arena, the glow would turn the whole picture white.
+    const glare = this.camera.current === 'eyes' ? 0.12 : 1;
     const bombs = blasts.filter((blast) => {
       if (blast.isBreath) this.abilities.breathe(blast);
       return !blast.isBreath;
@@ -380,10 +397,10 @@ export class MatchView {
         const delay = cell.distance * RIPPLE;
         const core = cell.part === 'core';
         const size = core ? 0.72 : cell.part === 'arm' ? 0.5 : 0.44;
-        this.fire.burst(cx, 0.42, cz, size, between(0.56, 0.68), delay, kind);
-        const extra = light.amount(core ? 4 : 2);
+        this.fire.burst(cx, 0.4, cz, size, between(0.6, 0.75), delay, kind);
+        const extra = light.amount(core ? 5 : 3);
         for (let i = 0; i < extra; i++) {
-          this.fire.burst(cx + between(-0.3, 0.3), between(0.25, 0.75), cz + between(-0.3, 0.3), size * between(0.45, 0.72), between(0.45, 0.62), delay + between(0, 0.05), kind);
+          this.fire.burst(cx + between(-0.3, 0.3), between(0.25, 0.75), cz + between(-0.3, 0.3), size * between(0.5, 0.8), between(0.5, 0.72), delay + between(0, 0.07), kind);
         }
         for (let i = light.amount(core ? 16 : 4); i > 0; i--) {
           const angle = Math.random() * Math.PI * 2;
@@ -406,24 +423,24 @@ export class MatchView {
             velocity: { x: between(-0.4, 0.4), y: between(0.7, 1.6), z: between(-0.4, 0.4) },
             drag: 0.9,
             delay: delay + between(0.2, 0.4),
-            life: between(0.55, 1),
-            size: [0.4, between(0.9, 1.4)],
+            life: between(0.8, 1.5),
+            size: [0.6, between(1.3, 2)],
             color: haze,
-            opacity: 0.55,
+            opacity: 0.42,
             shape: Shape.Puff,
             spin: between(-0.7, 0.7),
           });
         }
-        light.emit({ at: { x: cx, y: 0.45, z: cz }, delay, life: 0.42, size: [1.3, 2.3], color: ember, opacity: special ? 0.26 : 0.42 });
+        light.emit({ at: { x: cx, y: 0.45, z: cz }, delay, life: 0.42, size: [1.3, 2.3], color: ember, opacity: (special ? 0.2 : 0.3) * glare });
         const index = cellIndex(cell.col, cell.row, arena);
         if (!scorched.has(index)) {
           scorched.add(index);
-          this.fire.scorchAt(cx, cz, core ? 1.5 : 1.12);
+          this.fire.scorchAt(cx, cz, core ? 1.7 : 1.25, kind);
         }
       }
 
-      light.emit({ at: { x, y: 0.7, z }, life: 0.24, size: [2.6, 6], color: [0xffffff, ember[1]], opacity: special ? 0.5 : 0.75 });
-      light.emit({ at: { x, y: 0.5, z }, life: 0.45, size: [0.8, 5.6], color: [0xffffff, ember[1]], opacity: 0.7, shape: Shape.Ring });
+      light.emit({ at: { x, y: 0.7, z }, life: 0.24, size: [2.6, 6], color: [0xffffff, ember[1]], opacity: (special ? 0.35 : 0.45) * glare });
+      light.emit({ at: { x, y: 0.5, z }, life: 0.45, size: [0.8, 5.6], color: [0xffffff, ember[1]], opacity: 0.4 * glare, shape: Shape.Ring });
       this.flash.position.set(x, 1.2, z);
       this.flash.color.setHex(flash);
       this.flash.intensity = 20;
@@ -451,7 +468,9 @@ export class MatchView {
     for (const index of broken) {
       const { col, row } = tileOfIndex(index, arena);
       const [x, z] = [tileX(col), tileZ(row)];
-      this.debris.burst(x, z, light.amount(11));
+      // Whoever stands in front of it sees every plank. From above, they would hide what was in the crate.
+      const isNear = this.camera.current === 'eyes';
+      this.debris.burst(x, z, light.amount(isNear ? 46 : 11), isNear ? 2.6 : 0);
       for (let i = smoke.amount(4); i > 0; i--) {
         smoke.emit({
           at: { x: x + between(-0.3, 0.3), y: between(0.1, 0.6), z: z + between(-0.3, 0.3) },
@@ -564,6 +583,34 @@ export class MatchView {
     }
     // Being hit has to feel different from hitting someone.
     this.camera.shake((0.35 + level * 0.25) * (slot === this.localSlot ? 1 : 0.4));
+  }
+
+  /** Someone is out. Light in their colour gathers around them, and rises with their spirit. */
+  private showDeparture(slot: PlayerSlot): void {
+    const view = this.players[slot];
+    const { x, z } = view.group.position;
+    const { light } = this.effects;
+    const color = TEAM[slot].bright;
+    view.depart();
+    // The last glow of the body, as it burns away.
+    for (let i = light.amount(46); i > 0; i--) {
+      const angle = Math.random() * Math.PI * 2;
+      const far = between(0.05, 0.55);
+      light.emit({
+        at: { x: x + Math.cos(angle) * far, y: between(0.1, 0.6), z: z + Math.sin(angle) * far },
+        velocity: { x: Math.cos(angle + 1.6) * 0.5, y: between(0.5, 1.5), z: Math.sin(angle + 1.6) * 0.5 },
+        drag: 0.4,
+        delay: between(0.45, 1.6),
+        life: between(0.7, 1.4),
+        size: [between(0.08, 0.2), 0.02],
+        color: [0xffffff, color],
+        shape: Math.random() < 0.3 ? Shape.Star : Shape.Glow,
+        spin: between(-2, 2),
+      });
+    }
+    // Rings on the ground, one after another, and one at the top when the spirit is gone.
+    for (const delay of [0.4, 0.75, 1.1]) light.emit({ at: { x, y: 0.3, z }, delay, life: 0.7, size: [0.5, 2.6], color: [0xffffff, color], opacity: 0.55, shape: Shape.Ring });
+    light.emit({ at: { x, y: 2.9, z }, delay: 2, life: 0.5, size: [0.4, 2.2], color: [0xffffff, color], opacity: 0.8, shape: Shape.Star });
   }
 
   /** What the feet stir up: dust, water, or splinters of ice. */

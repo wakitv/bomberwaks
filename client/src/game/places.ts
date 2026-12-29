@@ -14,6 +14,8 @@ export interface Look {
   fog: { color: number; near: number; far: number };
   light: { above: number; below: number; ambient: number; sun: number; sunStrength: number; rim: number; rimStrength: number; exposure: number };
   /** The layers of the island, from the top down. */
+  /** What covers the island. */
+  cover: 'grass' | 'sand' | 'snow';
   ground: { top: number; edge: number; soil: number; rock: number; layer: number; layerLow: number; deep: number };
   /** Two kinds of trees, each with a main and a lighter colour. */
   tree: 'leafy' | 'palm' | 'pine';
@@ -41,6 +43,7 @@ export const LOOKS: Readonly<Record<PlaceId, Look>> = {
     aurora: 0,
     fog: { color: 0xeda08c, near: 34, far: 125 },
     light: { above: 0xb9c8ff, below: 0xffbe98, ambient: 1.75, sun: 0xffe2bd, sunStrength: 3.1, rim: 0xff9a66, rimStrength: 1.25, exposure: 1.12 },
+    cover: 'grass',
     ground: { top: 0x5fae72, edge: 0x3c8562, soil: 0x9c7b78, rock: 0x7a6a8c, layer: 0x94809e, layerLow: 0x8b7898, deep: 0x4a3f63 },
     tree: 'leafy',
     trees: [[0xff9d9a, 0xffcdb4], [0x3f9c86, 0x68c39c]],
@@ -63,6 +66,7 @@ export const LOOKS: Readonly<Record<PlaceId, Look>> = {
     aurora: 0,
     fog: { color: 0xcdeffa, near: 50, far: 170 },
     light: { above: 0xcdeaff, below: 0xffdfae, ambient: 1.35, sun: 0xffedc8, sunStrength: 3, rim: 0xffe3b8, rimStrength: 0.7, exposure: 0.98 },
+    cover: 'sand',
     ground: { top: 0xf0c06c, edge: 0xd9a458, soil: 0xc79a62, rock: 0xa88a72, layer: 0xb89a80, layerLow: 0x9c8070, deep: 0x7a6a68 },
     tree: 'palm',
     trees: [[0x2f9e58, 0x5cc46a], [0x23905e, 0x7bd06a]],
@@ -85,6 +89,7 @@ export const LOOKS: Readonly<Record<PlaceId, Look>> = {
     aurora: 1,
     fog: { color: 0x9db9dc, near: 34, far: 125 },
     light: { above: 0xc9d8ff, below: 0xcfdcff, ambient: 1.7, sun: 0xeaf0ff, sunStrength: 2.5, rim: 0x7fe8d0, rimStrength: 1.2, exposure: 1.06 },
+    cover: 'snow',
     ground: { top: 0xe9f2ff, edge: 0xbcd2ee, soil: 0x8398bf, rock: 0x64799f, layer: 0x7f95bb, layerLow: 0x6e84ab, deep: 0x3b4a72 },
     tree: 'pine',
     trees: [[0x2c7a6c, 0xf4f9ff], [0x2f6a86, 0xf4f9ff]],

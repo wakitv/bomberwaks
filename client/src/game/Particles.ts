@@ -11,6 +11,7 @@ import {
   type ColorRepresentation,
   type Vector3Like,
 } from 'three';
+import { cloudTexture } from '../assets/relief';
 
 /** How a particle is drawn. */
 export const Shape = { Glow: 0, Puff: 1, Spark: 2, Star: 3, Ring: 4, Note: 5 } as const;
@@ -45,6 +46,7 @@ const vertexShader = /* glsl */ `
   varying float vAge;
   varying float vShape;
   varying float vSeed;
+  varying vec2 vLight;
 
   void main() {
     float age = uTime - aStart.w;
@@ -75,6 +77,8 @@ const vertexShader = /* glsl */ `
     }
     float c = cos(angle), s = sin(angle);
     view.xy += mat2(c, s, -s, c) * corner * size;
+    // The way up, as seen from the turned picture.
+    vLight = vec2(s, c);
     gl_Position = projectionMatrix * view;
 
     vUv = uv * 2.0 - 1.0;
@@ -85,18 +89,13 @@ const vertexShader = /* glsl */ `
   }`;
 
 const fragmentShader = /* glsl */ `
+  uniform sampler2D uClouds;
   varying vec2 vUv;
   varying vec4 vColor;
   varying float vAge;
   varying float vShape;
   varying float vSeed;
-
-  float hash(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
-  float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-  }
+  varying vec2 vLight;
 
   void main() {
     float d = length(vUv);
@@ -106,11 +105,13 @@ const fragmentShader = /* glsl */ `
     if (vShape < 0.5) {
       alpha = pow(max(0.0, 1.0 - d), 2.2) * fade;
     } else if (vShape < 1.5) {
-      // Cartoon smoke: lumpy, lit from above, eaten away from the outside.
-      float lumps = noise(vUv * 2.3 + vSeed * 40.0) * 0.65 + noise(vUv * 5.1 - vSeed * 17.0) * 0.35;
-      float body = 0.86 - d - lumps * 0.32 - vAge * 0.55 * lumps;
-      alpha = smoothstep(0.0, 0.07, body) * (1.0 - smoothstep(0.7, 1.0, vAge));
-      color *= 0.72 + 0.5 * smoothstep(-0.8, 0.9, vUv.y + lumps * 0.6);
+      // Smoke: soft and uneven, thinner and thinner. It is lit from above, so whatever has more smoke over it is darker.
+      vec2 p = vUv * 0.36 + vSeed * vec2(7.0, 3.0) - vec2(0.0, vAge * 0.08);
+      float lumps = texture2D(uClouds, p).r;
+      float above = texture2D(uClouds, p + vLight * 0.055).r;
+      float body = 1.0 - d * d - (1.0 - lumps) * (0.62 + vAge * 0.5);
+      alpha = smoothstep(0.0, 0.55, body) * smoothstep(0.0, 0.06, vAge) * (1.0 - smoothstep(0.45, 1.0, vAge));
+      color *= 0.86 + 0.24 * dot(vUv, vLight) + (lumps - above) * 1.5;
     } else if (vShape < 2.5) {
       alpha = pow(max(0.0, 1.0 - abs(vUv.y)), 1.5) * smoothstep(1.0, 0.2, abs(vUv.x)) * fade;
     } else if (vShape < 3.5) {
@@ -174,7 +175,7 @@ export class ParticleSystem {
     geometry.instanceCount = 0;
     this.geometry = geometry;
     this.material = new ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
+      uniforms: { uTime: { value: 0 }, uClouds: { value: cloudTexture() } },
       vertexShader,
       fragmentShader,
       transparent: true,

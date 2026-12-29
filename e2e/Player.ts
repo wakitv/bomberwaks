@@ -366,7 +366,8 @@ export class Player {
   async pick(name: string): Promise<void> {
     await this.page.locator('.choose .tile', { hasText: name }).click();
     await this.reads('.choose__name', name);
-    await this.click('Done', '.choose');
+    await this.page.locator('.choose__done').click();
+    await this.page.locator('.dialog[open]').getByRole('button', { name: `Choose ${name}` }).click();
   }
 
   /** Opens the leaderboard, reads its lines and closes it: name, who that is, score, matches won. */

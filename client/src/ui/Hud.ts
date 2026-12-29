@@ -4,6 +4,7 @@ import type { PaintPortrait } from '../game/Portraits';
 import type { AbilityState } from '../multiplayer/MatchClient';
 import type { SignalState } from '../multiplayer/Signal';
 import { AbilityButton } from './AbilityButton';
+import { Minimap } from './Minimap';
 import { CAST } from './cast';
 import { fireKind } from '../game/might';
 import { h, replay, setText, show } from './dom';
@@ -15,8 +16,8 @@ class Stat {
   readonly element: HTMLElement;
   private readonly value = h('b');
 
-  constructor(name: IconName, private readonly title: string) {
-    this.element = h('li', { class: `stat stat--${name}` }, icon(name), this.value);
+  constructor(name: IconName, private readonly title: string, word = '') {
+    this.element = h('li', { class: `stat stat--${name}` }, icon(name), this.value, h('span', { class: 'stat__word', attrs: { 'aria-hidden': 'true' } }, word));
   }
 
   set(text: string): void {
@@ -64,9 +65,9 @@ class StatusPanel {
   private readonly score = h('span', { class: 'panel__score' });
   private readonly lives = h('div', { class: 'panel__lives' });
   private readonly ability = new AbilityStat();
-  private readonly bombs = new Stat('bomb', 'Bombs you can place');
-  private readonly range = new Stat('flame', 'Blast range');
-  private readonly speed = new Stat('speed', 'Speed');
+  private readonly bombs = new Stat('bomb', 'Bombs you can place', 'bombs');
+  private readonly range = new Stat('flame', 'Blast range', 'fire');
+  private readonly speed = new Stat('speed', 'Speed', 'speed');
   private readonly special = new Stat('star', 'Starburst bombs');
   private readonly shield = new Stat('shield', 'Shield');
   private readonly out = h('span', { class: 'stamp', hidden: true });
@@ -81,7 +82,7 @@ class StatusPanel {
   ) {
     this.element = h(
       'section',
-      { class: `panel panel--${slot} panel--${look}`, attrs: { 'aria-label': `Player ${slot + 1}`, 'data-slot': String(slot) } },
+      { class: `panel panel--${slot} panel--${look} ${isLocal ? 'panel--own' : ''}`, attrs: { 'aria-label': `Player ${slot + 1}`, 'data-slot': String(slot) } },
       h('span', { class: 'panel__face' }, this.face),
       h('div', { class: 'panel__who' }, h('div', { class: 'panel__line' }, this.name, this.you), h('div', { class: 'panel__line' }, this.lives, this.score)),
       h('ul', { class: 'panel__stats' }, this.ability.element, this.bombs.element, this.range.element, this.speed.element, this.special.element, this.shield.element),
@@ -153,6 +154,13 @@ export class Hud {
   readonly bar: HTMLElement;
   /** For the mouse, and to see how far the ability is. Touch screens have a larger one next to the bomb. */
   readonly ability = new AbilityButton('hud__ability');
+  /** Only for those who see through the eyes of their character. */
+  readonly map = new Minimap();
+  /** What we have just picked up, in large letters. */
+  private readonly cry = h('div', { class: 'cry', hidden: true, attrs: { 'aria-hidden': 'true' } });
+  private cryHidesAt = 0;
+  /** The edge of the picture: red after a hit, golden behind a shield. */
+  private readonly edge = h('div', { class: 'edge', attrs: { 'aria-hidden': 'true' } });
   /** About our own line. */
   readonly warning = warning('Your signal is weak', 'hud__warning');
   /** Whoever is out can watch the others. */
@@ -174,6 +182,8 @@ export class Hud {
   private readonly bannerText = h('span', { class: 'banner__text' });
   private readonly count = h('div', { class: 'count', hidden: true, attrs: { 'aria-live': 'assertive' } });
   private countHidesAt = 0;
+  /** Everyone's face, before it begins. */
+  private readonly lineup = h('div', { class: 'lineup', hidden: true });
   /** They point at everyone who is outside the picture. */
   private readonly finders = ([0, 1, 2, 3] as const).map((slot) => h('div', { class: `finder finder--${slot}`, hidden: true, attrs: { 'aria-hidden': 'true', 'data-slot': String(slot) } }, icon('arrow')));
   /** The page, and the part of it that nothing covers. */
@@ -182,6 +192,7 @@ export class Hud {
 
   constructor(
     openMenu: () => void,
+    changeView: () => void,
     soundButton: HTMLElement,
     private readonly paint: PaintPortrait,
   ) {
@@ -197,6 +208,7 @@ export class Hud {
           { class: 'cluster__row' },
           h('button', { class: 'cluster__button cluster__menu', type: 'button', title: 'Menu (Esc)', attrs: { 'aria-label': 'Menu' }, onclick: openMenu }, icon('gear')),
           soundButton,
+          h('button', { class: 'cluster__button cluster__view', type: 'button', title: 'Change the view (V)', attrs: { 'aria-label': 'Change the view' }, onclick: changeView }, icon('eye')),
           this.timer,
           this.link,
         ),
@@ -205,7 +217,7 @@ export class Hud {
       this.right,
     );
     this.banner.append(this.bannerTitle, this.bannerText);
-    this.element = h('div', { class: 'hud screen' }, ...this.finders, this.bar, this.ability.element, this.warning, this.watch, this.note, this.count, this.banner);
+    this.element = h('div', { class: 'hud screen' }, this.edge, ...this.finders, this.map.element, this.cry, this.bar, this.ability.element, this.warning, this.watch, this.note, this.lineup, this.count, this.banner);
   }
 
   begin(players: PerPlayer<MatchPlayerInfo>, localSlot: PlayerSlot, lives: number): void {
@@ -225,6 +237,9 @@ export class Hud {
     for (const finder of this.finders) show(finder, false);
     show(this.banner, false);
     show(this.count, false);
+    show(this.lineup, false);
+    show(this.cry, false);
+    this.edge.classList.remove('edge--hurt');
   }
 
   /** Keeps messages and pointers within the visible part of the arena. */
@@ -265,6 +280,22 @@ export class Hud {
     show(this.watch, !!watched);
     if (watched) setText(this.watch, `You are out. Watching ${watched}.`);
     if (!this.count.hidden && now > this.countHidesAt) show(this.count, false);
+    if (!this.cry.hidden && now > this.cryHidesAt) show(this.cry, false);
+  }
+
+  /** Who plays against whom. */
+  setLineup(players: PerPlayer<MatchPlayerInfo>, faces: PerPlayer<HTMLCanvasElement>): void {
+    this.lineup.replaceChildren(
+      ...players.flatMap(({ name }, slot) => {
+        const card = h('div', { class: 'lineup__player', attrs: { 'data-slot': String(slot) } }, faces[slot]!, h('span', {}, name));
+        return slot === 0 ? [card] : [h('b', {}, 'VS'), card];
+      }),
+    );
+    this.lineup.classList.toggle('lineup--squad', players.length > 2);
+  }
+
+  showLineup(isShown: boolean): void {
+    if (this.lineup.hidden === isShown) show(this.lineup, isShown);
   }
 
   /** Shows a big number or word in the middle for a moment. */
@@ -275,6 +306,28 @@ export class Hud {
     this.count.textContent = text;
     this.count.classList.toggle('count--word', text.length > 1);
     replay(this.count, 'count--hit');
+  }
+
+  /** Tells whoever sees through the eyes of their character what they cannot see: themselves. */
+  setInside(isInside: boolean, isShielded: boolean): void {
+    this.element.classList.toggle('hud--inside', isInside);
+    this.edge.classList.toggle('edge--shield', isInside && isShielded);
+  }
+
+  showHurt(): void {
+    replay(this.edge, 'edge--hurt');
+  }
+
+  /** Calls out what we have picked up. */
+  shout(text: string, color: string, now: number, at: { x: number; y: number } | null): void {
+    this.cryHidesAt = now + 1100;
+    show(this.cry, true);
+    // From above it rises out of our character, so it covers nothing else.
+    this.cry.classList.toggle('cry--there', at !== null);
+    if (at) for (const [name, value] of Object.entries(at)) this.cry.style.setProperty(`--${name}`, `${Math.round(value)}px`);
+    this.cry.textContent = text;
+    this.cry.style.setProperty('--color', color);
+    replay(this.cry, 'cry--new');
   }
 
   setNote(text: string | null): void {

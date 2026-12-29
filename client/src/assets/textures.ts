@@ -140,58 +140,113 @@ export function stoneTexture(): Texture {
   });
 }
 
-function woodGrain(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, tone: string, random: () => number): void {
+/** One board: long fibres that bend around a knot here and there, darker towards its worn edges. */
+function board(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, tone: string, random: () => number): void {
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
   ctx.clip();
   ctx.fillStyle = tone;
   ctx.fillRect(x, y, w, h);
-  for (let i = 0; i < 16; i++) {
-    const gy = y + random() * h;
-    ctx.strokeStyle = random() > 0.4 ? `rgba(96,48,16,${0.1 + random() * 0.2})` : `rgba(255,222,170,${0.1 + random() * 0.2})`;
-    ctx.lineWidth = 0.8 + random() * 2.2;
+  // Broad stripes where the tree grew faster or slower.
+  for (let i = 0; i < 7; i++) {
+    const [sy, sh] = [y + random() * h, h * (0.08 + random() * 0.2)];
+    const stripe = ctx.createLinearGradient(0, sy - sh, 0, sy + sh);
+    const color = random() > 0.45 ? '74,36,12' : '255,214,150';
+    stripe.addColorStop(0, `rgba(${color},0)`);
+    stripe.addColorStop(0.5, `rgba(${color},${0.1 + random() * 0.16})`);
+    stripe.addColorStop(1, `rgba(${color},0)`);
+    ctx.fillStyle = stripe;
+    ctx.fillRect(x, sy - sh, w, sh * 2);
+  }
+  const knots = Array.from({ length: random() > 0.45 ? 1 : 0 }, () => ({ x: x + w * (0.15 + random() * 0.7), y: y + h * (0.3 + random() * 0.4), r: h * (0.09 + random() * 0.07) }));
+  /** Fibres give way to a knot. */
+  const around = (px: number, py: number): number =>
+    knots.reduce((sum, knot) => {
+      const [dx, dy] = [(px - knot.x) / (knot.r * 3), py - knot.y];
+      return sum + Math.sign(dy || 1) * knot.r * 1.5 * Math.exp(-dx * dx) * Math.exp(-Math.abs(dy) / (knot.r * 2.5));
+    }, py);
+  for (let i = 0; i < h * 0.85; i++) {
+    const [fy, sway, phase] = [y + random() * h, h * 0.02 * random(), random() * 6];
+    const dark = random() > 0.3;
+    ctx.strokeStyle = dark ? `rgba(66,30,8,${0.06 + random() * 0.24})` : `rgba(255,226,176,${0.05 + random() * 0.16})`;
+    ctx.lineWidth = 0.5 + random() * 1.3;
+    const from = random() > 0.6 ? x + random() * w * 0.7 : x;
+    const to = random() > 0.6 ? from + (x + w - from) * (0.2 + random() * 0.6) : x + w;
     ctx.beginPath();
-    ctx.moveTo(x, gy);
-    ctx.bezierCurveTo(x + w * 0.3, gy + (random() - 0.5) * h * 0.3, x + w * 0.7, gy + (random() - 0.5) * h * 0.3, x + w, gy + (random() - 0.5) * h * 0.14);
+    for (let px = from; px <= to; px += 6) ctx.lineTo(px, around(px, fy + Math.sin(px * 0.02 + phase) * sway));
+    ctx.stroke();
+  }
+  for (const { x: kx, y: ky, r } of knots) {
+    for (let ring = 4; ring > 0; ring--) {
+      ctx.fillStyle = `rgba(${58 + ring * 12},${26 + ring * 7},${8 + ring * 3},0.4)`;
+      ctx.beginPath();
+      ctx.ellipse(kx, ky, (r * 1.5 * ring) / 4, (r * ring) / 4, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Cracks from drying, at the ends.
+  for (let i = 0; i < 3; i++) {
+    const [left, cy, length] = [random() > 0.5, y + random() * h, w * (0.05 + random() * 0.14)];
+    ctx.strokeStyle = 'rgba(38,16,4,0.65)';
+    ctx.lineWidth = 0.8 + random();
+    ctx.beginPath();
+    ctx.moveTo(left ? x : x + w, cy);
+    ctx.lineTo(left ? x + length : x + w - length, cy + (random() - 0.5) * 5);
     ctx.stroke();
   }
   ctx.restore();
 }
+
+function nail(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  // Rust that has run into the wood.
+  const stain = ctx.createRadialGradient(x, y, r * 0.5, x, y, r * 3);
+  stain.addColorStop(0, 'rgba(50,20,6,0.55)');
+  stain.addColorStop(1, 'rgba(50,20,6,0)');
+  ctx.fillStyle = stain;
+  ctx.fillRect(x - r * 3, y - r * 3, r * 6, r * 6);
+  ctx.fillStyle = '#4d4347';
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#a79c9c';
+  ctx.beginPath();
+  ctx.arc(x - r * 0.3, y - r * 0.3, r * 0.42, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+let crate: Texture | null = null;
 
 /**
  * Crate atlas. Left half: side planks (bottom) and the stencilled lid (top).
  * Right half: plain grain for the frame.
  */
 export function crateTexture(): Texture {
-  return canvasTexture(512, (ctx, s) => {
+  return (crate ??= canvasTexture(1024, (ctx, s) => {
     const random = grainSource(41);
     const h = s / 2;
-    const tones = ['#d98f4b', '#cf8442', '#e09a55', '#c97d3c'];
+    const tones = ['#c98a50', '#b97a42', '#d39a5f', '#ad7140'];
     const planks = (oy: number) => {
       for (let i = 0; i < 4; i++) {
-        const y = oy + (h / 4) * i;
-        woodGrain(ctx, 0, y, h, h / 4, tones[(i + (oy ? 1 : 0)) % 4]!, random);
-        ctx.fillStyle = 'rgba(66,30,10,0.7)';
-        ctx.fillRect(0, y, h, 3);
-        ctx.fillStyle = 'rgba(255,226,176,0.4)';
-        ctx.fillRect(0, y + 3, h, 2);
+        const [y, each] = [oy + (h / 4) * i, h / 4];
+        board(ctx, 0, y, h, each, tones[(i + (oy ? 1 : 0)) % 4]!, random);
+        // Worn, darker edges, and a deep gap to the next board.
+        const edge = ctx.createLinearGradient(0, y, 0, y + each);
+        edge.addColorStop(0, 'rgba(34,14,4,0.6)');
+        edge.addColorStop(0.1, 'rgba(34,14,4,0)');
+        edge.addColorStop(0.88, 'rgba(34,14,4,0)');
+        edge.addColorStop(1, 'rgba(34,14,4,0.55)');
+        ctx.fillStyle = edge;
+        ctx.fillRect(0, y, h, each);
+        ctx.fillStyle = '#1c0b03';
+        ctx.fillRect(0, y, h, 5);
       }
     };
     planks(0);
     planks(h);
-    // Lid stencil: the emblem, worn the way paint wears on wood.
-    ctx.fillStyle = 'rgba(255,240,206,0.92)';
-    traceBurst(ctx, h / 2, h / 2, h * 0.31);
-    ctx.fill();
-    ctx.globalCompositeOperation = 'source-atop';
-    for (let i = 0; i < 70; i++) {
-      ctx.fillStyle = `rgba(196,122,58,${0.25 + random() * 0.4})`;
-      ctx.fillRect(random() * h, random() * h, 2 + random() * 9, 1 + random() * 2);
-    }
-    ctx.globalCompositeOperation = 'source-over';
-    woodGrain(ctx, h, 0, h, s, '#f0c07c', random);
-  });
+    for (let i = 0; i < 4; i++) for (const x of [0.2, 0.8]) for (const oy of [0, h]) nail(ctx, h * x, oy + (h / 4) * (i + 0.5), 5);
+    for (let i = 0; i < 4; i++) board(ctx, h, (s / 4) * i, h, s / 4, ['#e0b57c', '#d6a86c'][i % 2]!, random);
+  }));
 }
 
 /** A round inlay for a player's starting tile: the face of their character, or the game's emblem as long as there is none. */

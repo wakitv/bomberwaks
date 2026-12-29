@@ -7,8 +7,11 @@ import { icon } from './icons';
 import { portraitCanvas } from './portrait';
 
 export interface CharacterSelectActions {
-  pick(id: CharacterId): void;
-  done(): void;
+  /** Someone looks at a character. */
+  look(id: CharacterId): void;
+  /** They want the one they are looking at. */
+  take(): void;
+  back(): void;
 }
 
 /** Everyone there is to play as. The one who is picked stands next to the panel, in 3D. */
@@ -16,6 +19,7 @@ export class CharacterSelect {
   readonly element: HTMLElement;
   private readonly panel: HTMLElement;
   private readonly tiles: { id: CharacterId; input: HTMLInputElement; face: HTMLCanvasElement }[];
+  private readonly done: HTMLButtonElement;
   private readonly name = h('h3', { class: 'choose__name' });
   private readonly title = h('p', { class: 'choose__title' });
   private readonly symbol = h('span', { class: 'token token--ability' });
@@ -30,9 +34,10 @@ export class CharacterSelect {
     // Radio buttons bring everything along that a choice needs, such as the arrow keys.
     this.tiles = CHARACTERS.map((id) => ({
       id,
-      input: h('input', { type: 'radio', name: 'character', value: id, onchange: () => actions.pick(id) }),
+      input: h('input', { type: 'radio', name: 'character', value: id, onchange: () => actions.look(id) }),
       face: portraitCanvas(),
     }));
+    this.done = h('button', { class: 'btn btn--gold choose__done', type: 'button', onclick: () => actions.take() });
     this.panel = h(
       'section',
       { class: 'choose__panel label' },
@@ -48,7 +53,7 @@ export class CharacterSelect {
         h('div', { class: 'choose__line' }, this.name, this.title),
         h('div', { class: 'skill' }, this.symbol, h('p', { class: 'skill__text' }, this.ability, this.text, this.cooldown)),
       ),
-      h('button', { class: 'btn btn--gold choose__done', type: 'button', onclick: () => actions.done() }, 'Done'),
+      h('div', { class: 'choose__buttons' }, h('button', { class: 'btn btn--blue', type: 'button', onclick: () => actions.back() }, 'Back'), this.done),
     );
     this.element = h('main', { class: 'choose screen' }, this.panel);
   }
@@ -63,6 +68,7 @@ export class CharacterSelect {
     const { name, title, ability } = CAST[picked];
     if (this.name.textContent === name) return;
     setText(this.name, name);
+    setText(this.done, `Choose ${name}`);
     setText(this.title, title);
     this.symbol.replaceChildren(icon(ability.icon));
     setText(this.ability, ability.name);

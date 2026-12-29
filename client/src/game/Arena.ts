@@ -1,6 +1,5 @@
 import {
   Color,
-  ConeGeometry,
   CylinderGeometry,
   Group,
   InstancedMesh,
@@ -21,7 +20,9 @@ import { crateTexture, floorTexture, padTexture, spawnTexture, stoneTexture } fr
 import { atlas, block, chamferBox, merge, paint, place, solid } from './kit';
 import { LAYER, TEAM, WORLD, arena, tileX, tileZ } from './palette';
 import { LOOKS, type Look } from './places';
+import { Occlusion } from './Occlusion';
 import { Specials } from './Specials';
+import { surface } from './surfaces';
 
 /** A light touch of each player's colour, for the floor. */
 const GLOW: Readonly<Record<PlayerSlot, number>> = { 0: 0xa9c2f2, 1: 0xffb596, 2: 0xb4e2a8, 3: 0xeab4ee };
@@ -34,25 +35,15 @@ const jitter = (index: number, salt: number): number => {
   return value - Math.floor(value);
 };
 
-function wallGeometry({ wall, wallDark, wallLight, top, stud, snowy }: Look['arena']): BufferGeometry {
+function wallGeometry({ wall, wallDark, wallLight, top, snowy }: Look['arena']): BufferGeometry {
   const parts = [
     block({ size: [0.98, 0.18, 0.98], color: wallDark, at: [0, 0.09, 0], shade: 0.35 }),
     block({ size: [0.86, 0.44, 0.86], color: wall, at: [0, 0.38, 0], shade: 0.35 }),
     block({ size: [0.99, 0.17, 0.99], color: wallLight, at: [0, 0.67, 0], bevel: 0.05 }),
   ];
-  if (snowy) {
-    // A thick layer of snow, with a piece of ice that sticks out.
-    parts.push(
-      block({ size: [0.9, 0.16, 0.9], color: top, at: [0, 0.8, 0], bevel: 0.07, shade: 0.1 }),
-      solid(new ConeGeometry(0.16, 0.3, 5), stud, { at: [0.1, 0.96, 0.05], rotate: [0.15, 0.4, -0.12], shade: 0.2 }),
-      solid(new ConeGeometry(0.1, 0.2, 5), stud, { at: [-0.12, 0.92, -0.08], rotate: [-0.2, 0, 0.25], shade: 0.2 }),
-    );
-  } else {
-    parts.push(
-      block({ size: [0.68, 0.05, 0.68], color: top, at: [0, 0.765, 0], bevel: 0.02 }),
-      solid(new ConeGeometry(0.25, 0.15, 4), stud, { at: [0, 0.86, 0], rotate: [0, Math.PI / 4, 0] }),
-    );
-  }
+  // Nothing lies on top, or it would look like something to pick up.
+  if (snowy) parts.push(block({ size: [0.92, 0.15, 0.92], color: top, at: [0, 0.8, 0], bevel: 0.07, shade: 0.1 }));
+  else parts.push(block({ size: [0.8, 0.05, 0.8], color: wallLight, at: [0, 0.765, 0], bevel: 0.025 }));
   return merge(parts);
 }
 
@@ -68,8 +59,19 @@ function crateGeometry(): BufferGeometry {
   }
   parts.push(place(body, { at: [0, 0.36, 0] }));
 
-  const beam = (size: [number, number, number], at: [number, number, number]) =>
-    parts.push(place(atlas(paint(chamferBox(...size, 0.02), 0xfff1dd, 0.25), 0.52, 0.1, 0.98, 0.35), { at }));
+  let strip = 0;
+  const beam = (size: [number, number, number], at: [number, number, number]) => {
+    const wood = paint(chamferBox(...size, 0.02), 0xfff1dd, 0.25);
+    const along = size.indexOf(Math.max(...size));
+    const [spot, face, coords] = [wood.getAttribute('position'), wood.getAttribute('normal'), wood.getAttribute('uv') as BufferAttribute];
+    // Its fibres run lengthwise, and every beam is cut from another part of the board.
+    const v = 0.02 + (strip++ % 8) * 0.025;
+    for (let i = 0; i < coords.count; i++) {
+      const across = [0, 1, 2].find((axis) => axis !== along && Math.abs(face.getComponent(i, axis)) < 0.5)!;
+      coords.setXY(i, 0.75 + (spot.getComponent(i, along) / size[along]!) * 0.46, v + (spot.getComponent(i, across) / size[across]! + 0.5) * 0.045);
+    }
+    parts.push(place(wood, { at }));
+  };
   for (const side of [-1, 1]) {
     for (const end of [-1, 1]) beam([0.13, 0.7, 0.13], [side * 0.375, 0.37, end * 0.375]);
     beam([0.88, 0.11, 0.13], [0, 0.69, side * 0.375]);
@@ -103,18 +105,26 @@ export class Arena {
   private readonly blocks = new Map<PlaceId, BufferGeometry>();
   /** Floor, parapet and the coloured corners, for each place and size of arena that has been shown. */
   private readonly grounds = new Map<string, Object3D>();
-  private readonly stoneMaterial = new MeshLambertMaterial({ map: stoneTexture(), vertexColors: true });
+  private readonly stoneMaterial = surface({
+    map: stoneTexture(),
+    vertexColors: true,
+    roughness: 0.82,
+    grain: { relief: 'stone', scale: 0.85, bump: 1.3, contrast: 0.5, dirt: 0.5 },
+  });
+  private readonly occlusion = new Occlusion();
+  private map: MapData | null = null;
+  private isShadeOld = false;
   private readonly padMaterial: MeshBasicMaterial;
   private readonly specials = new Specials();
   /** What lies on the starting tile of each player. */
   private readonly inlays = ([0, 1, 2, 3] as const).map(() => new MeshLambertMaterial({ transparent: true, polygonOffset: true, polygonOffsetFactor: -2 }));
 
   constructor() {
-    this.group.add(this.specials.group);
+    this.group.add(this.specials.group, this.occlusion.mesh);
     this.showFaces([]);
     const tiles = Math.max(...Object.values(MODES).map(({ cols, rows }) => cols * rows));
     this.walls = new InstancedMesh(this.blocksOf(PLACES[0]), this.stoneMaterial, tiles);
-    const crateMaterial = new MeshLambertMaterial({ map: crateTexture(), vertexColors: true });
+    const crateMaterial = surface({ map: crateTexture(), vertexColors: true, roughness: 0.78, carved: 5 });
     this.crates = new InstancedMesh(crateGeometry(), crateMaterial, tiles);
     for (const mesh of [this.walls, this.crates]) {
       mesh.castShadow = mesh.receiveShadow = true;
@@ -133,6 +143,8 @@ export class Arena {
 
   /** `arena` in the palette has to have the size of the map already. */
   load(map: MapData): void {
+    this.map = map;
+    this.isShadeOld = true;
     this.showGround(map);
     this.specials.load(map);
     this.walls.geometry = this.blocksOf(map.place);
@@ -201,6 +213,7 @@ export class Arena {
     this.broken.set(index, { slot, matrix });
     this.crateSlots.delete(index);
     this.crates.setMatrixAt(slot, HIDDEN);
+    this.isShadeOld = true;
     this.crates.instanceMatrix.needsUpdate = true;
     return true;
   }
@@ -212,10 +225,20 @@ export class Arena {
     this.broken.delete(index);
     this.crateSlots.set(index, crate.slot);
     this.crates.setMatrixAt(crate.slot, crate.matrix);
+    this.isShadeOld = true;
     this.crates.instanceMatrix.needsUpdate = true;
   }
 
-  update(time: number): void {
+  /** `clock` is the time since the match began. */
+  update(time: number, clock = 0): void {
+    // Once everyone is on their way, the faces on the floor would only be mistaken for something else.
+    const seen = 1 - 0.72 * Math.min(1, Math.max(0, (clock - 4000) / 2000));
+    for (const inlay of this.inlays) inlay.opacity = seen;
+    if (this.isShadeOld && this.map) {
+      const { cells } = this.map;
+      this.occlusion.draw((index) => cells[index] === Cell.Wall || this.crateSlots.has(index));
+      this.isShadeOld = false;
+    }
     this.specials.update(time);
     this.padMaterial.color.setScalar(0.85 + Math.sin(time * 2.4) * 0.15);
     for (const pad of this.pads) pad.rotation.y = time * 0.25;
@@ -250,7 +273,7 @@ export class Arena {
     const { cols, rows } = arena;
     const slab = new Mesh(
       chamferBox(cols + 1.7, 0.7, rows + 1.7, 0.08),
-      new MeshLambertMaterial({ color: base }),
+      surface({ color: base, grain: { relief: 'stone', scale: 0.5, bump: 1.2, contrast: 0.5, dirt: 0.5 } }),
     );
     slab.position.y = -0.42;
     slab.receiveShadow = true;
@@ -262,7 +285,7 @@ export class Arena {
     const tint = new Color();
     const side = new Color();
     for (const ornate of [false, true]) {
-      const material = new MeshLambertMaterial({ map: floorTexture(ornate) });
+      const material = surface({ map: floorTexture(ornate), roughness: 0.7, carved: 3, grain: { relief: 'stone', scale: 0.6, bump: 0.6, contrast: 0.34, dirt: 0.4 } });
       const mesh = new InstancedMesh(geometry, material, cols * rows);
       let count = 0;
       for (let row = 0; row < rows; row++) {

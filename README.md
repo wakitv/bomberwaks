@@ -1,8 +1,8 @@
 # Bomberwaks
 
-Isang 3D na bomb-arena game sa browser. May dalawang mode: **1 vs 1**, at **1 vs 3** na may apat na manlalaro sa mas malaking arena. Sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, tatlong lugar na random na pinaglalaruan at may kani-kaniyang special, at leaderboard na nakikita ng lahat. Kapag walang mahanap na kalaban, puwedeng bot ang pumalit.
+Isang 3D na bomb-arena game sa browser. May dalawang mode: **1 vs 1**, at **1 vs 3** na may apat na manlalaro sa mas malaking arena. Kita ang arena mula sa itaas, at puwede ring lumipat sa first person, sa mata ng sarili mong animal. Sariling buong screen ang gamit ng bawat isa. May sampung character na may kani-kaniyang ability, tatlong lugar na random na pinaglalaruan at may kani-kaniyang special, at leaderboard na nakikita ng lahat. Kapag walang mahanap na kalaban, puwedeng bot ang pumalit.
 
-![Isang match habang sumasabog ang mga bomba](docs/screenshot.jpg)
+![Ang arena mula sa itaas, sa gitna ng isang match](docs/screenshot.jpg)
 
 1. [Laruin sa sarili mong computer](#laruin-sa-sarili-mong-computer)
 2. [Mga character at ability](#mga-character-at-ability)
@@ -48,7 +48,7 @@ Habang tumatakbo ang laro, hanapin sa terminal ang linyang may `Network`, halimb
 
 ![Pagpili ng character, na may sampung pagpipilian](docs/characters.jpg)
 
-I-click ang mukha sa tabi ng pangalan mo para pumili ng character. Puwede ka ring magpalit sa lobby. Pare-pareho ang bilis at lives ng lahat. Ability lang ang pinagkaiba nila.
+I-click ang mukha sa tabi ng pangalan mo para pumili ng character. Puwede ka ring pumili sa lobby. **Isang beses lang puwedeng pumili sa bawat account**, kaya tatanungin ka muna bago ito maging permanente. Pare-pareho ang bilis at lives ng lahat. Ability lang ang pinagkaiba nila.
 
 | Character | Ability | Ano ang nagagawa | Cooldown |
 | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ I-click ang mukha sa tabi ng pangalan mo para pumili ng character. Puwede ka rin
 
 ### Itsura kapag lumalakas
 
-![Tatlong itsura ng tiger, at ang berde at asul na apoy](docs/strength.jpg)
+![Tatlong itsura ng tiger, at ang apat na uri ng bomba](docs/strength.jpg)
 
 | Kailan | Ano ang makikita |
 | --- | --- |
@@ -87,6 +87,31 @@ Pampalakas ang dagdag na bomba, apoy at bilis. Lila pa rin ang Starburst. Itsura
 | Keyboard, kaliwang set | W, A, S, D | Space | E |
 | Keyboard, kanang set | Arrow keys | Enter | / o 0 sa numpad |
 | Phone o tablet | I-drag ang daliri kahit saan sa kaliwang bahagi ng screen | I-tap ang bomba sa kanan | I-tap ang button sa tabi ng bomba |
+
+### Paano basahin ang arena
+
+- Ikaw ang may gintong **YOU** at arrow sa ibabaw. Pangalan at kulay naman ang nasa ibabaw ng iba.
+- Kulay kahel ang mga tile na aabutin ng apoy ng bawat bomba. Namumula at kumikislap ang mga ito bago sumabog, kaya umalis agad.
+- Kahoy na kahon ang nababasag. Bato (o batong may niyebe) ang hindi.
+- May lumulutang na salita kapag may nakuha kang power-up, para alam mo kung ano ang ibinigay nito.
+
+### Dalawang tanaw
+
+Pindutin ang **V** o ang button na mata sa itaas para lumipat ng tanaw habang naglalaro. Nasa **Settings** din ito, sa **View**.
+
+| Tanaw | Paano gumalaw |
+| --- | --- |
+| **First person** (opsyonal) | Pasulong ang W, Up o pagtulak ng stick pataas. Lumiliko ang kaliwa at kanan, at umaatras ang S o Down nang hindi tumatalikod. |
+| **From above** (ito ang nakatakda) | Kita ang buong arena, at ang pinindot mong direksiyon mismo ang pupuntahan mo sa mapa. |
+
+![Ang parehong laro sa first person, may mini-map sa kaliwang itaas](docs/first-person.jpg)
+
+Mga tip sa first person:
+
+- Panatilihing nakapindot ang pasulong, at i-tap ang kaliwa o kanan bago ang kanto. Kusang liliko ang animal mo pagdating sa daan.
+- Pagkalagay ng bomba, umatras, saka i-tap ang kaliwa o kanan para lumiko sa kanto.
+- I-drag ang mouse o daliri sa arena para tumingin sa paligid.
+- Nasa mini-map ang mga bomba, power-up, kalaban, at pulang tile na aabutin ng apoy.
 
 Hindi kailangang eksakto ang pagliko. Kahit maaga o huli nang kaunti ang pindot, liliko pa rin ang player sa pinakamalapit na daan.
 
@@ -167,6 +192,8 @@ Binibilang na online ang lahat ng nakabukas ang laro, kahit nasa menu o nasa iba
 
 Sa unang bukas ng laro, may mungkahing pangalan na agad, gaya ng `james2027`. I-click ang dice sa tabi ng pangalan para sa ibang mungkahi, o mag-type ng sarili mong pangalan.
 
+**Permanente ang pangalan at ang character.** Tatanungin ka muna ng laro, at kapag kinumpirma mo, hindi na ito mapapalitan. Kung gusto mo ng ibang pangalan o character, i-click ang button na may dalawang tao sa tabi ng pangalan (**Accounts**) para gumawa ng bagong account. Hanggang **tatlong account** ang puwede sa isang browser, at doon ka rin magpapalit-palit sa mga ito.
+
 Walang sign-up at walang password. Naka-save sa mismong browser ang pangalan mo, ang character mo at ang lahat ng nalaro mo.
 
 Magkahiwalay ang leaderboard ng **2 players** at **4 players**. May dalawang listahan ang bawat isa:
@@ -188,7 +215,8 @@ Nagsimula sa dati nilang pinakamataas na score ang mga nasa leaderboard na bago 
 Mga dapat tandaan:
 
 - Nakikita ng lahat ang pangalang ilalagay mo, kaya mas mabuting palayaw ang gamitin.
-- Kapag nagpalit ka ng pangalan, tatanungin ka ng laro kung ikaw pa rin iyon o ibang tao na. May sariling account ang bawat isa, at puwedeng magpalitan sa **This browser** > **Play as**.
+- May sariling score ang bawat account. Puwede ring magpalit ng account sa leaderboard, sa **This browser** > **Play as**.
+- Ang page mismo ang nagbabantay sa limit na tatlo at sa permanenteng pangalan, hindi ang server. Makakagawa pa rin ng bagong account ang gumamit ng ibang browser o nagbura ng data nito.
 - Dalawang manlalaro ang dalawang magkatabing window ng iisang browser, kaya magkaiba ang account nila.
 - Bagong account na ang magagamit mo kapag binura mo ang data ng browser o lumipat ka ng device.
 - Sa **1 vs 1**, hindi binibilang ang match kung umalis ang isa sa unang 15 segundo.

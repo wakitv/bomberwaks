@@ -4,7 +4,7 @@ import { soundControls, toggle } from './controls';
 import { Dialog } from './Dialog';
 import { h, show } from './dom';
 
-type ChoiceKey = 'quality' | 'keys';
+type ChoiceKey = 'view' | 'quality' | 'keys';
 type Place = 'menu' | GameMode;
 
 const WARNINGS: Readonly<Record<Place, string>> = {
@@ -46,11 +46,16 @@ export class SettingsDialog extends Dialog {
     this.body.append(
       this.matchNote,
       ...soundControls(store, tryOutSound),
+      this.choice('View (V)', 'view', { above: 'From above', eyes: 'First person' }),
       this.choice('Graphics', 'quality', { auto: 'Auto', low: 'Low', medium: 'Medium', high: 'High' }),
       this.choice('Keys', 'keys', { both: 'Both sets', wasd: 'WASD + Space', arrows: 'Arrows + Enter' }),
       toggle(store, 'Shake the camera in explosions', 'shake'),
     );
     this.element.append(this.foot);
+    // Some of this can be changed without this window.
+    store.watch((settings) => {
+      for (const input of this.body.querySelectorAll<HTMLInputElement>('input[type="radio"]')) input.checked = settings[input.name.replace('setting-', '') as ChoiceKey] === input.value;
+    });
     this.setPlace('menu');
   }
 

@@ -66,12 +66,12 @@ describe('the accounts of a browser', () => {
     expect(first.current.name).toMatch(/^[a-z]+\d{4}$/);
     expect(CHARACTERS).toContain(first.current.character);
     first.rename('Ana');
-    first.setCharacter('panda');
+    first.pickCharacter('panda');
     browser.close(tab);
     expect((await browser.open()).current).toEqual({ ...first.current, name: 'Ana', character: 'panda' });
   });
 
-  it('ask no questions about a name that the game has suggested', async () => {
+  it('may change a name that the game has suggested, but never one of their own', async () => {
     const browser = new Browser();
     const tab = new Memory();
     const accounts = await browser.open(tab);
@@ -79,12 +79,12 @@ describe('the accounts of a browser', () => {
     for (const name of names) expect(cleanName(name)).toBe(name);
     accounts.rename(names[0]!, true);
     accounts.record('duel', finished(0, [names[0]!, 500], ['Ben', 100]), 0);
-    expect(accounts.isEstablished).toBe(false);
-    // Also after a reload. A name of one's own is another matter.
+    // Also after a match and a reload.
     const again = await browser.open(tab);
-    expect(again.isEstablished).toBe(false);
-    again.rename('Ana');
-    expect(again.isEstablished).toBe(true);
+    expect(again.rename('Ana')).toBe(true);
+    expect([again.rename('Anna'), again.rename('james2027', true)]).toEqual([false, false]);
+    expect(again.current).toMatchObject({ name: 'Ana', records: { duel: { matches: 1, score: 500 } } });
+    expect((await browser.open(tab)).rename('Anna')).toBe(false);
   });
 
   it('take over the name from before there were accounts', async () => {
@@ -108,22 +108,58 @@ describe('the accounts of a browser', () => {
     expect((await browser.open(left)).current).toEqual(one.current);
   });
 
-  it('keep their record under a new name, and someone new gets a new one', async () => {
+  it('are three at most, each with a record of its own', async () => {
     const browser = new Browser();
     const accounts = await browser.open();
-    accounts.rename('Ana');
-    expect(accounts.isEstablished).toBe(false);
+    // Whoever has only a suggested name and no match makes room for the first one.
+    expect(accounts.add('Ana')).toBe(true);
+    expect(browser.saved.accounts).toHaveLength(1);
     accounts.record('duel', finished(0, ['Ana', 500], ['Ben', 100]), 0);
-    expect(accounts.isEstablished).toBe(true);
-    accounts.rename('Anna');
-    expect(accounts.current).toMatchObject({ name: 'Anna', records: { duel: { matches: 1, wins: 1, best: 500 } } });
-
     const { id } = accounts.current;
-    accounts.add('Carla');
-    expect(accounts.current).toMatchObject({ name: 'Carla', records: { duel: { matches: 0, best: 0 } } });
-    expect(accounts.find('ANNA')?.id).toBe(id);
+    expect([accounts.add('Carla'), accounts.hasRoom, accounts.add('Dan'), accounts.hasRoom, accounts.add('Eva')]).toEqual([true, true, true, false, false]);
+    expect(accounts.current).toMatchObject({ name: 'Dan', records: { duel: { matches: 0, best: 0 } } });
+    expect(accounts.all.map(({ name }) => name)).toEqual(['Ana', 'Carla', 'Dan']);
+    expect(accounts.find('ANA')?.id).toBe(id);
     accounts.switchTo(id);
-    expect(accounts.current).toMatchObject({ name: 'Anna', records: { duel: { best: 500 } } });
+    expect(accounts.current).toMatchObject({ name: 'Ana', records: { duel: { best: 500 } } });
+  });
+
+  it('pick their character once', async () => {
+    const browser = new Browser();
+    const tab = new Memory();
+    const accounts = await browser.open(tab);
+    expect([accounts.pickCharacter('panda'), accounts.pickCharacter('cat')]).toEqual([true, false]);
+    const again = await browser.open(tab);
+    expect(again.pickCharacter('cat')).toBe(false);
+    expect(again.identity.character).toBe('panda');
+    // Someone new picks their own.
+    again.rename('Ana');
+    again.add('Ben');
+    expect(again.pickCharacter('cat')).toBe(true);
+    again.switchTo(again.find('Ana')!.id);
+    expect(again.identity.character).toBe('panda');
+  });
+
+  it('are not more because of more windows', async () => {
+    const browser = new Browser();
+    const windows = [await browser.open(), await browser.open(), await browser.open(), await browser.open()];
+    expect(new Set(windows.map(({ current }) => current.id)).size).toBe(4);
+    for (const each of windows) each.settle();
+    expect(browser.saved.accounts).toHaveLength(3);
+    // The next one joins one of them.
+    const { id } = (await browser.open()).current;
+    expect(windows.slice(0, 3).map(({ current }) => current.id)).toContain(id);
+    expect(browser.saved.accounts).toHaveLength(3);
+  });
+
+  it('stay if there were more of them before', async () => {
+    const browser = new Browser();
+    browser.device.set('accounts', JSON.stringify({ current: 'c', accounts: [...'abcde'].map((id) => ({ id, name: `Name ${id}`, character: 'cat', matches: 1, best: 10 })) }));
+    const accounts = await browser.open();
+    expect(accounts.current.name).toBe('Name c');
+    accounts.record('duel', finished(0, ['Name c', 5], ['Ben', 1]), 0);
+    expect(browser.saved.accounts).toHaveLength(5);
+    expect(accounts.add('One more')).toBe(false);
   });
 
   it('survive whatever is in the storage', async () => {
@@ -145,7 +181,7 @@ describe('the accounts of a browser', () => {
     }
     const browser = new Browser();
     browser.device.set('accounts', '{"accounts":[{"id":"a","name":"Ana","character":"dodo","matches":-4,"wins":2,"draws":"1","best":1e999}]}');
-    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], isNameSuggested: false, records: { duel: { matches: 2, wins: 2, draws: 0, score: 0, best: 0 }, squad: NOTHING } });
+    expect((await browser.open()).current).toEqual({ id: 'a', name: 'Ana', character: CHARACTERS[0], isNameSuggested: false, isCharacterPicked: false, records: { duel: { matches: 2, wins: 2, draws: 0, score: 0, best: 0 }, squad: NOTHING } });
   });
 
   it('keep what they had before there were squads', async () => {

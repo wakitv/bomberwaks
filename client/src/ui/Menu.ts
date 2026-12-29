@@ -19,10 +19,12 @@ export interface MenuActions {
   createRoom(): void;
   /** Resolves to a message if the room cannot be joined. */
   joinRoom(code: string): Promise<string | null>;
-  /** Someone has typed a name. */
+  /** Someone has typed a name, which only works once. */
   rename(name: string): void;
   /** Someone would like a name from the game. */
   suggestName(): void;
+  /** To another account in this browser, or to a new one. */
+  accounts(): void;
   chooseCharacter(): void;
   leaderboard(): void;
   howToPlay(): void;
@@ -33,11 +35,14 @@ export interface MenuActions {
 class ProfileField {
   readonly element: HTMLElement;
   private readonly input: HTMLInputElement;
-  private readonly face = portraitCanvas();
+  private readonly portrait = portraitCanvas();
   private readonly best = h('span', { class: 'me__best' });
+  private readonly dice: HTMLElement;
+  private readonly choose = h('span', { class: 'me__change' }, 'Choose');
+  private readonly face: HTMLButtonElement;
 
   constructor(
-    { rename, suggestName }: Pick<MenuActions, 'rename' | 'suggestName'>,
+    { rename, suggestName, accounts }: Pick<MenuActions, 'rename' | 'suggestName' | 'accounts'>,
     onFace: () => void,
     private readonly paint: PaintPortrait,
   ) {
@@ -51,22 +56,30 @@ class ProfileField {
         if (event.key === 'Enter') this.input.blur();
       },
     });
+    this.face = h('button', { class: 'me__face', type: 'button', title: 'Choose character', attrs: { 'aria-label': 'Choose character' }, onclick: onFace }, this.portrait, this.choose);
+    this.dice = h('button', { class: 'me__button', type: 'button', title: 'Suggest a name', attrs: { 'aria-label': 'Suggest a name' }, onclick: suggestName }, icon('dice'));
     this.element = h(
       'div',
       { class: 'me' },
-      h('button', { class: 'me__face', type: 'button', title: 'Change character', attrs: { 'aria-label': 'Change character' }, onclick: onFace }, this.face, h('span', { class: 'me__change' }, 'Change')),
+      this.face,
       h(
         'div',
         { class: 'me__name' },
         h('label', {}, h('span', { class: 'me__label' }, 'Your name'), this.best, this.input),
-        h('button', { class: 'me__suggest', type: 'button', title: 'Suggest a name', attrs: { 'aria-label': 'Suggest a name' }, onclick: suggestName }, icon('dice')),
+        h('div', { class: 'me__buttons' }, this.dice, h('button', { class: 'me__button', type: 'button', title: 'Accounts', attrs: { 'aria-label': 'Accounts' }, onclick: accounts }, icon('people'))),
       ),
     );
   }
 
-  set({ name, character }: Account, best: number): void {
-    if (document.activeElement !== this.input) this.input.value = name;
-    this.paint(this.face, character, 0);
+  set({ name, character, isNameSuggested, isCharacterPicked }: Account, best: number): void {
+    if (document.activeElement !== this.input || !isNameSuggested) this.input.value = name;
+    // A name that was chosen stays for good.
+    this.input.readOnly = !isNameSuggested;
+    show(this.dice, isNameSuggested);
+    // The same goes for the character.
+    this.face.disabled = isCharacterPicked;
+    show(this.choose, !isCharacterPicked);
+    this.paint(this.portrait, character, 0);
     show(this.best, best > 0);
     setText(this.best, `Best score ${points(best)}`);
   }

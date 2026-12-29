@@ -18,8 +18,10 @@ type Records = Readonly<Record<GameMode, Readonly<Totals>>>;
 /** A person who plays in this browser. */
 export interface Account extends Profile {
   readonly records: Records;
-  /** The game came up with the name, and this player has not chosen another one yet. */
+  /** The game came up with the name, and this player has not chosen one yet. A name of their own stays for good. */
   readonly isNameSuggested: boolean;
+  /** Whether they have picked their character, which also stays for good. Until then, it is one that the game came up with. */
+  readonly isCharacterPicked: boolean;
   /**
    * Known to this browser and to the server only. Whoever has it can add matches to
    * this player's line on the shared leaderboard, so it is never shown to anyone.
@@ -57,7 +59,9 @@ interface Saved {
   counted: { match: string; isBest: boolean }[];
 }
 
-const MAX_ACCOUNTS = 100;
+/** So many people can have an account in one browser. Those who had more before this rule keep them. */
+export const MAX_ACCOUNTS = 3;
+const MAX_READ = 100;
 const MAX_RIVALS = 40;
 const MAX_COUNTED = 20;
 
@@ -100,13 +104,13 @@ function parseAccount(value: Record<string, unknown>): Account | null {
   if (!player || typeof value.id !== 'string' || !value.id) return null;
   // Suggested names used to look like this.
   const isNameSuggested = value.isNameSuggested === true || /^Player \d{3}$/.test(player.name);
-  return { id: value.id, ...player, isNameSuggested };
+  return { id: value.id, ...player, isNameSuggested, isCharacterPicked: value.isCharacterPicked === true };
 }
 
 function parseSaved(text: string | null): Saved {
   const saved = record(parseJson(text));
   const accounts = new Map<string, Account>();
-  for (const value of list(saved.accounts).slice(-MAX_ACCOUNTS)) {
+  for (const value of list(saved.accounts).slice(-MAX_READ)) {
     const account = parseAccount(value);
     if (account) accounts.set(account.id, account);
   }
@@ -208,6 +212,11 @@ export class Accounts {
       store.use(account);
       return store;
     }
+    if (choices.length >= MAX_ACCOUNTS) {
+      // Every account plays in another window already. This one joins the latest.
+      store.use(choices[0]!);
+      return store;
+    }
     const isFirst = choices.length === 0;
     // Before there were accounts, the game only remembered a name.
     const oldName = isFirst ? cleanName(device.get('name')) : '';
@@ -237,9 +246,19 @@ export class Accounts {
     this.announce();
   }
 
-  /** Whether a new name could mean a new person, because there is a record under the old one. */
-  get isEstablished(): boolean {
-    return matchesIn(this.current.records) > 0 && !this.current.isNameSuggested;
+  /** Everyone with an account in this browser, and whoever plays in this tab. */
+  get all(): readonly Account[] {
+    const { accounts } = this.load();
+    return accounts.some(({ id }) => id === this.current.id) ? accounts : [...accounts, this.current];
+  }
+
+  /** Whether someone new can have an account here. Whoever has not even chosen a name yet makes room. */
+  get hasRoom(): boolean {
+    return this.isUnused || this.all.length < MAX_ACCOUNTS;
+  }
+
+  private get isUnused(): boolean {
+    return this.current.isNameSuggested && matchesIn(this.current.records) === 0;
   }
 
   find(name: string): Account | null {
@@ -247,15 +266,20 @@ export class Accounts {
     return [this.current as Account | undefined, ...this.load().accounts].find((account) => account && sameName(account.name, name)) ?? null;
   }
 
-  /** Same person, other name. The record stays. */
-  rename(name: string, isNameSuggested = false): void {
+  /** Gives a name to whoever only has a suggested one. A name that was chosen stays for good. Returns whether it worked. */
+  rename(name: string, isNameSuggested = false): boolean {
+    if (!this.current.isNameSuggested) return false;
     this.current = { ...this.current, name, isNameSuggested };
     this.keep({ asCurrent: true });
+    return true;
   }
 
-  setCharacter(character: CharacterId): void {
-    this.current = { ...this.current, character };
+  /** Picks a character. That works once for every account. Returns whether it did. */
+  pickCharacter(character: CharacterId): boolean {
+    if (this.current.isCharacterPicked) return false;
+    this.current = { ...this.current, character, isCharacterPicked: true };
     this.keep({});
+    return true;
   }
 
   /** A name that nobody in this browser has. */
@@ -263,11 +287,14 @@ export class Accounts {
     return suggestName((name) => this.find(name) !== null, this.random);
   }
 
-  /** Someone new sits down in front of this browser. */
-  add(name: string): void {
+  /** Someone new sits down in front of this browser. Returns false if there is no room for them. */
+  add(name: string): boolean {
+    if (this.isUnused) return this.rename(name);
+    if (!this.hasRoom) return false;
     this.current = this.create(name, false);
     void this.seat(this.current.id, true);
     this.keep({ asCurrent: true });
+    return true;
   }
 
   switchTo(id: string): void {
@@ -337,7 +364,7 @@ export class Accounts {
 
   private create(name: string, isNameSuggested: boolean): Account {
     const pick = <T>(from: readonly T[]): T => from[Math.floor(this.random() * from.length)]!;
-    return { id: newId(), name, character: pick(CHARACTERS), records: nothing(), isNameSuggested };
+    return { id: newId(), name, character: pick(CHARACTERS), records: nothing(), isNameSuggested, isCharacterPicked: false };
   }
 
   /** Remembers in this tab who is playing. */
@@ -355,7 +382,9 @@ export class Accounts {
     const { current } = this;
     const index = saved.accounts.findIndex(({ id }) => id === current.id);
     if (index >= 0) saved.accounts[index] = current;
-    else saved.accounts.push(current);
+    else if (saved.accounts.length < MAX_ACCOUNTS) saved.accounts.push(current);
+    // One window too many. Its player only exists there.
+    else asCurrent = false;
     if (asCurrent) saved.current = current.id;
     this.device.set('accounts', JSON.stringify(saved));
     this.use(current);

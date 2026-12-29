@@ -137,7 +137,7 @@ Each place has a special (`SPECIALS`). `MapGenerator.ts` turns it into two parts
 
 `client/src/game/might.ts` decides what a strong bomb and a strong player look like: `fireKind` from the reach of a bomb, `armorOf` from the lasting power-ups of a player. The rules and the server know nothing about it, so armor protects nobody and none of it changes the balance.
 
-`FIRE` in `palette.ts` has the colours of each kind of fire. A blast does not say how far it could have reached, so `MatchView` asks the bomb it came from. `characters/armor.ts` builds the plates and the shield, and hangs each of them on the arm, leg or chest it belongs to. `FITS` has the measurements of each character. A new character needs a line there.
+`FIRE` in `palette.ts` has the colours of each kind of fire. A blast does not say how far it could have reached, so `MatchView` asks the bomb it came from. `characters/armor.ts` models the plates and the shield around the body, and hangs each of them on the arm, leg or chest it belongs to. `FITS` has the measurements of each character. A new character needs a line there.
 
 ## Counting visitors
 
@@ -145,13 +145,35 @@ When Vercel builds the page, `visitorCount` in `client/vite.config.ts` adds the 
 
 ## Drawing
 
-One WebGL renderer draws the scene with one camera (`camera/FollowCamera.ts`). If the page has room, the camera shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. Arrows at the edge then point to opponents outside the picture (`Hud.pointAt`). Whoever is out watches the closest player who is still in (`App.whomToWatch`).
+One WebGL renderer draws the scene with one camera (`camera/MatchCamera.ts`). It has three kinds of shots, and glides from one to the next: `above` (the default), `eyes` (first person, for whoever chooses it), and `behind` for the moment in which the match is decided. `App.wantedShot` says which one belongs to the moment. In first person it flies from `above` into the `eyes` during the countdown.
+
+In first person, the camera is a little higher than the blocks and most of a tile behind the middle of the player, so that the openings on both sides are in the picture. Characters that the camera would be inside of are hidden. `controls/Steering.ts` turns the keys into directions on the map before they become a command, so the server knows nothing about the view, and both views play by the same rules. Left and right keep the meaning they had when they were pressed. The view turns once the player really faces the new way (`Steering.follow`), and until the corner the old direction goes along as `alt`. A short press is remembered for 450 ms. `ui/Minimap.ts` draws the arena from what the page knows about the match.
+
+The shot from `above` is `camera/FollowCamera.ts`. If the page has room, it shows the whole arena. On a phone the tiles would get too small, so it comes closer and follows the player. Arrows at the edge then point to opponents outside the picture (`Hud.pointAt`). Whoever is out watches the closest player who is still in (`App.whomToWatch`).
+
+Everything that stands still is painted by `surface()` in `surfaces.ts`. It returns a material in two versions. The cheap one is for low graphics. The rich one reflects the sky, and has close-up detail: grain, cracks and blades of grass that tilt the light. That detail comes from small repeating pictures, which `assets/relief.ts` works out when they are first needed, and it is laid on in the shader by world position, so no model needs coordinates for it. `Stage.dress()` puts the right version on everything, and has to be called after something new was added to the scene. `Occlusion.ts` draws the soft shade next to walls and crates as one picture on the floor, and draws it again when a crate breaks.
+
+`Fire.ts` draws flames as soft puffs that cool from white to red and end as soot. They are see-through, so their draw order matters: smoke, then fire, then sparks and glow. Colours of these shaders are not tone mapped.
+
+`Threats.ts` marks the floor: orange where the fire of a bomb will reach, red in the last second, and bright where it burns. `MatchClient.threats` works the tiles out with the rules that the server uses, from bombs that everyone can see anyway. So the marks tell nobody a secret, and bots do not use them.
+
+### How the characters are made
+
+`sculpt.ts` turns clay into a mesh. A `Clay` is a list of round lumps that melt into each other or are pressed in, and marks of paint. Every point also gets a `coat`: the length of its hair, or bare skin, wet, cloth or metal. `characters/anatomy.ts` has trunks, arms, legs and clothes for all animals, and each file next to it adds a head and what is special.
+
+`pelt.ts` draws whatever the `coat` says with a single material. Hair is the same skin drawn again in up to 16 layers, each a little further out, with fewer layers the smaller it is on the screen. There is none with low graphics.
+
+Modelling one character takes about 0.1 seconds, so `rig.ts` keeps every finished part. `workAhead` and `isReady` in `characters/index.ts` make parts bit by bit before they are needed: faces in the menu, the next guest, and armor during the countdown. `App.frame` draws nothing new until everyone in the scene is there.
+
+The graphics card also needs time to learn a new kind of surface. `Stage.isWarm` has it do that in the background and says when it is done. Avoid anything that changes the number of lights or the kind of material during a match, because then all of it starts again. That is why the flash of an explosion stays when `AutoQuality` goes from high to medium. Frames in which something is still being prepared do not count for `AutoQuality`.
+
+Whoever is out burns away (`addBurning`), while `Departure.ts` lets a see-through copy of the model float up in a pillar of light. It takes 2.2 seconds, a little less than the last look at the arena before the result (`LAST_LOOK_MS`).
 
 Crates, walls and particles share geometry and materials. When frames take too long, `AutoQuality.ts` lowers the detail, and undoes it if that did not help. Below 28 frames a second it never undoes it. With medium graphics, where phones begin, shadows are drawn in every second frame.
 
 ## Accounts and the leaderboard
 
-There is no sign-in. The page creates an account by itself and keeps it in the storage of the browser, together with everything that was played there (`accounts.ts`). Its ID is 144 random bits, and it works like a password: whoever has it can add matches to that player's line. The page sends it to the server only. The server turns it into a hash and never shows it to anyone.
+There is no sign-in. The page creates an account by itself and keeps it in the storage of the browser, together with everything that was played there (`accounts.ts`). The first name is a suggestion, and so is the first character. Each can be chosen once and stays for good (`isNameSuggested`, `isCharacterPicked`), after a question (`ui/KeepDialog.ts`). A browser holds three accounts (`MAX_ACCOUNTS`). Those who had more before this rule keep them. These are rules of the page: the server knows accounts only by their ID, and takes the name that comes with it. An ID is 144 random bits, and it works like a password: whoever has it can add matches to that player's line. The page sends it to the server only. The server turns it into a hash and never shows it to anyone.
 
 There are two lists for each mode:
 

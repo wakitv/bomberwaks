@@ -2,14 +2,15 @@ import {
   AdditiveBlending,
   CatmullRomCurve3,
   Color,
+  ConeGeometry,
   CylinderGeometry,
   Group,
-  IcosahedronGeometry,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
-  OctahedronGeometry,
+  Quaternion,
   RingGeometry,
+  SphereGeometry,
   Sprite,
   SpriteMaterial,
   TorusGeometry,
@@ -19,10 +20,11 @@ import {
   type Texture,
 } from 'three';
 import type { GridPos, PlayerSlot } from '@bomberwaks/shared';
-import { block, merge, place, solid } from './kit';
+import { merge, solid } from './kit';
 import type { FireKind } from './might';
 import { Shape, type Effects } from './Particles';
 import { FIRE, TEAM, WORLD, tileX, tileZ } from './palette';
+import { addGrain } from './surfaces';
 
 const FUSE = new CatmullRomCurve3([
   new Vector3(0, 0.42, 0),
@@ -31,45 +33,81 @@ const FUSE = new CatmullRomCurve3([
   new Vector3(0.24, 0.55, 0.05),
 ]);
 
+/** Cast iron. Heat shows first where it is thinnest, in the cracks. */
+function iron(): MeshStandardMaterial {
+  const material = new MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.62 });
+  addGrain(material, { relief: 'stone', scale: 0.9, bump: 0.55, contrast: 0.3, dirt: 0.5 }, true);
+  const { onBeforeCompile } = material;
+  material.onBeforeCompile = (shader, renderer) => {
+    onBeforeCompile.call(material, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      /* glsl */ `#include <emissivemap_fragment>
+      {
+        vec3 most = abs(vSide);
+        vec2 spot = most.x > most.y && most.x > most.z ? vSpot.zy : most.y > most.z ? vSpot.xz : vSpot.xy;
+        vec4 a = texture2D(uRelief, spot * uGrain.x);
+        totalEmissiveRadiance *= 0.25 + 3.5 * (1.0 - a.a) + 1.2 * smoothstep(0.5, 0.25, a.b);
+      }`,
+    );
+  };
+  material.customProgramCacheKey = () => 'iron';
+  return material;
+}
+
+/** Two strands wound around each other. */
+function rope(): BufferGeometry[] {
+  return [0, Math.PI].map((start) => {
+    const strand = new CatmullRomCurve3(
+      Array.from({ length: 26 }, (_, i) => {
+        const at = FUSE.getPoint(i / 25);
+        const turn = start + i * 1.15;
+        return at.add(new Vector3(Math.cos(turn) * 0.013, Math.sin(turn) * 0.006, Math.sin(turn) * 0.013));
+      }),
+    );
+    return solid(new TubeGeometry(strand, 40, 0.0165, 6), start ? 0xb99a6a : 0xd8bf8e);
+  });
+}
+
 /** Shapes and materials shared by all bombs. */
 export class BombFactory {
   readonly glow: Texture;
   readonly shell: Record<FireKind, BufferGeometry>;
-  readonly lamps: Record<'pot' | 'star', BufferGeometry>;
+  readonly band: Record<'ball' | 'mine', BufferGeometry>;
   readonly cord: BufferGeometry;
-  readonly shellMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.45 });
-  readonly cordMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  readonly cordMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
 
   constructor(glow: Texture) {
     this.glow = glow;
     const { brass } = WORLD;
-
-    // A riveted pot with a brass belt. The four lamps glow in the owner's colour.
-    const lampSpots = [0, 1, 2, 3].map((i) => (i / 4) * Math.PI * 2 + Math.PI / 4);
-    const pot = (kind: FireKind): BufferGeometry =>
-      merge([
-        solid(new IcosahedronGeometry(0.34, 3), FIRE[kind].shell),
-        solid(new TorusGeometry(0.335, 0.05, 6, 24), brass, { rotate: [Math.PI / 2, 0, 0] }),
-        solid(new CylinderGeometry(0.13, 0.17, 0.12, 12), brass, { at: [0, 0.345, 0] }),
-        ...lampSpots.map((a) => solid(new CylinderGeometry(0.1, 0.1, 0.06, 10), brass, { at: [Math.cos(a) * 0.335, 0, Math.sin(a) * 0.335], rotate: [Math.PI / 2, 0, -a + Math.PI / 2] })),
-      ]);
-    this.shell = {
-      plain: pot('plain'),
-      green: pot('green'),
-      blue: pot('blue'),
-      // The Starburst: a spiked star instead of a pot, so nobody mistakes it.
-      special: merge([
-        solid(new OctahedronGeometry(0.42, 0), FIRE.special.shell),
-        solid(new OctahedronGeometry(0.36, 0), 0xe7a93a, { rotate: [0, Math.PI / 4, 0] }),
-        ...lampSpots.map((a) => place(block({ size: [0.24, 0.24, 0.24], color: 0x8b52f0, bevel: 0.03 }), { rotate: [Math.PI / 4, a, Math.PI / 4] })),
-        solid(new CylinderGeometry(0.09, 0.13, 0.12, 10), brass, { at: [0, 0.37, 0] }),
-      ]),
-    };
-    const lamp = (radius: number, size: number) =>
-      merge(lampSpots.map((a) => solid(new CylinderGeometry(size, size, 0.075, 10), 0xffffff, { at: [Math.cos(a) * radius, 0, Math.sin(a) * radius], rotate: [Math.PI / 2, 0, -a + Math.PI / 2] })));
-    this.lamps = { pot: lamp(0.342, 0.068), star: lamp(0.3, 0.06) };
-    this.cord = merge([solid(new TubeGeometry(FUSE, 10, 0.022, 5), WORLD.cream)]);
+    const neck = [
+      solid(new CylinderGeometry(0.105, 0.135, 0.075, 24), 0x34343c, { at: [0, 0.335, 0] }),
+      solid(new TorusGeometry(0.1, 0.022, 8, 24), brass, { at: [0, 0.374, 0], rotate: [Math.PI / 2, 0, 0] }),
+      solid(new CylinderGeometry(0.036, 0.05, 0.07, 14), brass, { at: [0, 0.395, 0] }),
+    ];
+    // A heavy ball from a mould: there is a seam where its two halves meet.
+    const ball = (kind: FireKind): BufferGeometry =>
+      merge([solid(new SphereGeometry(0.34, 40, 28), FIRE[kind].shell), solid(new TorusGeometry(0.339, 0.009, 6, 48), FIRE[kind].shell, { rotate: [0, 0.6, 0] }), ...neck.map((part) => part.clone())]);
+    // The Starburst: a mine with horns instead of a smooth ball, so nobody mistakes it.
+    const horns: BufferGeometry[] = [];
+    for (let i = 0; i < 14; i++) {
+      const y = 1 - ((i + 0.5) / 14) * 2;
+      const angle = i * 2.39996;
+      const out = new Vector3(Math.cos(angle) * Math.sqrt(1 - y * y), y, Math.sin(angle) * Math.sqrt(1 - y * y));
+      if (y > 0.8) continue;
+      const turn = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), out);
+      for (const [shape, color, far] of [[new CylinderGeometry(0.05, 0.066, 0.05, 12), 0x4a3a5e, 0.3], [new ConeGeometry(0.04, 0.12, 12), 0xc9a4ff, 0.38]] as const) {
+        horns.push(solid(shape.applyQuaternion(turn).translate(out.x * far, out.y * far, out.z * far), color));
+      }
+    }
+    this.shell = { plain: ball('plain'), green: ball('green'), blue: ball('blue'), special: merge([solid(new SphereGeometry(0.29, 36, 24), FIRE.special.shell), ...horns, ...neck.map((part) => part.clone())]) };
+    // A painted band says whose it is. It glows with each beat of the countdown.
+    const band = (radius: number): BufferGeometry => merge([solid(new CylinderGeometry(radius, radius, 0.075, 48, 1, true), 0xffffff)]);
+    this.band = { ball: band(0.3445), mine: band(0.297) };
+    this.cord = merge(rope());
   }
+
+  shellMaterial = iron;
 }
 
 const RING_SEGMENTS = 48;
@@ -82,7 +120,7 @@ const FLIGHT_SECONDS = 0.45;
 export class BombView {
   readonly group = new Group();
   private readonly body = new Group();
-  private readonly lamps: MeshBasicMaterial;
+  private readonly paint: MeshBasicMaterial;
   private readonly skin: MeshStandardMaterial;
   private readonly spark: Sprite;
   private readonly ring: Mesh<RingGeometry, MeshBasicMaterial>;
@@ -108,13 +146,13 @@ export class BombView {
   ) {
     const special = kind === 'special';
     this.team.setHex(special ? 0xf2b4ff : TEAM[owner].bright);
-    this.skin = factory.shellMaterial.clone();
+    this.skin = factory.shellMaterial();
     this.skin.emissive.setHex(FIRE[kind].alarm);
-    this.lamps = new MeshBasicMaterial({ color: this.team });
+    this.paint = new MeshBasicMaterial({ color: this.team });
     const shell = new Mesh(factory.shell[kind], this.skin);
     shell.castShadow = true;
     const cord = new Mesh(factory.cord, factory.cordMaterial);
-    this.body.add(shell, new Mesh(factory.lamps[special ? 'star' : 'pot'], this.lamps), cord);
+    this.body.add(shell, new Mesh(factory.band[special ? 'mine' : 'ball'], this.paint), cord);
     this.body.position.y = 0.37;
     this.body.rotation.y = ((col * 7 + row * 3) % 8) * 0.4;
 
@@ -174,8 +212,8 @@ export class BombView {
     this.halo.position.copy(this.body.position);
 
     const alarm = Math.pow(pulse, 3) * (0.15 + burned * 0.85);
-    this.skin.emissiveIntensity = alarm * 0.95;
-    this.lamps.color.copy(this.team).lerp(this.hot, alarm).multiplyScalar(0.75 + pulse * 0.6);
+    this.skin.emissiveIntensity = alarm * 0.75 + burned * burned * 0.5;
+    this.paint.color.copy(this.team).lerp(this.hot, alarm).multiplyScalar(0.55 + pulse * 0.7);
     this.halo.material.opacity = 0.22 + pulse * 0.4;
     this.ring.geometry.setDrawRange(0, Math.ceil((1 - burned) * RING_SEGMENTS) * 6);
     this.ring.material.color.setHex(TEAM[this.owner].main).lerp(this.hot, alarm * 0.6);
@@ -220,7 +258,7 @@ export class BombView {
 
   dispose(): void {
     this.skin.dispose();
-    this.lamps.dispose();
+    this.paint.dispose();
     this.spark.material.dispose();
     this.halo.material.dispose();
     this.ring.geometry.dispose();

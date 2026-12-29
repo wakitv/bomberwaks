@@ -22,7 +22,7 @@ export const CAST: Readonly<Record<CharacterId, Role>> = {
   dog: role('Dog', 'The best friend', 'Dig', 'dig', 'Digs up a power-up.'),
   robot: role('Robot', 'The machine', 'Remote control', 'remote', 'Sets off all of its own bombs.'),
   rhino: role('Rhino', 'The heavyweight', 'Charge', 'charge', `Storms ${abilities.rhino.reach} tiles ahead, through crates and fire.`),
-  cat: role('Cat', 'The masked hero', 'Nine lives', 'dodge', `Nothing can hurt it for ${seconds(abilities.cat.activeMs)}.`),
+  cat: role('Cat', 'The hero', 'Nine lives', 'dodge', `Nothing can hurt it for ${seconds(abilities.cat.activeMs)}.`),
   panda: role('Panda', 'The DJ', 'Slow beat', 'beat', `Slows everyone else down for ${seconds(abilities.panda.activeMs)}, up to ${abilities.panda.reach} tiles away.`),
   gorilla: role('Gorilla', 'The champion', 'Bomb toss', 'toss', `Throws a bomb up to ${abilities.gorilla.reach} tiles ahead, over anything.`),
 };

@@ -9,6 +9,7 @@ import {
   PLACES,
   POSITION_SCALE,
   TICK_MS,
+  blastCells,
   buildArena,
   modeOf,
   parseInput,
@@ -251,6 +252,40 @@ describe('bombs', () => {
     net.controls[0].bomb = true;
     net.run(100);
     expect(net.early[0]).toHaveLength(1);
+  });
+});
+
+describe('the marks on the floor', () => {
+  it('show exactly the tiles that burn, and when', () => {
+    const net = new Network(0, 0);
+    net.run(400);
+    net.controls[0].bomb = true;
+    net.run(400);
+    const [client] = net.clients;
+    const threats = client.threats;
+    const [bomb] = client.shownBombs;
+    expect(new Set(threats.map(({ at }) => at))).toEqual(new Set([bomb!.detonatesAt]));
+    net.run(3500);
+    const blast = net.events[0].find((event) => event.type === 'explosion')!.blasts[0]!;
+    const names = (tiles: readonly { col: number; row: number }[]): string[] => tiles.map(({ col, row }) => `${col} ${row}`).sort();
+    expect(names(threats)).toEqual(names(blastCells(blast)));
+    expect(client.threats).toEqual([]);
+  });
+
+  it('count a bomb in the fire of another one as part of it', () => {
+    const net = new Network(0, 0, { startingBombs: 2 });
+    net.run(400);
+    net.controls[0].bomb = true;
+    net.run(200);
+    net.controls[0].dir = Dir.Up;
+    net.run(400);
+    net.controls[0].bomb = true;
+    net.run(200);
+    const { shownBombs, threats } = net.clients[0];
+    expect(shownBombs).toHaveLength(2);
+    const [first, second] = shownBombs.map(({ detonatesAt }) => detonatesAt);
+    expect(first).not.toBe(second);
+    expect(new Set(threats.map(({ at }) => at))).toEqual(new Set([Math.min(first!, second!)]));
   });
 });
 

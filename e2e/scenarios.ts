@@ -1,6 +1,6 @@
 import { devices } from 'playwright-core';
 import { io } from 'socket.io-client';
-import { DEFAULT_RULES, DIR_DELTA, Dir, PROTOCOL_VERSION, TICK_RATE, seededRandom, slotsOf, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
+import { DEFAULT_RULES, DIR_DELTA, Dir, PROTOCOL_VERSION, TICK_RATE, seededRandom, slotsOf, type GridPos, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
 import { ALONE, FOLDER, GRACE_SECONDS, LINKS, type Environment } from './Environment';
 import { Player, assert, expectedBlast, pause, same } from './Player';
 
@@ -23,6 +23,7 @@ async function enterNames(pair: [Player, Player], names = ['Ana', 'Ben']): Promi
       const field = player.page.locator('.menu .field__input');
       await field.fill(names[i]!);
       await field.blur();
+      await player.page.getByRole('button', { name: `I am ${names[i]}` }).click();
     }),
   );
 }
@@ -144,12 +145,13 @@ export const match: Scenario = async (env, check, players) => {
   });
 
   await check('+', 'Everyone picks a character, and both see it', async () => {
-    await one.click('Change character', '.lobby');
+    await one.click('Choose character', '.lobby');
     await one.pick('Cat');
-    await two.click('Change character', '.lobby');
+    await two.click('Choose character', '.lobby');
     assert((await two.page.locator('.choose .tile').count()) === 10, 'There are not ten characters');
     await two.pick('Gorilla');
     for (const player of both) {
+      assert(!(await player.page.locator('.lobby').getByRole('button', { name: 'Choose character' }).isVisible()), 'A character can be picked again');
       await player.reads('.seat--0 .seat__cast', 'Cat: Nine lives');
       await player.reads('.seat--1 .seat__cast', 'Gorilla: Bomb toss');
     }
@@ -378,7 +380,8 @@ export const match: Scenario = async (env, check, players) => {
     const names = await Promise.all(both.map(async (player) => {
       const name = player.page.locator('.count--word').filter({ hasText: /^(Lantern Island|Sunny Beach|Frosty Peak)$/ });
       await name.waitFor({ timeout: 5000 });
-      return [await name.textContent(), await player.page.locator('.hud__note').textContent()];
+      await player.reads('.hud__note', /^Catch the others in the fire/);
+      return name.textContent();
     }));
     for (const player of both) {
       await player.until('a new match', () => player.match!.matchId !== matchId && player.room?.phase === 'playing', 12_000);
@@ -394,8 +397,9 @@ export const match: Scenario = async (env, check, players) => {
     assert(equal([ground, tunnels], [two.match!.map.ground, two.match!.map.tunnels]), 'The special of the place is not the same on both screens');
     const has = { lanterns: tunnels.rows.length + tunnels.cols.length > 0, beach: ground.includes(2), snow: ground.includes(1) }[place];
     const says = { lanterns: 'Tunnel', beach: 'Water', snow: 'Ice' }[place];
-    assert(has && names[0]![1]!.startsWith(says), `There is nothing special at "${place}", or it says "${names[0]![1]}"`);
-    return `from "${map.place}" to ${names[0]![0]}: ${names[0]![1]}`;
+    assert(has, `There is nothing special at "${place}"`);
+    for (const player of both) await player.reads('.hud__note', new RegExp(`^${says}`));
+    return `from "${map.place}" to ${names[0]}`;
   });
 
   await check('+', 'Abilities work for both, but not before their time', async () => {
@@ -817,6 +821,153 @@ export const unstable: Scenario = async (env, check, players) => {
   });
 };
 
+/* ------------------------------------------------------------- first person */
+
+/** Which way the camera looks: 1 for along the axis, 0 for across. */
+async function sight(player: Player): Promise<{ x: number; z: number; height: number; toPlayer: number }> {
+  const { view, position } = await player.camera();
+  const { cols, rows } = player.match!.map;
+  const { x, y } = player.position();
+  const flat = Math.hypot(view[2]!, view[10]!);
+  return { x: -view[2]! / flat, z: -view[10]! / flat, height: position.y, toPlayer: Math.hypot(position.x - (x - (cols - 1) / 2), position.z - (y - (rows - 1) / 2)) };
+}
+
+export const eyes: Scenario = async (env, check, players) => {
+  const sideways = { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
+  const [one, two] = await Promise.all([env.player('Player 1', { view: 'default' }), env.player('Player 2', { view: 'eyes', ...sideways })]);
+  players.push(one, two);
+  await enterNames([one, two]);
+  await intoMatch([one, two], ['Tiger', 'Panda']);
+  const { keyboard, mouse } = one.page;
+  const looks = async (player: Player, x: number, z: number): Promise<void> => {
+    const seen = await sight(player);
+    assert(Math.abs(seen.x - x) < 0.05 && Math.abs(seen.z - z) < 0.05, `${player.label} looks towards ${seen.x.toFixed(2)}, ${seen.z.toFixed(2)} instead of ${x}, ${z}`);
+  };
+  const hold = async (key: string, done: () => boolean, what: string): Promise<void> => {
+    await keyboard.down(key);
+    await one.until(what, done, 2000).finally(() => keyboard.up(key));
+    await pause(700);
+  };
+
+  await check('+', 'Whoever wants to can see the arena through the eyes of their character', async () => {
+    await seesWholeArena(one);
+    await keyboard.press('v');
+    await pause(1200);
+    for (const player of [one, two]) {
+      const { height, toPlayer } = await sight(player);
+      assert(height > 1.3 && height < 1.7 && toPlayer < 1, `${player.label}'s camera is ${height.toFixed(2)} high, and ${toPlayer.toFixed(2)} from the player`);
+      await player.sees('.minimap', 'the map of the arena');
+      await player.shot('eyes-start');
+    }
+    // Along the open floor, although both of them stand in a corner.
+    const { x, z } = await sight(one);
+    assert((x > 0.99 || z < -0.99) && one.tile().col === 0, `Player 1 looks at a wall: ${x.toFixed(2)}, ${z.toFixed(2)}`);
+  });
+
+  await check('+', 'Forward is where the player looks, and back does not turn them around', async () => {
+    const { col, row } = one.tile();
+    const { x, z } = await sight(one);
+    await hold('KeyW', () => !same(one.tile(), { col, row }), 'its player to walk forward');
+    const now = one.tile();
+    assert(Math.sign(now.col - col) === Math.round(x) && Math.sign(now.row - row) === Math.round(z), `Player 1 walked to column ${now.col}, row ${now.row}`);
+    await looks(one, Math.round(x), Math.round(z));
+    await hold('KeyS', () => same(one.tile(), { col, row }), 'its player to walk back');
+    await looks(one, Math.round(x), Math.round(z));
+    await two.until('it to come back', () => same(two.tile(0), { col, row }), 1000);
+  });
+
+  await check('+', 'Left and right turn, and dragging looks around', async () => {
+    const { x, z } = await sight(one);
+    const [ahead, across] = [Math.round(x), Math.round(z)];
+    for (const [key, turnedX, turnedZ] of [['KeyA', across, -ahead], ['KeyD', ahead, across]] as const) {
+      // Long enough to be noticed, too short to get far.
+      await keyboard.press(key, { delay: 60 });
+      await pause(800);
+      await looks(one, turnedX, turnedZ);
+    }
+    // More than half of a quarter turn to the right.
+    await mouse.move(500, 300);
+    await mouse.down();
+    await mouse.move(700, 300, { steps: 8 });
+    await pause(150);
+    const turning = await sight(one);
+    assert(Math.abs(turning.x) > 0.2 && Math.abs(turning.z) > 0.2, 'Dragging does not look around');
+    await mouse.up();
+    await pause(800);
+    await looks(one, -across, ahead);
+    await keyboard.press('KeyA', { delay: 60 });
+    await pause(800);
+    await looks(one, ahead, across);
+  });
+
+  await check('+', 'On a phone, the stick walks and a finger on the arena looks around', async () => {
+    const { x, z } = await sight(two);
+    const { col, row } = two.tile();
+    await two.thumb(Dir.Up);
+    await two.until('its player to walk forward', () => !same(two.tile(), { col, row }), 2000).finally(() => two.thumb('lift'));
+    const now = two.tile();
+    assert(Math.sign(now.col - col) === Math.round(x) && Math.sign(now.row - row) === Math.round(z), `Player 2 walked to column ${now.col}, row ${now.row}`);
+    const touch = await two.page.context().newCDPSession(two.page);
+    const at = (px: number): { x: number; y: number }[] => [{ x: px, y: 200 }];
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(500) });
+    for (let px = 520; px <= 680; px += 20) await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(px) });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await pause(900);
+    await looks(two, -Math.round(z), Math.round(x));
+  });
+
+  await check('+', 'A hit turns the edge of the picture red, and V shows the arena from above', async () => {
+    await loseLife(one);
+    await one.glimpses('.edge--hurt', 'the red edge');
+    await one.shot('eyes-hurt');
+    await keyboard.press('v');
+    await pause(900);
+    await seesWholeArena(one);
+    assert(!(await one.page.locator('.minimap').isVisible()), 'The small map is still there');
+    // The keys are directions on the map again.
+    const { col, row } = one.tile();
+    const [key, there] = one.isOpen({ col: col + 1, row }) ? (['KeyD', { col: col + 1, row }] as const) : (['KeyW', { col, row: row - 1 }] as const);
+    await hold(key, () => same(one.tile(), there), 'its player to walk on the map');
+    await one.page.locator('.cluster__view').click();
+    await pause(900);
+    assert((await sight(one)).height < 1.7, 'The button does not bring the first person back');
+  });
+
+  await check('+', 'The name of a new power-up appears in large letters', async () => {
+    const wayToOne = (): GridPos[] | null => one.pathTo((tile) => one.match!.powerUps.some((powerUp) => same(powerUp, tile)));
+    await keyboard.press('v');
+    for (let round = 0; round < 12 && !wayToOne(); round++) {
+      // Now and then the script steps past the tile it had in mind. Then it starts over from where it is.
+      await one.breakCrates().catch(() => one.steer(Dir.None));
+    }
+    const way = wayToOne();
+    assert(way, 'No power-up was found in 12 rounds');
+    await one.walk(way.slice(0, -1));
+    await keyboard.press('v');
+    await pause(400);
+    // The last step, as someone sees it who looks where the player faces.
+    const compass = [Dir.Up, Dir.Right, Dir.Down, Dir.Left] as const;
+    const [from, to] = [one.tile(), way.at(-1)!];
+    const step = compass.findIndex((dir) => DIR_DELTA[dir].dx === to.col - from.col && DIR_DELTA[dir].dy === to.row - from.row);
+    const key = ['KeyW', 'KeyD', 'KeyS', 'KeyA'][(step - compass.findIndex((dir) => dir === one.match!.motion[0][2]) + 4) % 4]!;
+    await keyboard.down(key);
+    await one.glimpses('.cry', 'the large letters').finally(() => keyboard.up(key));
+    return one.text('.cry');
+  });
+
+  await check('+', 'When the match is decided, the camera shows both', async () => {
+    while (one.stats.lives > 1) await loseLife(one);
+    await one.placeBomb();
+    await one.until('the end', () => one.result, 6000);
+    await pause(1100);
+    await one.shot('eyes-end');
+    const { height, toPlayer } = await sight(one);
+    assert(height > 2 && toPlayer > 2, 'The camera is still inside the player');
+    await one.sees('.results', 'the result');
+    noProblems(players);
+  });
+};
+
 /* -------------------------------------------------------------- quick match */
 
 export const quick: Scenario = async (env, check, players) => {
@@ -949,7 +1100,7 @@ export const mobile: Scenario = async (env, check, players) => {
 
   await check('20', 'Menu, windows and lobby fit on a phone', async () => {
     await fits(one, 'Menu');
-    for (const name of ['Play online', 'Leaderboard', 'How to play', 'Settings']) {
+    for (const name of ['Play online', 'Leaderboard', 'How to play', 'Settings', 'Accounts']) {
       await one.page.locator('.menu').getByRole('button', { name, exact: true }).tap();
       await one.sees('.dialog[open]', name);
       await pause(200);
@@ -963,6 +1114,11 @@ export const mobile: Scenario = async (env, check, players) => {
     await fits(one, 'Characters');
     await one.shot('mobile-characters');
     await one.page.locator('.choose__done').tap();
+    await one.sees('.dialog[open] .choices', 'the question');
+    await fits(one, 'Question');
+    await one.page.locator('.dialog[open]').getByRole('button', { name: 'Choose Lion' }).tap();
+    await one.sees('.menu', 'the menu');
+    assert(await one.page.locator('.menu .me__face').isDisabled(), 'The character can be changed');
     await one.page.locator('.corner').tap();
     await one.sees('.sound', 'the volume controls');
     await fits(one, 'Sound');
@@ -1146,7 +1302,7 @@ export const bots: Scenario = async (env, check, players) => {
   await check('+', 'The game suggests a name, and another one on request', async () => {
     const names = new Set([await field.inputValue()]);
     for (let i = 0; i < 3; i++) {
-      await page.locator('.menu .me__suggest').click();
+      await page.locator('.menu').getByRole('button', { name: 'Suggest a name' }).click();
       names.add(await field.inputValue());
     }
     for (const name of names) assert(/^[a-z]+\d{4}$/.test(name), `It suggests "${name}"`);
@@ -1155,8 +1311,22 @@ export const bots: Scenario = async (env, check, players) => {
     return `"${[...names].join('", "')}"`;
   });
 
-  await field.fill('Celia');
-  await field.blur();
+  await check('+', 'A name is asked about once, and stays for good', async () => {
+    const before = await field.inputValue();
+    /** The browser tells the page a moment after the click that the question is gone. */
+    const settles = (name: string): Promise<boolean> =>
+      page.waitForFunction((name) => document.querySelector<HTMLInputElement>('.menu .field__input')?.value === name, name, { timeout: 2000 }).then(() => true, () => false);
+    await field.fill('Celi');
+    await field.blur();
+    await page.getByRole('button', { name: 'Not yet' }).click();
+    assert(await settles(before), 'The name is taken although the answer was "Not yet"');
+    await field.fill('Celia');
+    await field.blur();
+    await page.getByRole('button', { name: 'I am Celia' }).click();
+    assert((await settles('Celia')) && !(await field.isEditable()), 'The name can still be changed');
+    assert(!(await page.locator('.menu').getByRole('button', { name: 'Suggest a name' }).isVisible()), 'The game still suggests names');
+  });
+
   // As long as someone else has the game open, there is a reason to wait.
   const passerby = await env.player('Passerby');
   players.push(passerby);
@@ -1278,8 +1448,28 @@ export const bots: Scenario = async (env, check, players) => {
     const name = await second.locator('.menu .field__input').inputValue();
     assert(/^[a-z]+\d{4}$/.test(name), `The second window plays as "${name}"`);
     await second.close();
-    noProblems([player]);
     return `"${before.join('", "')}"`;
+  });
+
+  await check('+', 'Three people can have an account in one browser, and take turns', async () => {
+    const accounts = async (): Promise<void> => {
+      await page.locator('.menu').getByRole('button', { name: 'Accounts' }).click();
+      await player.sees('.dialog[open] .account', 'the accounts');
+    };
+    for (const name of ['Dodong', 'Elsa']) {
+      await accounts();
+      await page.locator('.accounts__new .field__input').fill(name);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((wanted) => document.querySelector<HTMLInputElement>('.menu .field__input')!.value === wanted, name);
+    }
+    await accounts();
+    assert(!(await page.locator('.accounts__new').isVisible()), 'There is room for a fourth account');
+    await player.shot('accounts');
+    assert((await page.locator('.account').count()) === 3, 'There are not three accounts');
+    await page.locator('.account', { hasText: 'Celia' }).click();
+    assert((await field.inputValue()) === 'Celia', 'Celia is not back');
+    assert((await player.board('This browser')).some((line) => line.startsWith('Celia | You |')), "Celia's record is gone");
+    noProblems([player]);
   });
 };
 

@@ -13,7 +13,10 @@ import {
 import { MODES, PLACES, type GridSize, type PlaceId } from '@bomberwaks/shared';
 import { glowTexture } from '../assets/textures';
 import { Backdrop } from './Backdrop';
+import { hair } from './pelt';
 import { LOOKS } from './places';
+import { coarseness } from './sculpt';
+import { dress } from './surfaces';
 
 /** A rectangle on the page, in CSS pixels from the top-left corner. */
 export interface Viewport {
@@ -31,13 +34,27 @@ interface QualitySettings {
   /** Shadows are drawn anew every so many frames. They are about half of the work. */
   shadowEvery: number;
   particles: number;
+  /** Surfaces with real depth, which catch the light of the sky. */
+  isRich: boolean;
 }
 
 const QUALITY: Record<Quality, QualitySettings> = {
-  low: { pixelRatio: 1, shadowSize: 0, shadowEvery: 1, particles: 0.4 },
-  medium: { pixelRatio: 1.5, shadowSize: 1024, shadowEvery: 2, particles: 0.7 },
-  high: { pixelRatio: 2, shadowSize: 2048, shadowEvery: 1, particles: 1 },
+  low: { pixelRatio: 1, shadowSize: 0, shadowEvery: 1, particles: 0.4, isRich: false },
+  medium: { pixelRatio: 1.5, shadowSize: 1024, shadowEvery: 2, particles: 0.7, isRich: true },
+  high: { pixelRatio: 2, shadowSize: 2048, shadowEvery: 1, particles: 1, isRich: true },
 };
+
+export interface Warmth {
+  isDone: boolean;
+}
+
+/** Has everything in a scene prepared for the graphics card in the background. */
+export function warmUp(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera): Warmth {
+  const warmth = { isDone: false };
+  const done = (): void => void (warmth.isDone = true);
+  renderer.compileAsync(scene, camera).then(done, done);
+  return warmth;
+}
 
 /** The renderer, the one shared scene, and its light. */
 export class Stage {
@@ -58,6 +75,8 @@ export class Stage {
   private width = 1;
   private height = 1;
 
+  private warmth: Warmth | null = null;
+
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = ACESFilmicToneMapping;
@@ -76,7 +95,7 @@ export class Stage {
     shadow.camera.far = 36;
     shadow.bias = -0.0006;
     shadow.normalBias = 0.03;
-    shadow.radius = 2.5;
+    shadow.radius = 3.5;
     this.rim.position.set(-8, 5, -12);
     this.scene.fog = this.fog;
     this.scene.add(this.ambient, this.sun, this.rim);
@@ -91,6 +110,7 @@ export class Stage {
   }
 
   setQuality(quality: Quality): void {
+    if (QUALITY[quality].isRich !== QUALITY[this.quality].isRich) this.warmth = null;
     this.quality = quality;
     const { shadowSize } = QUALITY[quality];
     const { shadow } = this.sun;
@@ -101,7 +121,24 @@ export class Stage {
       shadow.map?.dispose();
       shadow.map = null;
     }
+    hair.isDrawn = QUALITY[quality].isRich;
+    coarseness.value = hair.isDrawn ? 1 : 1.3;
+    this.light();
+    this.dress();
     this.applySize(true);
+  }
+
+  /** Call after something with a surface was added to the scene. */
+  dress(): void {
+    dress(this.scene, QUALITY[this.quality].isRich);
+  }
+
+  /** What is rich catches light from the whole sky, so it needs less of the light that comes from everywhere. */
+  private light(): void {
+    const { light } = LOOKS[this.place];
+    const { isRich } = QUALITY[this.quality];
+    this.ambient.intensity = light.ambient * (isRich ? 0.55 : 0.9);
+    this.sun.intensity = light.sunStrength * (isRich ? 1.25 : 1.05);
   }
 
   get backdrop(): Backdrop {
@@ -128,14 +165,17 @@ export class Stage {
     [this.fog.near, this.fog.far] = [fog.near, fog.far];
     this.ambient.color.setHex(light.above);
     this.ambient.groundColor.setHex(light.below);
-    this.ambient.intensity = light.ambient;
     this.sun.color.setHex(light.sun);
-    this.sun.intensity = light.sunStrength;
     this.rim.color.setHex(light.rim);
     this.rim.intensity = light.rimStrength;
     this.renderer.toneMappingExposure = light.exposure;
-    if (!this.places.has(place)) this.places.set(place, this.build(place));
+    if (!this.places.has(place)) {
+      this.places.set(place, this.build(place));
+      this.warmth = null;
+    }
     this.place = place;
+    this.light();
+    this.dress();
     for (const [id, { backdrop }] of this.places) backdrop.group.visible = id === place;
     this.scene.environment = this.places.get(place)!.reflection;
   }
@@ -151,6 +191,20 @@ export class Stage {
     pmrem.dispose();
     this.scene.add(backdrop.group, this.ambient, this.sun, this.rim);
     return { backdrop, reflection };
+  }
+
+  /**
+   * Whether the graphics card knows how to paint everything in the scene. It learns that in the background,
+   * and the page would stop if something were drawn before.
+   */
+  isWarm(camera: PerspectiveCamera): boolean {
+    this.warmth ??= warmUp(this.renderer, this.scene, camera);
+    return this.warmth.isDone;
+  }
+
+  /** Whether something has been drawn yet. */
+  get hasBegun(): boolean {
+    return this.warmth !== null;
   }
 
   /** Call every frame. Does nothing unless the canvas changed size. */

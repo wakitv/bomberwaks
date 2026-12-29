@@ -33,7 +33,7 @@ class Seat {
     readonly slot: PlayerSlot,
     chooseCharacter: () => void,
   ) {
-    this.change = h('button', { class: 'btn btn--gold btn--small seat__change', type: 'button', title: 'Change character', attrs: { 'aria-label': 'Change character' }, onclick: chooseCharacter }, 'Change');
+    this.change = h('button', { class: 'btn btn--gold btn--small seat__change', type: 'button', title: 'Choose character', attrs: { 'aria-label': 'Choose character' }, onclick: chooseCharacter }, 'Choose');
     this.link.append(h('i', { class: 'dot' }), this.connected, this.state);
     this.window.append(this.change, this.stamp, this.empty);
     this.element = h(
@@ -45,7 +45,8 @@ class Seat {
     );
   }
 
-  update(room: RoomView, myId: string | null): void {
+  /** `canChoose` is false for whoever has picked their character already. */
+  update(room: RoomView, myId: string | null, canChoose: boolean): void {
     const member = room.members[this.slot];
     this.element.classList.toggle('seat--empty', !member);
     show(this.empty, !member);
@@ -62,7 +63,7 @@ class Seat {
     if (ready && this.stamp.hidden) replay(this.stamp, 'stamp--hit');
     show(this.stamp, ready);
     // Whoever is ready has made up their mind.
-    show(this.change, isMe && !ready);
+    show(this.change, isMe && !ready && canChoose);
     show(this.role, !!member);
     if (!member || this.role.dataset.shows === member.character) return;
     this.role.dataset.shows = member.character;
@@ -125,10 +126,10 @@ export class Lobby {
     else this.table.replaceChildren(first!, ...others);
   }
 
-  update(room: RoomView, myId: string | null): void {
+  update(room: RoomView, myId: string | null, canChoose: boolean): void {
     this.room = room;
     this.setTable(room);
-    for (const seat of this.seats) seat.update(room, myId);
+    for (const seat of this.seats) seat.update(room, myId, canChoose);
     const me = room.members.find((member) => member?.playerId === myId);
     const others = room.members.filter((member) => member !== null && member.playerId !== myId).map((member) => member!);
     const open = room.members.length - others.length - 1;

@@ -1,15 +1,17 @@
 import {
   AdditiveBlending,
   Color,
-  IcosahedronGeometry,
+  CustomBlending,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   Mesh,
-  MultiplyBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
   PlaneGeometry,
   ShaderMaterial,
   type BufferGeometry,
 } from 'three';
+import { cloudTexture } from '../assets/relief';
 import type { FireKind } from './might';
 import { FIRE } from './palette';
 
@@ -32,18 +34,12 @@ function instanced(source: BufferGeometry, attributes: [string, number][], count
   return geometry;
 }
 
-const NOISE = /* glsl */ `
-  float hash31(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-  float noise3(vec3 x) {
-    vec3 i = floor(x), f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash31(i), hash31(i + vec3(1,0,0)), f.x), mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), f.x), mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), f.x), f.y), f.z);
-  }`;
+/** What is drawn already shows through as far as alpha allows, and light comes on top of it. */
+const GLOWING = { transparent: true, depthWrite: false, blending: CustomBlending, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor } as const;
 
 /**
- * The fireballs. Each is a lumpy sphere that swells, boils, cools from white to
- * dark red, and is eaten away by noise. One draw call for all of them.
+ * Fire. Each puff is a cloud of burning gas that swells, rolls upwards, cools from
+ * white to dark red, and ends as a wisp of soot. One draw call for all of them.
  */
 export class Fire {
   readonly mesh: Mesh;
@@ -53,6 +49,7 @@ export class Fire {
   private readonly start: InstancedBufferAttribute;
   private readonly shape: InstancedBufferAttribute;
   private readonly mark: InstancedBufferAttribute;
+  private readonly heat: InstancedBufferAttribute;
   private next = 0;
   private nextMark = 0;
   private readonly balls: InstancedBufferGeometry;
@@ -62,110 +59,129 @@ export class Fire {
   private time = 0;
 
   constructor() {
-    const ball = instanced(new IcosahedronGeometry(1, 3), [['aStart', 4], ['aShape', 4]], CAPACITY);
+    const ball = instanced(new PlaneGeometry(2, 2), [['aStart', 4], ['aShape', 4]], CAPACITY);
     this.balls = ball;
     this.start = ball.getAttribute('aStart') as InstancedBufferAttribute;
     this.shape = ball.getAttribute('aShape') as InstancedBufferAttribute;
+    // Five colours for each kind, from hot to cold.
+    const uFlames = { value: KINDS.flatMap((kind) => FIRE[kind].flames.map((color) => new Color(color))) };
+    const uClouds = { value: cloudTexture() };
     this.material = new ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        // Five colours for each kind, from hot to cold.
-        uFlames: { value: KINDS.flatMap((kind) => FIRE[kind].flames.map((color) => new Color(color))) },
-      },
+      ...GLOWING,
+      uniforms: { uTime: { value: 0 }, uFlames, uClouds },
       vertexShader: /* glsl */ `
         uniform float uTime;
         attribute vec4 aStart;  // position, birth time
         attribute vec4 aShape;  // radius, life, seed, palette
         varying float vAge;
-        varying float vLump;
+        varying float vSeed;
         varying float vPalette;
-        varying vec3 vNormal2;
-        varying vec3 vView;
-        varying vec3 vSeedPos;
-        ${NOISE}
+        varying float vHeight;
+        varying vec2 vUv;
         void main() {
           float age = (uTime - aStart.w) / aShape.y;
           if (age < 0.0 || age >= 1.0) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             return;
           }
-          vec3 seed = position * 1.7 + aShape.z * 31.0;
-          float lump = noise3(seed + vec3(0.0, -uTime * 2.6, 0.0));
-          float fine = noise3(seed * 2.3 + vec3(0.0, -uTime * 4.0, 0.0));
-          float swell = 1.0 - pow(1.0 - min(age * 4.5, 1.0), 3.0);
-          float size = aShape.x * swell * (1.0 - 0.3 * smoothstep(0.5, 1.0, age));
-          vec3 p = position * size * (0.72 + lump * 0.52 + fine * 0.18);
-          p.y += smoothstep(0.2, 1.0, age) * 0.35 * aShape.x;
-          vec4 view = viewMatrix * vec4(aStart.xyz + p, 1.0);
+          float swell = 1.0 - pow(1.0 - min(age * 5.0, 1.0), 3.0);
+          float size = aShape.x * 1.5 * (0.35 + 0.65 * swell) * (1.0 + 0.22 * age);
+          vec3 center = aStart.xyz;
+          center.y += age * age * 0.7 * aShape.x;
+          float turn = (aShape.z - 0.5) * (6.0 + age * 1.4);
+          vec2 corner = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * position.xy * size;
+          vec4 view = viewMatrix * vec4(center, 1.0);
+          view.xy += corner;
+          // Upwards on the screen is partly upwards in the world.
+          vHeight = center.y + corner.x * viewMatrix[1][0] + corner.y * viewMatrix[1][1];
+          // A little closer than its middle, so that the ground does not cut it in half.
+          view.xyz *= 1.0 - min(0.3, aShape.x * 0.55 / length(view.xyz));
           gl_Position = projectionMatrix * view;
           vAge = age;
-          vLump = lump * 0.7 + fine * 0.3;
+          vSeed = aShape.z;
           vPalette = aShape.w;
-          vNormal2 = normalize((viewMatrix * vec4(normal, 0.0)).xyz);
-          vView = normalize(-view.xyz);
-          vSeedPos = seed;
+          vUv = position.xy;
         }`,
       fragmentShader: /* glsl */ `
         uniform vec3 uFlames[${KINDS.length * 5}];
+        uniform sampler2D uClouds;
         varying float vAge;
-        varying float vLump;
+        varying float vSeed;
         varying float vPalette;
-        varying vec3 vNormal2;
-        varying vec3 vView;
-        varying vec3 vSeedPos;
-        ${NOISE}
+        varying float vHeight;
+        varying vec2 vUv;
         void main() {
-          float detail = noise3(vSeedPos * 2.6 + vec3(0.0, -vAge * 3.0, 0.0));
-          if (detail * 0.55 + vLump * 0.45 < smoothstep(0.42, 1.02, vAge) * 0.95) discard;
-          float facing = max(dot(normalize(vNormal2), normalize(vView)), 0.0);
-          float heat = facing * 0.62 + vLump * 0.5 + detail * 0.16 - vAge * 1.22 + 0.34;
+          float d = length(vUv);
+          if (d > 1.0) discard;
+          vec2 shift = vec2(vSeed * 7.3, vSeed * 3.1);
+          // It rolls: the pattern flows outwards and is bent by another one.
+          vec2 p = vUv * (0.42 - vAge * 0.12);
+          float bend = texture2D(uClouds, p * 0.7 + shift + vAge * 0.12).g;
+          float n = texture2D(uClouds, p + shift.yx + (bend - 0.5) * 0.24 - vec2(0.0, vAge * 0.16)).r;
+          float body = 1.0 - d * d * 0.95 - (1.0 - n) * 0.75;
+          float density = smoothstep(0.02, 0.4, body - max(0.0, vAge - 0.3) * 0.85);
+          float heat = n * 0.85 + (1.0 - d) * 0.75 + 0.12 - vAge * 1.35;
           int first = int(vPalette + 0.5) * 5;
           vec3 hot = uFlames[first], warm = uFlames[first + 1], mid = uFlames[first + 2], cool = uFlames[first + 3], ash = uFlames[first + 4];
-          // Hard-edged bands of colour, softened just enough to avoid jagged lines.
-          float soft = 0.035;
-          vec3 color = mix(ash, cool, smoothstep(0.05 - soft, 0.05 + soft, heat));
-          color = mix(color, mid, smoothstep(0.27 - soft, 0.27 + soft, heat));
-          color = mix(color, warm, smoothstep(0.52 - soft, 0.52 + soft, heat));
-          color = mix(color, hot, smoothstep(0.8 - soft, 0.8 + soft, heat));
-          gl_FragColor = vec4(color, 1.0);
+          vec3 color = mix(ash * 0.7, cool, smoothstep(0.02, 0.22, heat));
+          color = mix(color, mid, smoothstep(0.16, 0.42, heat));
+          color = mix(color, warm, smoothstep(0.4, 0.78, heat));
+          color = mix(color, hot, smoothstep(0.74, 1.15, heat));
+          // Gas that glows lets more light through than soot.
+          float glow = smoothstep(0.1, 0.6, heat);
+          float alpha = density * mix(0.62 * (1.0 - smoothstep(0.7, 1.0, vAge)), 0.9, glow) * smoothstep(0.0, 0.22, vHeight);
+          if (alpha < 0.004) discard;
+          gl_FragColor = vec4(color * (1.0 + glow * 0.25), 1.0);
           #include <colorspace_fragment>
+          gl_FragColor = vec4(gl_FragColor.rgb * alpha, alpha * mix(1.0, 0.82, glow));
         }`,
     });
     this.mesh = new Mesh(ball, this.material);
     this.mesh.frustumCulled = false;
+    // On top of the smoke, below sparks and glow.
+    this.mesh.renderOrder = 11;
 
-    const plane = instanced(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), [['aMark', 4]], DECALS);
+    const plane = instanced(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), [['aMark', 4], ['aHeat', 1]], DECALS);
     this.marks = plane;
     this.mark = plane.getAttribute('aMark') as InstancedBufferAttribute;
+    this.heat = plane.getAttribute('aHeat') as InstancedBufferAttribute;
     this.scorchMaterial = new ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
-      transparent: true,
-      depthWrite: false,
-      blending: MultiplyBlending,
-      premultipliedAlpha: true,
+      ...GLOWING,
+      uniforms: { uTime: { value: 0 }, uFlames, uClouds },
       vertexShader: /* glsl */ `
         uniform float uTime;
         attribute vec4 aMark;  // x, z, birth time, size
+        attribute float aHeat; // palette
         varying vec2 vUv;
-        varying float vFade;
+        varying float vAge;
         varying float vSeed;
+        varying float vPalette;
         void main() {
-          float age = uTime - aMark.z;
-          vFade = 1.0 - smoothstep(1.5, 6.0, age);
-          if (age < 0.0 || vFade <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+          vAge = uTime - aMark.z;
+          if (vAge < 0.0 || vAge >= 6.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           vUv = uv * 2.0 - 1.0;
           vSeed = fract(aMark.z * 3.7 + aMark.x * 1.3 + aMark.y);
+          vPalette = aHeat;
           gl_Position = projectionMatrix * viewMatrix * vec4(position * aMark.w + vec3(aMark.x, 0.016, aMark.y), 1.0);
         }`,
       fragmentShader: /* glsl */ `
+        uniform vec3 uFlames[${KINDS.length * 5}];
+        uniform sampler2D uClouds;
         varying vec2 vUv;
-        varying float vFade;
+        varying float vAge;
         varying float vSeed;
-        ${NOISE}
+        varying float vPalette;
         void main() {
-          float d = length(vUv) + (noise3(vec3(vUv * 2.6, vSeed * 40.0)) - 0.5) * 0.5;
-          float dark = smoothstep(0.95, 0.15, d) * vFade * 0.72;
-          gl_FragColor = vec4(mix(vec3(1.0), vec3(0.2, 0.13, 0.16), dark), 1.0);
+          vec4 n = texture2D(uClouds, vUv * 0.3 + vSeed * 11.0);
+          float d = length(vUv) + (n.r - 0.5) * 0.9;
+          float dark = smoothstep(1.0, 0.1, d) * (1.0 - smoothstep(1.5, 6.0, vAge)) * 0.74;
+          // Embers glow in its cracks for a moment.
+          float crack = smoothstep(0.09, 0.0, abs(n.g - 0.5)) + smoothstep(0.75, 0.95, n.r) * 0.6;
+          float ember = crack * smoothstep(0.85, 0.2, d) * exp(-vAge * 1.9) * smoothstep(0.0, 0.25, vAge);
+          int first = int(vPalette + 0.5) * 5;
+          gl_FragColor = vec4(mix(uFlames[first + 2], uFlames[first + 1], ember), 1.0);
+          #include <colorspace_fragment>
+          gl_FragColor = vec4(gl_FragColor.rgb * ember + vec3(0.1, 0.07, 0.08) * dark, dark);
         }`,
     });
     this.scorch = new Mesh(plane, this.scorchMaterial);
@@ -183,7 +199,9 @@ export class Fire {
     this.start.needsUpdate = this.shape.needsUpdate = true;
   }
 
-  scorchAt(x: number, z: number, size: number): void {
+  scorchAt(x: number, z: number, size: number, kind: FireKind): void {
+    this.heat.setX(this.nextMark, KINDS.indexOf(kind));
+    this.heat.needsUpdate = true;
     this.mark.setXYZW(this.nextMark, x, z, this.time, size);
     this.marks.instanceCount = Math.max(this.marks.instanceCount, this.nextMark + 1);
     this.fadedAt = this.time + 6;

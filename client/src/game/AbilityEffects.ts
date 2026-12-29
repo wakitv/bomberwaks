@@ -1,7 +1,7 @@
 import { CanvasTexture, DoubleSide, Group, Mesh, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace } from 'three';
 import { ARM_DIRS, DIR_DELTA, blastCells, slotsOf, type AbilityRules, type BlastState, type CharacterId, type Dir, type GridPos, type PerPlayer, type PlayerSlot, type PowerUpKind } from '@bomberwaks/shared';
 import type { SoundName } from '../audio/sounds';
-import type { FollowCamera } from '../camera/FollowCamera';
+import type { MatchCamera } from '../camera/MatchCamera';
 import type { Fire } from './Fire';
 import type { MatchFrame } from './MatchView';
 import { Shape, type Effects } from './Particles';
@@ -97,7 +97,7 @@ export class AbilityEffects {
     private readonly fire: Fire,
     private readonly players: PerPlayer<PlayerView>,
     private readonly powerUps: PowerUpFactory,
-    private readonly camera: FollowCamera,
+    private readonly camera: MatchCamera,
     private readonly sound: SoundPlayer,
   ) {
     this.group.add(this.waves.group);
@@ -282,7 +282,7 @@ export class AbilityEffects {
       }
       smoke.emit({ at: { x, y: 0.7, z }, velocity: { x: dx, y: 1.2, z: dy }, drag: 0.8, delay: delay + 0.3, life: 0.8, size: [0.4, 1.1], color: [0x8d6a68, 0x5d5268], opacity: 0.45, shape: Shape.Puff });
       light.emit({ at: { x, y: 0.5, z }, delay, life: 0.4, size: [1.2, 2], color: [0xfff0b0, 0xff5a14], opacity: 0.4 });
-      this.fire.scorchAt(x, z, 1.05);
+      this.fire.scorchAt(x, z, 1.15, 'plain');
     }
     this.sound.play('breath', { pan: panOf(tileX(blast.col)) });
     this.camera.shake(0.22);

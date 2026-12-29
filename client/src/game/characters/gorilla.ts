@@ -1,57 +1,52 @@
-import { IcosahedronGeometry } from 'three';
-import { block, solid } from '../kit';
-import { both, eyes, CREAM, GOLD, type Builder, type CharacterRig } from './rig';
+import { METAL } from '../pelt';
+import { arm, belt, egg, garment, leg, limb, lines, mirrored, sleeve, trousers, trunk, type ArmLook, type LegLook, type TrunkLook } from './anatomy';
+import { eyeballs, GOLD, type Builder, type CharacterRig } from './rig';
 
-const FUR = 0x4d5068;
-const FUR_LIGHT = 0x6a6e8a;
-const SKIN = 0xa58d88;
-const SKIN_DARK = 0x86706e;
+const FUR = 0x26242a;
+const SILVER = 0x6d6c74;
+const SKIN = 0x4a4144;
+const SKIN_DARK = 0x352e31;
 
-/** The champion: long arms, a knitted cap, and a gold belt from the last fight. */
+/** The champion: long arms, a silver back, and a gold belt from the last fight. */
 export function gorilla(b: Builder): CharacterRig {
-  const { main, deep, bright } = b.team;
-  const legs = b.legs(0.125, () => [
-    block({ size: [0.19, 0.18, 0.2], color: deep, at: [0, -0.06, 0], bevel: 0.04 }),
-    block({ size: [0.17, 0.09, 0.18], color: FUR, at: [0, -0.15, 0], bevel: 0.035 }),
-    block({ size: [0.2, 0.09, 0.27], color: SKIN, at: [0, -0.222, 0.035], bevel: 0.038 }),
+  const { main, deep } = b.team;
+  const legLook: LegLook = { color: FUR, foot: SKIN, thick: 1.2, footHair: 0, hair: 1.3, toes: 4 };
+  const armLook: ArmLook = { color: FUR, hand: SKIN, thick: 1.3, reach: 0.075, handHair: 0, hair: 1.7 };
+  const body: TrunkLook = { color: FUR, chest: 1.27, hips: 1.06, neck: 1.3, hair: 1.4 };
+  const legs = b.legs(0.112, () => [...leg(legLook), trousers(legLook, deep, -0.11)]);
+  const torso = b.torso(() => [
+    trunk({ ...body, marks: [{ far: egg([0, 0.2, -0.2], [0.22, 0.2, 0.12]), color: SILVER, soft: 0.05 }, { far: mirrored(egg([0.075, 0.26, 0.19], [0.09, 0.07, 0.07])), color: SKIN, hair: 0, soft: 0.03 }] }),
+    garment(body, main, { from: -0.02, to: 0.2, loose: 0.026 }),
+    // The straps of the singlet.
+    { ...garment(body, main, { from: 0.1, to: 0.36, loose: 0.028 }), cut: (x, y) => Math.max(0.1 - y, y - 0.36, Math.abs(Math.abs(x) - 0.13) - 0.034) },
+    belt(body, 0x2a1a12, 0.045, 0.075, 0.038),
+    { hair: METAL, detail: 0.016, lumps: [{ far: egg([0, 0.05, 0.205], [0.085, 0.062, 0.022]), color: GOLD }, { far: egg([0, 0.05, 0.222], [0.055, 0.038, 0.012]), color: 0xf0c96a, melt: 0.004 }, { far: mirrored(egg([0.135, 0.048, 0.18], [0.032, 0.034, 0.018], [0, 0.5, 0])), color: GOLD, melt: 0.006 }] },
   ]);
-  const torso = b.torso([
-    block({ size: [0.54, 0.27, 0.36], color: FUR, at: [0, 0.225, 0], bevel: 0.09 }),
-    block({ size: [0.46, 0.2, 0.33], color: main, at: [0, 0.1, 0], bevel: 0.05, shade: 0.15 }),
-    // The straps of the singlet, and the chest between them.
-    ...both((side) => [block({ size: [0.09, 0.26, 0.385], color: main, at: [side * 0.13, 0.25, 0], bevel: 0.03 })]),
-    block({ size: [0.17, 0.12, 0.03], color: SKIN, at: [0, 0.27, 0.172], bevel: 0.014 }),
-    block({ size: [0.5, 0.09, 0.37], color: 0x2a2234, at: [0, 0.03, 0], bevel: 0.03 }),
-    block({ size: [0.2, 0.14, 0.04], color: GOLD, at: [0, 0.035, 0.19], bevel: 0.03 }),
-    block({ size: [0.09, 0.07, 0.03], color: 0xffe9a8, at: [0, 0.035, 0.212], bevel: 0.022 }),
-    ...both((side) => [block({ size: [0.07, 0.08, 0.03], color: GOLD, at: [side * 0.165, 0.032, 0.183], bevel: 0.02 })]),
+  const arms = b.arms(torso, [0.29, 0.275, 0], (side) => [arm(side, armLook), sleeve(side, armLook, main, -0.255, -0.205, 0.03)]);
+  const head = b.part(torso, [0, 0.35, 0.03], () => [
+    {
+      hair: 1.2,
+      detail: 0.021,
+      lumps: [
+        { far: egg([0, 0.23, -0.02], [0.195, 0.18, 0.19]), color: FUR },
+        // The crest on top of the skull.
+        { far: egg([0, 0.375, -0.05], [0.1, 0.105, 0.13]), color: FUR, hair: 1.4 },
+        { far: mirrored(egg([0.135, 0.13, 0.0], [0.09, 0.1, 0.11])), color: FUR, hair: 1.8 },
+        // A bare face: a heavy brow over deep eyes, a flat nose, a broad mouth.
+        { far: egg([0, 0.215, 0.09], [0.15, 0.13, 0.1]), color: SKIN, hair: 0 },
+        { far: limb([-0.1, 0.292, 0.158], [0.1, 0.292, 0.158], 0.036), color: SKIN_DARK, hair: 0, melt: 0.03 },
+        { far: egg([0, 0.105, 0.155], [0.125, 0.082, 0.098]), color: SKIN, hair: 0, melt: 0.04 },
+        { far: limb([0, 0.26, 0.17], [0, 0.18, 0.218], 0.032, 0.045), color: SKIN, hair: 0, melt: 0.03 },
+        { far: mirrored(egg([0.038, 0.168, 0.232], [0.037, 0.028, 0.028])), color: SKIN_DARK, hair: 0, melt: 0.015 },
+        { far: mirrored(egg([0.034, 0.162, 0.258], [0.017, 0.013, 0.016])), color: 0x0c0809, isHollow: true, melt: 0.008 },
+        { far: mirrored(egg([0.077, 0.24, 0.212], [0.034, 0.024, 0.05])), color: 0x171214, isHollow: true },
+        { far: mirrored(egg([0.205, 0.24, 0.0], [0.024, 0.042, 0.034])), color: SKIN, hair: 0, melt: 0.02 },
+        { far: mirrored(egg([0.226, 0.24, 0.01], [0.012, 0.024, 0.02])), color: SKIN_DARK, isHollow: true, melt: 0.008 },
+      ],
+      marks: [{ far: egg([0, 0.02, 0.2], [0.14, 0.04, 0.1]), color: FUR, hair: 0.8, soft: 0.03 }],
+    },
+    lines(0x120b0d, 0.006, [[-0.095, 0.092, 0.215], [-0.05, 0.083, 0.243], [0, 0.082, 0.252], [0.05, 0.083, 0.243], [0.095, 0.092, 0.215]]),
   ]);
-  const arms = b.arms(torso, [0.31, 0.3, 0], (side) => [
-    block({ size: [0.21, 0.2, 0.23], color: FUR, at: [side * 0.02, -0.04, 0], bevel: 0.075 }),
-    block({ size: [0.185, 0.2, 0.2], color: FUR_LIGHT, at: [side * 0.035, -0.18, 0.01], bevel: 0.055 }),
-    block({ size: [0.2, 0.075, 0.215], color: main, at: [side * 0.035, -0.255, 0.01], bevel: 0.025 }),
-    block({ size: [0.205, 0.02, 0.22], color: CREAM, at: [side * 0.035, -0.255, 0.01], bevel: 0.007 }),
-    block({ size: [0.2, 0.14, 0.2], color: SKIN_DARK, at: [side * 0.035, -0.35, 0.015], bevel: 0.055 }),
-  ]);
-  const head = b.part(torso, [0, 0.34, 0.03], [
-    block({ size: [0.52, 0.42, 0.46], color: FUR, at: [0, 0.225, -0.01], bevel: 0.1 }),
-    block({ size: [0.4, 0.2, 0.06], color: SKIN, at: [0, 0.255, 0.215], bevel: 0.028 }),
-    // A heavy brow over deep eyes.
-    block({ size: [0.44, 0.075, 0.1], color: SKIN_DARK, at: [0, 0.335, 0.225], bevel: 0.034 }),
-    block({ size: [0.36, 0.17, 0.15], color: SKIN, at: [0, 0.11, 0.245], bevel: 0.06 }),
-    block({ size: [0.17, 0.075, 0.06], color: SKIN_DARK, at: [0, 0.195, 0.295], bevel: 0.028 }),
-    block({ size: [0.2, 0.022, 0.02], color: 0x3a2b30, at: [0, 0.085, 0.318], bevel: 0.007 }),
-    ...both((side) => [
-      block({ size: [0.045, 0.035, 0.02], color: 0x33262c, at: [side * 0.045, 0.19, 0.32], bevel: 0.012 }),
-      block({ size: [0.07, 0.12, 0.1], color: SKIN, at: [side * 0.275, 0.23, 0.01], bevel: 0.032 }),
-      block({ size: [0.022, 0.028, 0.02], color: 0x3a2b30, at: [side * 0.105, 0.096, 0.315], bevel: 0.007 }),
-    ]),
-    // Knitted cap.
-    block({ size: [0.52, 0.22, 0.45], color: main, at: [0, 0.445, -0.02], bevel: 0.1 }),
-    block({ size: [0.57, 0.09, 0.5], color: deep, at: [0, 0.385, -0.02], bevel: 0.032 }),
-    ...both((side) => [0.07, 0.2].map((x) => block({ size: [0.03, 0.095, 0.508], color: main, at: [side * x, 0.385, -0.02], bevel: 0.01 }))),
-    solid(new IcosahedronGeometry(0.095, 2), bright, { at: [0, 0.585, -0.02] }),
-  ]);
-  const look = b.part(head, [0, 0.262, 0.236], eyes(0.115, 0.08, 0.085));
+  const look = b.part(head, [0, 0.24, 0.168], () => eyeballs([0.075, 0, 0], { size: 0.031, iris: 0x7a4316, pupil: 0.42, wide: 0.86, white: 0x8a6a50, sleepy: 0.2, lid: 0x2b2427 }, 0.15));
   return b.finish({ torso, head, eyes: look, arms, legs });
 }

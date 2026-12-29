@@ -15,6 +15,7 @@ import {
   type PlayerStats,
 } from '@bomberwaks/shared';
 import type { MatchView } from './MatchView';
+import { isReady } from './characters';
 import { armorOf } from './might';
 import type { PlayerFrame } from './PlayerView';
 import type { Stage, Viewport } from './Stage';
@@ -83,7 +84,7 @@ const between = (min: number, max: number): number => min + Math.random() * (max
 
 /** The 3D scenes behind the menus, the lobby and the results. They reuse the match's world. */
 export class Showcase {
-  private readonly camera = new PerspectiveCamera(FOV, 1, 0.5, 260);
+  readonly camera = new PerspectiveCamera(FOV, 1, 0.5, 260);
   private scene: Scene | null = null;
   /** Who the menu shows next to the player, one after the other. */
   private readonly guests = [...CHARACTERS].sort(() => Math.random() - 0.5);
@@ -182,6 +183,23 @@ export class Showcase {
     character.mood = 'victory';
   }
 
+  /** Whether everyone in the scene is modelled. If not, goes on with it for so many milliseconds. */
+  isReady(forMs: number): boolean {
+    const { scene } = this;
+    const cast: (CharacterId | null)[] = [];
+    if (scene?.kind === 'menu') cast.push(scene.character, this.guests[0]!);
+    if (scene?.kind === 'choose') cast[scene.slot] = scene.character;
+    if (scene?.kind === 'lobby') cast.push(...scene.characters);
+    const end = performance.now() + forMs;
+    return cast.every((id, slot) => !id || isReady(id, slot as PlayerSlot, end - performance.now()));
+  }
+
+  /** Who comes after the guest that is there now. */
+  private following(): CharacterId {
+    const mine = this.scene?.kind === 'menu' ? this.scene.character : null;
+    return this.guests.slice(1).find((id) => id !== mine) ?? this.guests[0]!;
+  }
+
   /** The next one in line, but never the player's own character. */
   private inviteGuest(sayHello: boolean): void {
     if (this.scene?.kind !== 'menu') return;
@@ -198,7 +216,7 @@ export class Showcase {
       this.hello[slot] -= dt;
       if (this.hello[slot] <= 0) this.view.players[slot].character.mood = 'play';
     }
-    if (this.scene?.kind === 'menu' && (this.nextGuest -= dt) <= 0) this.inviteGuest(true);
+    if (this.scene?.kind === 'menu' && (this.nextGuest -= dt) <= 0 && isReady(this.following(), 1, 3)) this.inviteGuest(true);
     if (this.scene?.kind === 'choose') this.spots[this.scene.slot]!.yaw = Math.sin(this.time * 0.9) * 0.6;
     const spots = this.view.players.map((_, slot) => this.spots[slot] ?? HIDDEN);
     // After a match, they still wear what they fought in.
@@ -207,7 +225,7 @@ export class Showcase {
       ({ x, z }, slot): PlayerFrame => ({ x, z, facing: Dir.None, speed: 0, shielded: false, shieldLeft: 0, protected: false, busy: 0, slowed: false, armor: fighters[slot] ? armorOf(fighters[slot].stats) : 0 }),
     ) as PerPlayer<PlayerFrame>;
     this.view.players.forEach(({ character }, slot) => character.turnTo(spots[slot]!.yaw));
-    this.view.update(dt, { clock: 0, players, bombs: [], powerUps: [], danger: [], fires: [] });
+    this.view.update(dt, { clock: 0, players, bombs: [], powerUps: [], danger: [], threats: [], fires: [] });
 
     this.nextFirework -= dt;
     if (this.scene?.kind === 'lobby' || this.nextFirework > 0) return;

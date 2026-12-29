@@ -1,7 +1,8 @@
 import { DirectionalLight, HemisphereLight, MathUtils, PerspectiveCamera, Scene } from 'three';
 import type { CharacterId, PlayerSlot } from '@bomberwaks/shared';
 import { Character } from './Character';
-import type { Stage } from './Stage';
+import { isReady } from './characters';
+import { warmUp, type Stage, type Warmth } from './Stage';
 
 /** Edge of a picture in pixels. The canvases on the page have the same size. */
 export const PORTRAIT_SIZE = 192;
@@ -25,6 +26,9 @@ export class Portraits {
   private readonly pictures = new Map<string, HTMLCanvasElement>();
   /** Canvases on the page that still wait for a picture. */
   private readonly waiting = new Map<string, { id: CharacterId; slot: PlayerSlot; canvases: Set<HTMLCanvasElement> }>();
+
+  private warmth: Warmth | null = null;
+  private model: Character | null = null;
 
   constructor(private readonly stage: Stage) {
     const sun = new DirectionalLight(0xffe9cf, 3.1);
@@ -53,10 +57,12 @@ export class Portraits {
   };
 
   /** Takes one missing picture. Call before the frame is drawn, because it uses the same canvas. */
-  takeNext(): void {
+  takeNext(forMs = 3): void {
     const [next] = this.waiting;
     if (!next) return;
     const [key, { id, slot, canvases }] = next;
+    if (!isReady(id, slot, forMs)) return;
+    if (forMs < Infinity && !this.isWarm(id, slot)) return;
     this.waiting.delete(key);
     const picture = this.photograph(id, slot);
     this.pictures.set(key, picture);
@@ -64,9 +70,29 @@ export class Portraits {
     for (const canvas of canvases) if (canvas.dataset.shows === key) this.copy(picture, canvas);
   }
 
+  get isBusy(): boolean {
+    return this.waiting.size > 0;
+  }
+
   /** During a match, nothing else is drawn. So whatever its display needs has to be there before. */
   takeAll(): void {
-    while (this.waiting.size > 0) this.takeNext();
+    while (this.waiting.size > 0) this.takeNext(Infinity);
+  }
+
+  /** The light is different here, so the graphics card has to prepare for it on its own. */
+  private isWarm(id: CharacterId, slot: PlayerSlot): boolean {
+    if (this.warmth?.isDone) {
+      this.model?.root.removeFromParent();
+      this.model?.dispose();
+      this.model = null;
+    } else if (!this.warmth) {
+      this.model = new Character(id, slot);
+      this.model.holdStill();
+      this.model.root.visible = false;
+      this.scene.add(this.model.root);
+      this.warmth = warmUp(this.stage.renderer, this.scene, this.camera);
+    }
+    return this.warmth!.isDone;
   }
 
   private photograph(id: CharacterId, slot: PlayerSlot): HTMLCanvasElement {

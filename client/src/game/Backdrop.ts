@@ -30,6 +30,7 @@ import { block, chamferBox, merge, paint, place, solid } from './kit';
 import { MODES, type GridSize, type PlayerSlot } from '@bomberwaks/shared';
 import { LAYER, TEAM, WORLD } from './palette';
 import type { Look } from './places';
+import { surface, type Grain } from './surfaces';
 import { floaters, furniture, tree, type Floaters } from './scenery';
 
 function randomFrom(seed: number): () => number {
@@ -52,6 +53,13 @@ const outwards = (x: number, z: number, grow: Growth): [x: number, z: number] =>
   x + Math.max(-1, Math.min(1, x / (duel.cols / 2))) * grow.x,
   z + Math.max(-1, Math.min(1, z / (duel.rows / 2))) * grow.z,
 ];
+
+/** Grass, sand or snow from close up. */
+const COVER: Readonly<Record<Look['cover'], Grain>> = {
+  grass: { relief: 'grass', scale: 0.7, bump: 1.5, contrast: 1, dirt: 0.5 },
+  sand: { relief: 'sand', scale: 0.3, bump: 0.9, contrast: 0.3, dirt: 0.12 },
+  snow: { relief: 'snow', scale: 0.4, bump: 1, contrast: 0.12, dirt: 0.12 },
+};
 
 /** How high the water stands around an island in the sea. The ground is at -0.3. */
 const SEA_LEVEL = -1.2;
@@ -201,7 +209,7 @@ export class Backdrop {
   /** The water around an island, with a flat beach where it begins. */
   private sea({ shallow, deep, sand }: NonNullable<Look['sea']>, grow: Growth): Mesh[] {
     const shore = { x: (12.6 + grow.x * 1.15) * 1.1, z: (10.8 + grow.z * 1.15) * 1.1 };
-    const beach = new Mesh(new CircleGeometry(1, 48).rotateX(-Math.PI / 2).scale(shore.x, 1, shore.z), new MeshLambertMaterial({ color: sand }));
+    const beach = new Mesh(new CircleGeometry(1, 48).rotateX(-Math.PI / 2).scale(shore.x, 1, shore.z), surface({ color: sand, roughness: 0.95, grain: COVER.sand }));
     beach.position.y = SEA_LEVEL + 0.1;
     const material = new ShaderMaterial({
       fog: false,
@@ -306,7 +314,7 @@ export class Backdrop {
   private island(grow: Growth): Mesh {
     const mesh = new Mesh(
       this.rockGeometry(12.6 + grow.x * 1.15, 10.8 + grow.z * 1.15, 15, 11),
-      new MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+      surface({ vertexColors: true, flatShading: true, roughness: 0.95, grain: COVER[this.look.cover] }),
     );
     mesh.position.y = -0.3;
     mesh.receiveShadow = true;
@@ -399,7 +407,7 @@ export class Backdrop {
       parts.push(...piece.map((part) => place(part, { at: [x, -0.3, z], rotate: [0, turn, 0] })));
     });
 
-    const mesh = new Mesh(merge(parts), new MeshLambertMaterial({ vertexColors: true }));
+    const mesh = new Mesh(merge(parts), surface({ vertexColors: true, roughness: 0.9, grain: { ...COVER.grass, scale: 0.9, contrast: 0.6, dirt: 0.35 } }));
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.renderOrder = LAYER.ground;
     return mesh;

@@ -1,7 +1,9 @@
 import {
+  Dir,
   cleanName,
   modeOf,
   slotsOf,
+  type CharacterId,
   type GameEvent,
   type GameMode,
   type InviteView,
@@ -10,6 +12,7 @@ import {
   type MemberView,
   type PerPlayer,
   type PlayerSlot,
+  type PowerUpKind,
   type RoomClosedReason,
   type RoomView,
   type SearchView,
@@ -18,10 +21,12 @@ import {
 } from '@bomberwaks/shared';
 import type { Accounts } from './accounts';
 import { AudioEngine } from './audio/AudioEngine';
-import { FollowCamera } from './camera/FollowCamera';
+import { MatchCamera, type Shot } from './camera/MatchCamera';
 import { Keyboard } from './controls/Keyboard';
+import { Steering } from './controls/Steering';
 import { TouchControls } from './controls/TouchControls';
 import { AutoQuality } from './game/AutoQuality';
+import { isReady, workAhead } from './game/characters';
 import { LOOKS } from './game/places';
 import { MatchView } from './game/MatchView';
 import { armorOf } from './game/might';
@@ -29,10 +34,12 @@ import type { PlayerFrame } from './game/PlayerView';
 import { Portraits } from './game/Portraits';
 import { Showcase, type Scene } from './game/Showcase';
 import { Stage } from './game/Stage';
-import { tileX, tileZ } from './game/palette';
+import { POWER_UP_COLOR, tileX, tileZ } from './game/palette';
 import { Connection, type Answer, type LinkState } from './multiplayer/Connection';
 import { MatchClient, type ControlSample } from './multiplayer/MatchClient';
 import { SettingsStore } from './settings';
+import { AccountsDialog } from './ui/AccountsDialog';
+import { CAST } from './ui/cast';
 import { CharacterSelect } from './ui/CharacterSelect';
 import { Cover } from './ui/Cover';
 import { h, show } from './ui/dom';
@@ -43,7 +50,8 @@ import { Leaderboard } from './ui/Leaderboard';
 import { Lobby } from './ui/Lobby';
 import { Menu } from './ui/Menu';
 import { REFUSALS, REQUEST_ERRORS, ROOM_CLOSED, listed, timeToReturn } from './ui/messages';
-import { NameDialog } from './ui/NameDialog';
+import { openWay } from './ui/Minimap';
+import { KeepDialog } from './ui/KeepDialog';
 import { Notices } from './ui/Notices';
 import { Results } from './ui/Results';
 import { SearchDialog } from './ui/SearchDialog';
@@ -60,17 +68,41 @@ const LAST_LOOK_MS = 2300;
 const LATE_SECONDS = 30;
 /** For how long the special of a place is explained once the match has begun. */
 const NOTE_MS = 3500;
+/** What it is all about, for those who play for the first time. */
+const GOAL = 'Catch the others in the fire of your bombs, and stay off the red tiles!';
+/** Milliseconds of each frame for modelling characters that will be needed soon. */
+const WORK_MS = 3;
+/** The same while there is nothing to see without them. */
+const ARRIVAL_MS = 12;
+/** So long before play begins, everyone has to be there, however long a frame takes. */
+const LATEST_ARRIVAL_MS = 1500;
 /** Whoever has lost their connection for this long is offered a way out. */
 const WAY_OUT_MS = 5000;
 /** Whoever is out still sees what happened to them, before the camera moves on to someone else. */
 const FAREWELL_MS = 1300;
+/** So long before a match begins, the camera flies from above down to our character. */
+const LANDING_MS = 2300;
+/** How long the camera takes to get to each kind of shot, in seconds. */
+const GLIDE = { landing: 1.7, change: 0.5, farewell: 0.9 };
+/** Looking around: radians for each pixel the finger or the mouse is dragged. */
+const LOOK = 0.006;
+const CRIES: Readonly<Record<PowerUpKind, string>> = { bomb: 'One more bomb!', fire: 'Longer fire!', speed: 'Faster!', shield: 'Shield!', special: 'Starburst!' };
 
 /** Connects the server, the 3D world, the sound and the interface. */
 export class App {
   private readonly settings = new SettingsStore();
   private readonly audio = new AudioEngine();
   private readonly stage: Stage;
-  private readonly camera = new FollowCamera();
+  private readonly camera = new MatchCamera();
+  private readonly steering = new Steering();
+  /** Whether the last frame was an ordinary one, with nothing left to prepare. */
+  private isDrawing = false;
+  /** The faces of the players of a match that nobody has seen yet. */
+  private arriving: readonly HTMLCanvasElement[] | null = null;
+  /** Where our character faces, which may be behind whoever steps back. */
+  private facing: Dir = Dir.Up;
+  /** Who was taken out last. */
+  private lastOut: PlayerSlot | null = null;
   private readonly view: MatchView;
   private readonly showcase: Showcase;
   private readonly portraits: Portraits;
@@ -87,7 +119,8 @@ export class App {
   private readonly results: Results;
   private readonly settingsDialog: SettingsDialog;
   private readonly leaderboard: Leaderboard;
-  private readonly nameDialog = new NameDialog();
+  private readonly keepDialog = new KeepDialog();
+  private readonly accountsDialog: AccountsDialog;
   private readonly turnHint = new TurnHint();
   private readonly sound: SoundControl;
   private readonly howToPlay = new HowToPlay();
@@ -103,6 +136,8 @@ export class App {
   private resultAt = 0;
   private screen: Screen | null = null;
   private isChoosing = false;
+  /** The character they look at on that screen. Nobody else sees it before it is taken. */
+  private lookedAt: CharacterId = 'tiger';
   /** What the server has been told about who is playing. */
   private identity = '';
   private searching = false;
@@ -135,13 +170,15 @@ export class App {
     const start = matchMedia('(pointer: coarse)').matches ? 'medium' : 'high';
     this.quality = new AutoQuality(start, (level) => this.setQuality(level));
 
+    this.accountsDialog = new AccountsDialog(accounts, paint, ({ name }) => this.notices.say(`You play as ${name} now.`));
     this.menu = new Menu(
       {
         quickMatch: () => void this.quickMatch(),
         createRoom: () => void this.enterRoom(this.connection.request('room:create', { mode: this.settings.values.mode })),
         joinRoom: (code) => this.enterRoom(this.connection.request('room:join', { code }), true),
         rename: (name) => this.rename(name),
-        suggestName: () => this.rename(accounts.suggestName(), true),
+        suggestName: () => accounts.rename(accounts.suggestName(), true),
+        accounts: () => this.accountsDialog.open(),
         chooseCharacter: () => this.setChoosing(true),
         leaderboard: () => this.leaderboard.openAt(this.settings.values.mode),
         howToPlay: () => this.howToPlay.open(),
@@ -150,7 +187,7 @@ export class App {
       this.settings,
       paint,
     );
-    this.select = new CharacterSelect({ pick: (id) => accounts.setCharacter(id), done: () => this.setChoosing(false) }, paint);
+    this.select = new CharacterSelect({ look: (id) => this.lookAt(id), take: () => this.takeCharacter(), back: () => this.setChoosing(false) }, paint);
     this.leaderboard = new Leaderboard(accounts, (mode) => this.connection.request('ranking:get', { mode }), paint);
     this.searchDialog = new SearchDialog(
       {
@@ -171,7 +208,7 @@ export class App {
       },
       this.sound.button('btn btn--icon ticket__sound'),
     );
-    this.hud = new Hud(() => this.settingsDialog.open(), this.sound.button('cluster__button'), paint);
+    this.hud = new Hud(() => this.settingsDialog.open(), () => this.changeView(), this.sound.button('cluster__button'), paint);
     this.notices = new Notices([this.lobby.ticket, this.hud.bar, this.hud.warning]);
     this.results = new Results({
       rematch: (want) => void this.ask(this.connection.request('match:rematch', { want })),
@@ -237,6 +274,8 @@ export class App {
       } else if (key === 'Escape' && this.screen === 'match' && !this.isDialogOpen) {
         event.preventDefault();
         this.settingsDialog.open();
+      } else if (key.toLowerCase() === 'v' && this.screen === 'match' && !this.isDialogOpen && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        this.changeView();
       } else if (key.toLowerCase() === 'm' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const isTyping = target instanceof HTMLInputElement && target.type === 'text';
         if (!isTyping) this.settings.set('muted', !this.settings.values.muted);
@@ -249,6 +288,7 @@ export class App {
       if (target.closest('a, button, summary, label') && !target.matches('[type="range"]')) this.audio.play('click');
     });
     document.addEventListener('visibilitychange', () => this.onVisibility());
+    this.watchLooking(canvas);
   }
 
   start(): void {
@@ -396,7 +436,7 @@ export class App {
     this.notices.clear();
     this.inviteCard.set(null);
     this.endSearch();
-    for (const dialog of [this.settingsDialog, this.howToPlay, this.leaderboard, this.nameDialog, this.turnHint]) dialog.close();
+    for (const dialog of [this.settingsDialog, this.howToPlay, this.leaderboard, this.keepDialog, this.accountsDialog, this.turnHint]) dialog.close();
     (document.activeElement as HTMLElement | null)?.blur();
     this.keyboard.clear();
     this.touch.clear();
@@ -410,8 +450,11 @@ export class App {
       this.portraits.paint(face, players[each].character, each);
       return face;
     });
-    this.portraits.takeAll();
-    this.view.showFaces(faces);
+    this.arriving = faces;
+    this.hud.setLineup(players, faces as PerPlayer<HTMLCanvasElement>);
+    this.hud.map.begin(match.map, faces as PerPlayer<HTMLCanvasElement>, slot);
+    this.lastOut = null;
+    this.lookAhead();
     this.accounts.settle();
     this.route();
     this.placeCamera();
@@ -435,7 +478,15 @@ export class App {
   }
 
   private onEvent(event: GameEvent): void {
-    if (!document.hidden) this.view.handle(event);
+    if (event.type === 'player-eliminated' || event.type === 'player-left') this.lastOut = event.slot;
+    if (document.hidden) return;
+    this.view.handle(event);
+    if (!('slot' in event) || event.slot !== this.client?.slot) return;
+    if (event.type === 'power-up-collected') {
+      const { x, z } = this.view.players[event.slot].group.position;
+      this.hud.shout(CRIES[event.kind], `#${POWER_UP_COLOR[event.kind].toString(16).padStart(6, '0')}`, performance.now(), this.isInside ? null : this.camera.locate(x, 1.5, z));
+    }
+    if (event.type === 'player-hurt') this.hud.showHurt();
   }
 
   /* --------------------------------------------------------------- accounts */
@@ -450,8 +501,8 @@ export class App {
     if (this.screen) this.route();
   }
 
-  /** Someone has typed a name in the menu, or asked for a suggestion. */
-  private rename(typed: string, isSuggested = false): void {
+  /** Someone has typed a name in the menu. */
+  private rename(typed: string): void {
     const { accounts } = this;
     const { current } = accounts;
     const name = cleanName(typed);
@@ -461,21 +512,44 @@ export class App {
     } else if (known && known.id !== current.id) {
       accounts.switchTo(known.id);
       this.notices.say(`Welcome back, ${known.name}!`);
-    } else if (known || !accounts.isEstablished) {
-      accounts.rename(name, isSuggested);
     } else {
-      this.nameDialog.ask(current.name, name, {
-        isNew: () => accounts.add(name),
-        isSame: () => accounts.rename(name),
+      this.keepDialog.ask({
+        title: 'Is this your name?',
+        text: 'Your name is on the leaderboard for everyone to see. Once you take it, it cannot be changed.',
+        yes: `I am ${name}`,
+        icon: 'star',
+        take: () => accounts.rename(name),
         cancel: () => this.menu.setAccount(current, accounts.best),
       });
     }
   }
 
   private setChoosing(on: boolean): void {
-    this.isChoosing = on;
+    const { character, isCharacterPicked } = this.accounts.current;
+    this.isChoosing = on && !isCharacterPicked;
+    this.lookedAt = character;
     this.route();
     if (on) this.select.focus();
+  }
+
+  private lookAt(id: CharacterId): void {
+    this.lookedAt = id;
+    this.route();
+  }
+
+  private takeCharacter(): void {
+    const { accounts, lookedAt } = this;
+    const { name } = CAST[lookedAt];
+    this.keepDialog.ask({
+      title: `Choose ${name}?`,
+      text: `This account will always play as ${name}. For another character, make another account.`,
+      yes: `Choose ${name}`,
+      icon: CAST[lookedAt].ability.icon,
+      take: () => {
+        accounts.pickCharacter(lookedAt);
+        this.setChoosing(false);
+      },
+    });
   }
 
   /** Walking out of a match is a defeat, and nobody else can tell this browser. */
@@ -663,7 +737,7 @@ export class App {
       case 'menu':
         return { kind: 'menu', character };
       case 'choose':
-        return { kind: 'choose', character, slot: this.ownPlace };
+        return { kind: 'choose', character: this.lookedAt, slot: this.ownPlace };
       case 'lobby':
         return { kind: 'lobby', characters: room!.members.map((member) => member?.character ?? null) };
       case 'results':
@@ -700,8 +774,8 @@ export class App {
     // The result stays what it is. Everything else may have changed.
     const { scene } = this;
     if (scene && (isNew || wanted !== 'results')) this.showcase.open(scene);
-    if (wanted === 'choose') this.select.update(this.accounts.current.character, this.ownPlace);
-    if (wanted === 'lobby') this.lobby.update(room!, connection.playerId);
+    if (wanted === 'choose') this.select.update(this.lookedAt, this.ownPlace);
+    if (wanted === 'lobby') this.lobby.update(room!, connection.playerId, !this.accounts.current.isCharacterPicked);
     if (wanted === 'results') this.results.update(room, connection.playerId, connection.serverNow());
   }
 
@@ -711,6 +785,7 @@ export class App {
     // Nothing was drawn in the meantime, so build the scene from the current state.
     if (this.client && !this.result) {
       this.view.load(this.client.state(), this.client.slot);
+      this.lookAhead();
       this.placeCamera();
     }
   }
@@ -719,12 +794,90 @@ export class App {
     const keys = this.keyboard.sample();
     const touch = this.touch.sample();
     const isClicked = this.hud.ability.take();
-    const { dir, alt } = touch.dir ? touch : keys;
+    const wanted = touch.dir ? touch : keys;
     const bomb = keys.bomb || touch.bomb;
     const ability = keys.ability || touch.ability || (this.keyboard.enabled && isClicked);
+    // Whoever is inside the arena steers from where they look.
+    const { dir, alt } = this.isInside ? this.steering.toMap(wanted, performance.now()) : wanted;
     // Playing on means the volume is right.
     if (this.sound.isOpen && (dir || bomb || ability)) this.sound.close();
+    if (!this.isInside) return { dir, alt, bomb, ability };
+    // Abilities go where we look, also right after a step back.
+    if (ability && this.facing !== this.steering.heading) return { dir: this.steering.heading, alt: Dir.None, bomb, ability };
     return { dir, alt, bomb, ability };
+  }
+
+  /* ------------------------------------------------------------------- view */
+
+  /** Whether we see through the eyes of our character, and steer from there. */
+  private get isInside(): boolean {
+    return this.settings.values.view === 'eyes';
+  }
+
+  private changeView(): void {
+    this.settings.set('view', this.isInside ? 'above' : 'eyes');
+    this.steering.reset(this.facing);
+  }
+
+  /** At the beginning, whoever starts in front of a wall looks along the open floor instead. */
+  private lookAhead(): void {
+    const { match, slot, cells } = this.client!;
+    const { x, y, facing } = this.client!.pose(slot, performance.now());
+    this.facing = facing;
+    this.steering.reset(openWay({ ...match.map, cells }, Math.round(x), Math.round(y), facing));
+  }
+
+  /** Dragging over the arena looks around. */
+  private watchLooking(canvas: HTMLCanvasElement): void {
+    let pointer: number | null = null;
+    let before = 0;
+    canvas.addEventListener('pointerdown', (event) => {
+      if (this.screen !== 'match' || !this.isInside) return;
+      pointer = event.pointerId;
+      before = event.clientX;
+      canvas.setPointerCapture(pointer);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== pointer) return;
+      this.steering.look((before - event.clientX) * LOOK);
+      before = event.clientX;
+    });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+      canvas.addEventListener(type, (event) => {
+        if (event.pointerId !== pointer) return;
+        pointer = null;
+        this.steering.stopLooking();
+      });
+    }
+  }
+
+  /** Which shot belongs to this moment, and how long it takes to get there. */
+  private wantedShot(watched: PlayerSlot): [Shot, seconds: number] {
+    const { slot, stats, clock } = this.client!;
+    if (!this.isInside) return ['above', GLIDE.change];
+    if (this.result) return ['behind', GLIDE.farewell];
+    if (watched !== slot) return ['above', GLIDE.farewell];
+    if (!stats[slot].alive) return ['behind', GLIDE.farewell];
+    // The news about the countdown may come a moment after the match.
+    const isBefore = clock === 0 && !this.isPlaying && this.room?.phase !== 'paused';
+    const wait = this.room?.countdownEndsAt ? this.timeToGo()! : Infinity;
+    return isBefore && wait > LANDING_MS ? ['above', GLIDE.change] : ['eyes', isBefore ? GLIDE.landing : GLIDE.change];
+  }
+
+  /** Points the camera at whoever it follows. */
+  private aim(dt: number, players: PerPlayer<PlayerFrame>, watched: PlayerSlot): void {
+    const { camera, steering, lastOut } = this;
+    const { x, z, facing } = players[this.client!.slot];
+    this.facing = facing;
+    if (this.isInside) steering.follow(facing);
+    let yaw = steering.update(dt);
+    if (this.result && lastOut !== null && lastOut !== this.client!.slot) {
+      // The last look belongs to whoever has just lost.
+      const other = players[lastOut];
+      if (Math.hypot(other.x - x, other.z - z) > 0.5) yaw = Math.atan2(x - other.x, z - other.z);
+    }
+    camera.lookTo(yaw);
+    camera.show(...this.wantedShot(watched));
   }
 
   /* ------------------------------------------------------------------ frame */
@@ -734,7 +887,9 @@ export class App {
     const elapsed = (now - this.lastFrame) / 1000;
     this.lastFrame = now;
     const dt = Math.min(0.1, Math.max(0, elapsed));
-    if (this.settings.values.quality === 'auto') this.quality.frame(elapsed);
+    // Getting everything ready takes long on any device, and says nothing about how fast it draws.
+    if (this.settings.values.quality === 'auto' && this.isDrawing) this.quality.frame(elapsed);
+    this.isDrawing = false;
     if (this.screen !== this.wantedScreen) this.route();
     this.showLink(now);
 
@@ -747,13 +902,24 @@ export class App {
     }
     show(this.touch.element, this.screen === 'match' && this.touch.active && this.view.watched === this.client?.slot);
 
-    this.portraits.takeNext();
-    this.stage.beginFrame();
     if (this.screen === 'match') {
+      if (!this.hasArrived()) {
+        this.showWaiting(now, false);
+        return;
+      }
+      workAhead(WORK_MS);
       this.drawMatch(dt, now);
       return;
     }
+    if (this.screen === 'menu') this.menu.update(this.connection);
+    // Until everyone is there, the last picture stays, and the page still answers.
+    if (!this.showcase.isReady(ARRIVAL_MS)) return;
     this.showcase.update(dt);
+    if (!this.stage.isWarm(this.showcase.camera)) return;
+    this.portraits.takeNext();
+    this.isDrawing = !this.portraits.isBusy;
+    if (this.isDrawing) workAhead(WORK_MS);
+    this.stage.beginFrame();
     const { width, height } = this.stage.size;
     if (this.screen === 'lobby') this.showcase.drawLobby(this.lobby.windows());
     else if (this.screen === 'choose') this.showcase.drawChoice(this.select.freeArea(width, height));
@@ -761,11 +927,23 @@ export class App {
       if (this.room?.rematchEndsAt) this.results.update(this.room, this.connection.playerId, this.connection.serverNow());
       this.showcase.drawResults(this.results.freeArea(width, height));
     }
-    else {
-      this.menu.update(this.connection);
-      this.showcase.drawMenu(this.menu.freeArea(width, height));
-    }
+    else this.showcase.drawMenu(this.menu.freeArea(width, height));
   };
+
+  /** Whether all players and their faces are made. That happens bit by bit during the countdown, or at once if there is none. */
+  private hasArrived(): boolean {
+    if (!this.arriving) return true;
+    const { match, clock } = this.client!;
+    const forMs = clock === 0 && (this.timeToGo() ?? 0) > LATEST_ARRIVAL_MS ? ARRIVAL_MS : Infinity;
+    const end = performance.now() + forMs;
+    if (!match.players.every(({ character }, slot) => isReady(character, slot as PlayerSlot, end - performance.now()))) return false;
+    if (forMs < Infinity) this.portraits.takeNext(end - performance.now());
+    else this.portraits.takeAll();
+    if (this.portraits.isBusy) return false;
+    this.view.showFaces(this.arriving);
+    this.arriving = null;
+    return true;
+  }
 
   private drawMatch(dt: number, now: number): void {
     const client = this.client!;
@@ -773,10 +951,17 @@ export class App {
     const { clock, stats, match, left, slot } = client;
     const players = this.playerFrames(client, now);
     this.view.watched = this.whomToWatch(client, players, now);
-    this.view.update(dt, { clock: client.ownClock, players, bombs: client.shownBombs, powerUps: client.powerUps.values(), danger: client.danger, fires: client.fires });
+    this.view.update(dt, { clock: client.ownClock, players, bombs: client.shownBombs, powerUps: client.powerUps.values(), danger: client.danger, threats: client.threats, fires: client.fires });
     this.layOut();
+    this.aim(dt, players, this.view.watched);
     this.camera.update(dt);
-    this.stage.draw(this.camera.camera, { x: 0, y: 0, ...this.stage.size });
+    const me = players[slot];
+    for (const each of slotsOf(players)) this.view.players[each].group.visible = !this.camera.isInside(players[each].x, players[each].z);
+    if (this.stage.isWarm(this.camera.camera)) {
+      this.isDrawing = true;
+      this.stage.beginFrame();
+      this.stage.draw(this.camera.camera, { x: 0, y: 0, ...this.stage.size });
+    }
     const { watched } = this.view;
     this.hud.pointAt(client.opponents.filter((each) => each !== watched).map((each) => ({ slot: each, ...this.camera.locate(players[each].x, 0.5, players[each].z) })));
     const { ping } = this.connection;
@@ -789,6 +974,13 @@ export class App {
     if (this.wasCharging && own.wait === 0) this.audio.play('charged');
     this.wasCharging = own.wait > 0;
     this.showWaiting(now, signal === 'lost');
+    const isInside = this.camera.current === 'eyes';
+    this.hud.setInside(isInside, me.shielded);
+    show(this.hud.map.element, this.camera.current !== 'above');
+    if (isInside) {
+      const others = slotsOf(players).filter((each) => stats[each].alive);
+      this.hud.map.draw({ cells: client.cells, bombs: client.shownBombs, powerUps: client.powerUps.values(), fires: client.fires, danger: [...client.danger, ...client.threats], players: others.map((each) => ({ slot: each, ...client.pose(each, now) })), yaw: this.camera.lookingTo }, now);
+    }
 
     const secondsLeft = (match.rules.matchMs - clock) / 1000;
     if (!this.wasLate && secondsLeft <= LATE_SECONDS && this.isPlaying) {
@@ -848,7 +1040,8 @@ export class App {
     const { room } = this;
     const wait = this.timeToGo();
     const { clock, match } = this.client!;
-    this.hud.setNote(clock < NOTE_MS && !this.result && room?.phase !== 'paused' ? LOOKS[match.map.place].special.text : null);
+    this.hud.setNote(clock < NOTE_MS && !this.result && room?.phase !== 'paused' ? (clock === 0 ? GOAL : LOOKS[match.map.place].special.text) : null);
+    this.hud.showLineup(wait !== null && wait > 3000 && clock === 0);
     if (wait !== null) {
       const count = Math.ceil(wait / 1000);
       if (count !== this.lastCount && count > 0) {
@@ -912,6 +1105,8 @@ export class App {
     if (!this.client) return;
     this.layOut();
     const { x, z } = this.playerFrames(this.client, performance.now())[this.view.watched ?? this.client.slot];
+    this.camera.show(this.wantedShot(this.view.watched ?? this.client.slot)[0], 0);
+    this.camera.lookTo(this.steering.update(0));
     this.camera.follow(x, z);
     this.camera.snap();
   }

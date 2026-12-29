@@ -1,6 +1,6 @@
 # Test report
 
-27 December 2026, on Windows 11 with Node.js 24.12 and Google Chrome 159.
+27 to 29 December 2026, on Windows 11 with Node.js 24.12 and Google Chrome 159.
 
 The browser tests build the production files, serve the page at one address and run the production server at another, with a stand-in for the database at Upstash. Each player has a browser process of their own, acts through real key presses, clicks and touches, and has a separate network line that the tests can slow down or cut.
 
@@ -21,7 +21,7 @@ Two of them have changed since then, because the owner of the game chose somethi
 | 3 | Both players appear in the lobby | Passed | Names and places on both screens |
 | 4 | Both players can ready up | Passed | Nothing starts while only one is ready, and ready can be taken back |
 | 5 | The match starts when both are ready | Passed | By itself. Both begin within a few milliseconds, in the same arena and at the same place |
-| 6 | The camera works for both players | Passed | One undistorted view over the whole page in each browser. It shows the whole arena on a computer. On a small screen it follows its own player and ignores the other |
+| 6 | The camera works for both players | Passed | One undistorted view over the whole page in each browser. From above, it shows the whole arena on a computer. On a small screen it follows its own player and ignores the other. The first person view has checks of its own, see below |
 | 7 | Both players can move independently | Passed | Separately and at the same time |
 | 8 | Both players can place bombs | Passed | At the same time |
 | 9 | Bombs synchronize | Passed | Same bombs, places and times in both browsers |
@@ -140,9 +140,40 @@ These browser tests use a server that brings bots after 3 seconds to someone who
 - Bots know how long the way takes on ice, in water and through a tunnel, and get out of a trap through a tunnel.
 - The first match at a new place stops the picture for up to 0.2 seconds at the beginning of the countdown, while the place is built. With two games running at once on the same computer, it was up to 1.2 seconds.
 
+## First person
+
+This view is for whoever chooses it, with V, the button with the eye, or in Settings. People start with the view from above, and the 20 checks run with it.
+
+- Seven checks in real browsers: the camera is at the player's head and looks along the open floor, forward is where they look, back does not turn them around, left and right turn once for each press, dragging looks around with a mouse and with a finger, the stick of a phone steers the same way, a hit shows at the edge of the picture, V and the button change the view, the name of a new power-up appears in large letters, and the end shows both players.
+- The first version was hard to control, as the owner of the game found out by playing it. Pressing a turn early made the player face the wall, the openings at both sides were outside the picture, and backing around a corner led back to the bomb. Now a turn may be pressed early or late. A test walks along a row of pillars and presses the turn at 40 different moments in three ways, and every one of these 120 turns works, without a look at a wall. This is a test of the logic. Whether it feels easy can only be judged by people.
+- Pictures of all three places were looked at on a computer and on phones, upright and sideways, and the faces before the match and the large words at six page sizes.
+- With the processor slowed down to a quarter, as a stand-in for a weak phone, two runs of 1 vs 3 reached 21 and 24 frames per second in first person, and 35 and 23 from above. The results differ too much from run to run to tell the views apart. First person draws fewer objects per frame.
+
+## The look
+
+- Surfaces, light, fire, smoke and the farewell of whoever is out were compared in pictures with how they were before, at the same moments of the same match, in all three places. The four colours of fire can still be told apart.
+- Drawing the same frames on the graphics card of the test computer took as long as before with low graphics. With medium and high graphics it took about a fifth to a third longer. Other programs were running, so these numbers are rough.
+- With the processor slowed down to a quarter, 1 vs 3 ran at 4 to 9 frames per second while other programs kept the computer busy. The version before was measured in turn with this one, at 12 and 16 frames against 8 and 9. After that, close-up detail and the shade on the floor were made cheaper, but this test was not repeated. A real phone was not measured.
+- The animals were modelled anew on 29 December: round bodies with fur, hide or scales, wet eyes and noses, and armor that fits each of them. All ten were looked at from the front, from behind, from above, and in both kinds of armor. They still walk on two legs and wear clothes. A test checks that every one stands on the floor, has no broken surface, and can be dressed.
+- Compared with the version before, frames take about as long with low graphics, a little longer with high graphics, and about 40 percent longer with medium graphics (11 to 12 ms, before 8). Other programs were running, so these numbers are rough.
+- With the processor slowed down to a quarter, as a stand-in for a weak phone, 1 vs 3 ran at 58 frames per second in one measurement. The graphics card was that of the test computer. A real phone was not measured.
+- Modelling all ten characters takes about 1.2 seconds on the test computer. It happens bit by bit in the menu and during the countdown.
+- At first the new characters kept the page from answering for about 4.5 seconds after it was opened, before 2.7. Now it is 2.3 to 3.0 seconds again. With the processor slowed down to a quarter it is 5.8 seconds, before 3.3, but in many short pieces, and the longest one is about as long as before.
+
+## What is going on in the arena
+
+- The floor shows which tiles will burn. A test compares these marks with the real explosion: the same tiles, none more and none less. Bombs in the fire of another one are marked for the moment of the first.
+- Pictures from all three places were looked at for what might be mistaken for something else. The ornaments on walls and crates are gone, and the faces on the starting tiles fade after a few seconds.
+
+## Names, characters and accounts
+
+- A name and a character are asked about once, and neither the menu nor the lobby offers to change them afterwards. "Not yet" leaves everything as it was.
+- Three people can have accounts in one browser and take turns. There is no way to a fourth one, also not with more windows. Those who had more before keep them.
+- These rules are kept by the page. The server does not enforce them.
+
 ## Also tested
 
-- 396 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the automatic graphics and the bots. 74 checks ran in real browsers.
+- 433 unit and network tests cover the rules, abilities, arenas, chain reactions, limits, forged messages, made-up addresses, the leaderboard, the camera, the steering, the automatic graphics and the bots. 83 checks ran in real browsers.
 - A stranger who knows the room code cannot take the place of a disconnected player.
 - Looking at another browser tab does not end the match. Opening the game in a second tab moves it there, and the first one can take it back.
 - Quick match pairs two waiting players.

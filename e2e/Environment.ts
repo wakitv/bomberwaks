@@ -200,7 +200,7 @@ export class Environment {
   }
 
   /** Opens the game in a browser process of its own, so no two players share anything. */
-  async player(label: string, options: BrowserContextOptions = {}): Promise<Player> {
+  async player(label: string, { view = 'above', ...options }: BrowserContextOptions & { view?: 'eyes' | 'above' | 'default' } = {}): Promise<Player> {
     const args = ['--enable-gpu', '--ignore-gpu-blocklist', '--autoplay-policy=user-gesture-required'];
     if (process.platform === 'win32') args.push('--use-angle=d3d11');
     let cable: Cable | null = null;
@@ -215,6 +215,12 @@ export class Environment {
     // The tool that runs these files adds calls to a helper which pages do not have.
     await context.addInitScript('globalThis.__name = (value) => value');
     await context.addInitScript(installProbes, TAG_HEIGHT);
+    // From above, the keys are directions on the map, which is what most scenarios need.
+    if (view !== 'default') {
+      await context.addInitScript((view) => {
+        if (location.protocol.startsWith('http') && !localStorage.getItem('bomberwaks.settings')) localStorage.setItem('bomberwaks.settings', JSON.stringify({ view }));
+      }, view);
+    }
     const player = new Player(label, await context.newPage(), cable);
     await player.page.goto(this.pageUrl);
     await player.sees('.menu__status[data-state="online"]', 'the connected menu', this.remote ? 90_000 : 10_000);

@@ -18,7 +18,7 @@ export interface TagReport {
   z: number;
 }
 
-const TAG_HEIGHT = 1.62;
+const TAG_HEIGHT = 2;
 
 declare global {
   interface Window {

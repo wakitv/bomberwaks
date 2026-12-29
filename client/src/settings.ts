@@ -3,6 +3,8 @@ import type { Quality } from './game/Stage';
 import { deviceStorage } from './multiplayer/storage';
 
 export type KeySet = 'both' | 'wasd' | 'arrows';
+/** Through the eyes of the own character, or the whole arena from above. */
+export type View = 'eyes' | 'above';
 
 export interface Settings {
   /** 0 to 1. */
@@ -12,6 +14,7 @@ export interface Settings {
   quality: 'auto' | Quality;
   shake: boolean;
   keys: KeySet;
+  view: View;
   /** What to play next: one against one, or a squad. */
   mode: GameMode;
 }
@@ -23,12 +26,14 @@ const DEFAULTS: Settings = {
   quality: 'auto',
   shake: true,
   keys: 'both',
+  view: 'above',
   mode: 'duel',
 };
 
 const CHOICES = {
   quality: ['auto', 'low', 'medium', 'high'],
   keys: ['both', 'wasd', 'arrows'],
+  view: ['above', 'eyes'],
   mode: ['duel', 'squad'],
 } as const;
 
@@ -44,7 +49,7 @@ function load(): Settings {
       const value = saved[key];
       if (typeof value === 'boolean') settings[key] = value;
     }
-    for (const key of ['quality', 'keys', 'mode'] as const) {
+    for (const key of ['quality', 'keys', 'view', 'mode'] as const) {
       if ((CHOICES[key] as readonly unknown[]).includes(saved[key])) Object.assign(settings, { [key]: saved[key] });
     }
   } catch {
